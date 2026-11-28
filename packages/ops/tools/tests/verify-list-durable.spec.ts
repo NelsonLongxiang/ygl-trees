@@ -44,8 +44,17 @@ function watcherTrace(phase:()=>string,now:()=>number=()=>performance.now()) {
 // Observes real chain work without replacing watchListIndex() or its promise chain.
 // event_seq links each native notification to the deferred read/commit work it enqueues.
 function watcherChainProbe(indexPath:string,mark:(event:string,facts?:Record<string,unknown>)=>void){
- let eventSeq=0,linkSeq=0,settleSeq=0,dbSeq=0,untracked=0,correlationLost=false;
+ let eventSeq=0,linkSeq=0,settleSeq=0,dbSeq=0,untracked=0,abandoned=0,correlationLost=false;
  const links=new Map<number,{event_seq:number;event_kind:string;filename:string|null;stage:string}>();
+ // Attribution is a claim and is only made from evidence. A link ends reliably two ways:
+ // commit-close, or one of the explicit abandonment signals below. Anything else is UNKNOWN,
+ // never a confident guess: abandoned links are removed and counted, never left in the FIFO.
+ const abandon=(id:number,row:{event_seq:number;filename:string|null;stage:string},reason:string)=>{
+  links.delete(id);abandoned++;
+  mark('chain-link-abandoned',{link_id:id,event_seq:row.event_seq,filename:row.filename,last_stage:row.stage,reason});};
+ // After the product chain has fully drained nothing can still be in flight, so any link not
+ // in a transaction ended without commit-close (stat/read rejection, closed watcher, ...).
+ const drain=()=>{for(const [id,row] of [...links])if(row.stage!=='transaction')abandon(id,row,'chain-drained');};
  const dbRows=new Map<number,{path:string;link_id?:number;stage:string}>();
  let activeSettle:number|undefined;
  const immediate=globalThis.setImmediate;
@@ -56,46 +65,71 @@ function watcherChainProbe(indexPath:string,mark:(event:string,facts?:Record<str
    if(name&&(!name.endsWith('.json')||!/^[A-Za-z0-9_-]{1,128}$/.test(name.slice(0,-5)))){notify();return;}
    const id=++linkSeq;
    if(links.size===256||correlationLost){correlationLost=true;untracked++;mark('chain-correlation-overflow',{link_id:id,event_seq,untracked});notify();return;}
+   // The product throws on a null filename before any DB open: no DB work will ever belong to it.
+   if(name===null){abandon(id,{event_seq,filename:null,stage:'queued'},'null-filename');notify();return;}
    links.set(id,{event_seq,event_kind:kind,filename:name,stage:'queued'});
    mark('chain-enqueued',{link_id:id,event_seq,pending_links:links.size});
    notify();
   },
   open(path:unknown,create:()=>any,options?:{readonly?:boolean}){
    if(String(path)!==indexPath||options?.readonly||correlationLost)return create();
-   const entry=[...links].find(([,row])=>row.stage==='queued'||row.stage==='read');
-   if(!entry)return create(); // API/snapshot connections are not watcher chain links.
-   const link_id=entry?.[0],row=entry?.[1],role=row?.stage==='queued'?'revision':row?.stage==='read'?'commit':'unattributed';
-   const db_id=++dbSeq;dbRows.set(db_id,{path:String(path),link_id,stage:'open'});
-   if(row&&role==='revision'){row.stage='start';mark('chain-link-start',{link_id,event_seq:row.event_seq,pending_links:links.size});}
-   mark('db-open-start',{db_id,link_id,role});
+   const oldest=(stage:string)=>[...links].find(([,row])=>row.stage===stage);
+   if(!oldest('queued')&&!oldest('read'))return create(); // API/snapshot connections are not watcher chain links.
+   const db_id=++dbSeq,ctx:{link_id?:number;role:string}={role:'pending'};
+   dbRows.set(db_id,{path:String(path),link_id:undefined,stage:'open'});
+   const ids=()=>({db_id,link_id:ctx.link_id,role:ctx.role});
+   // A revision open is followed by prepare(SELECT stamp...); a commit open by transaction().
+   // The serial product chain makes a finished-revision link older than every queued link, so
+   // a revision open proves any such link ended without commit; a commit open consumes it.
+   const resolve=(role:'revision'|'commit')=>{
+    if(ctx.role!=='pending')return;
+    if(role==='revision'){
+     for(const [id,row] of [...links])if(row.stage==='read')abandon(id,row,'superseded-by-later-revision-open');
+     const entry=oldest('queued');
+     if(entry){ctx.role='revision';ctx.link_id=entry[0];entry[1].stage='start';
+      mark('chain-link-start',{link_id:entry[0],event_seq:entry[1].event_seq,filename:entry[1].filename,pending_links:links.size});}
+     else ctx.role='unattributed';
+    }else{
+     const entry=oldest('read');
+     if(entry){ctx.role='commit';ctx.link_id=entry[0];}else ctx.role='unattributed';
+    }
+    dbRows.get(db_id)!.link_id=ctx.link_id;mark('db-attributed',ids());
+   };
+   // One candidate => attribute now. Both a finished-revision link and a queued link => the open
+   // may be either, so stay 'pending' (reported as such) until the first call decides it.
+   if(!oldest('read'))resolve('revision');else if(!oldest('queued'))resolve('commit');
+   mark('db-open-start',ids());
    let db:any;
-   try{db=create();mark('db-open-end',{db_id,link_id,role});}
-   catch(e:any){mark('db-open-error',{db_id,link_id,role,error_code:e.code??null});dbRows.delete(db_id);if(link_id)links.delete(link_id);throw e;}
+   try{db=create();mark('db-open-end',ids());}
+   catch(e:any){mark('db-open-error',{...ids(),error_code:e.code??null});dbRows.delete(db_id);
+    if(ctx.link_id!==undefined){const row=links.get(ctx.link_id);if(row)abandon(ctx.link_id,row,'db-open-error');}throw e;}
    const prepare=db.prepare,transaction=db.transaction,close=db.close;
    for(const method of ['pragma','exec']){const original=db[method];db[method]=function(...args:any[]){
-    mark('db-setup-start',{db_id,link_id,role,method});
-    try{const value=Reflect.apply(original,this,args);mark('db-setup-end',{db_id,link_id,role,method});return value;}
-    catch(e:any){mark('db-setup-error',{db_id,link_id,role,method,error_code:e.code??null});throw e;}
+    mark('db-setup-start',{...ids(),method});
+    try{const value=Reflect.apply(original,this,args);mark('db-setup-end',{...ids(),method});return value;}
+    catch(e:any){mark('db-setup-error',{...ids(),method,error_code:e.code??null});throw e;}
    };}
    db.prepare=function(sql:string,...args:any[]){
-    mark('db-prepare-start',{db_id,link_id,role});
-    const statement=Reflect.apply(prepare,this,[sql,...args]);mark('db-prepare-end',{db_id,link_id,role});
+    if(sql.startsWith('SELECT stamp FROM files'))resolve('revision');
+    mark('db-prepare-start',ids());
+    const statement=Reflect.apply(prepare,this,[sql,...args]);mark('db-prepare-end',ids());
     if(sql.startsWith('SELECT stamp FROM files')){const get=statement.get;statement.get=function(...values:any[]){
-     mark('revision-read-start',{db_id,link_id,role});
-     const value=Reflect.apply(get,this,values);mark('revision-read-end',{db_id,link_id,role,stamp:value?.stamp??null});return value;
+     mark('revision-read-start',ids());
+     const value=Reflect.apply(get,this,values);mark('revision-read-end',{...ids(),stamp:value?.stamp??null});return value;
     };}
     return statement;
    };
    db.transaction=function(fn:Function){
+    resolve('commit');
     const wrapped=Reflect.apply(transaction,this,[function(this:unknown,...args:any[]){
-     mark('transaction-body-start',{db_id,link_id,role});
-     try{return Reflect.apply(fn,this,args);}finally{mark('transaction-body-end',{db_id,link_id,role});}
+     mark('transaction-body-start',ids());
+     try{return Reflect.apply(fn,this,args);}finally{mark('transaction-body-end',ids());}
     }]);
     const invoke=(target:Function,receiver:unknown,args:any[])=>{
-     const link=link_id===undefined?undefined:links.get(link_id);if(link)link.stage='transaction';
-     dbRows.get(db_id)!.stage='transaction';mark('transaction-start',{db_id,link_id,role});
-     try{const value=Reflect.apply(target,receiver,args);mark('transaction-commit',{db_id,link_id,role});return value;}
-     catch(e:any){mark('transaction-error',{db_id,link_id,role,error_code:e.code??null});throw e;}
+     const link=ctx.link_id===undefined?undefined:links.get(ctx.link_id);if(link)link.stage='transaction';
+     dbRows.get(db_id)!.stage='transaction';mark('transaction-start',ids());
+     try{const value=Reflect.apply(target,receiver,args);mark('transaction-commit',ids());return value;}
+     catch(e:any){mark('transaction-error',{...ids(),error_code:e.code??null});throw e;}
     };
     // Native transaction variants are non-configurable properties: use a forwarding
     // function, not a Proxy get trap that violates their descriptor invariants.
@@ -106,11 +140,13 @@ function watcherChainProbe(indexPath:string,mark:(event:string,facts?:Record<str
     return observed;
    };
    db.close=function(){
-    mark('db-close-start',{db_id,link_id,role});
+    mark('db-close-start',ids());
     try{return Reflect.apply(close,this,[]);}finally{
-     mark('db-close-end',{db_id,link_id,role});dbRows.delete(db_id);
-     if(link_id!==undefined){const link=links.get(link_id);if(link&&role==='revision')link.stage='read';
-      else if(link&&role==='commit'){mark('chain-link-end',{link_id,event_seq:link.event_seq,pending_links:links.size-1});links.delete(link_id);}}
+     if(ctx.role==='pending'){ctx.role='unattributed';mark('db-attributed',ids());} // neither call decided it: UNKNOWN
+     mark('db-close-end',ids());dbRows.delete(db_id);
+     const link=ctx.link_id===undefined?undefined:links.get(ctx.link_id);
+     if(link&&ctx.role==='revision')link.stage='read';
+     else if(link&&ctx.role==='commit'){mark('chain-link-end',{link_id:ctx.link_id,event_seq:link.event_seq,pending_links:links.size-1});links.delete(ctx.link_id!);}
     }
    };
    return db;
@@ -123,12 +159,13 @@ function watcherChainProbe(indexPath:string,mark:(event:string,facts?:Record<str
     return (immediate as any)((...values:any[])=>{mark('settled-turn-fired',{settle_id,turn,pending_links:links.size});callback(...values);},...args);
    })as any);
    mark('settled-start',{settle_id,queued_links:linkSeq,pending_links:links.size});
-   try{await run();mark('settled-end',{settle_id,turns,queued_links:linkSeq,pending_links:links.size});}
-   catch(e:any){mark('settled-error',{settle_id,turns,error_name:e.name});throw e;}
+   try{await run();drain();mark('settled-end',{settle_id,turns,queued_links:linkSeq,pending_links:links.size});}
+   catch(e:any){drain();mark('settled-error',{settle_id,turns,error_name:e.name});throw e;}
    finally{activeSettle=undefined;probe.mockRestore();}
   },
   snapshot:()=>({queued_links:linkSeq,notifications:eventSeq,active_settle:activeSettle??null,correlation_lost:correlationLost,untracked,
    association:'test-observed filename FIFO; not production promise identity',
+   abandoned,
    pending_links:[...links].map(([link_id,row])=>({link_id,...row})),open_databases:[...dbRows].map(([db_id,row])=>({db_id,...row}))}),
  };
 }
@@ -259,6 +296,40 @@ describe('#125 durable index requirements',()=>{
    for(let n=0;n<300;n++)probe.filename('reports','external.json',()=>{});
    expect(probe.snapshot().pending_links).toHaveLength(256);expect(probe.snapshot().correlation_lost).toBe(true);
    expect(probe.snapshot().untracked).toBeGreaterThan(0);
+   // Reviewer F1: a link whose product callback ended WITHOUT commit-close must not stay in the
+   // FIFO and absorb a later link's DB work; unprovable attribution must read UNKNOWN.
+   const cx=()=>{const h=watcherTrace(()=>phase,()=>0),pr=watcherChainProbe('index',h.mark);
+    const dbl=()=>({pragma(){},exec(){},prepare(){return {get(){return {stamp:'r1'};}};},
+     transaction(fn:Function){const tx=()=>fn();return Object.assign(tx,{deferred:tx,immediate:tx,exclusive:tx});},close(){}});
+    const revision=()=>{const d=pr.open('index',dbl);d.pragma('x');d.prepare('SELECT stamp FROM files').get();d.close();};
+    const commit=()=>{const d=pr.open('index',dbl);d.transaction(()=>{})();d.close();};
+    const ev=(name:string)=>(h.snapshot().chain_trace as any[]).filter(r=>r.event===name);
+    return {pr,dbl,revision,commit,ev,open:()=>pr.open('index',dbl)};};
+   {const {pr,revision,commit,ev}=cx(); // null filename: product throws before any DB open
+    pr.filename('reports',null,()=>{});pr.filename('reports','second.json',()=>{});revision();commit();
+    expect(pr.snapshot()).toMatchObject({abandoned:1,pending_links:[],correlation_lost:false});
+    expect(ev('chain-link-abandoned').map(r=>[r.link_id,r.reason])).toEqual([[1,'null-filename']]);
+    expect(ev('chain-link-start').map(r=>[r.link_id,r.filename])).toEqual([[2,'second.json']]);
+    expect(ev('transaction-commit').map(r=>r.link_id)).toEqual([2]);}
+   {const {pr,revision,commit,ev}=cx(); // revision-close, then stat/read rejects: no commit open for link 1
+    pr.filename('reports','first.json',()=>{});revision();pr.filename('reports','second.json',()=>{});
+    revision();commit();
+    expect(pr.snapshot()).toMatchObject({abandoned:1,pending_links:[],correlation_lost:false});
+    expect(ev('chain-link-abandoned').map(r=>[r.link_id,r.reason])).toEqual([[1,'superseded-by-later-revision-open']]);
+    expect(ev('chain-link-start').map(r=>[r.link_id,r.filename])).toEqual([[1,'first.json'],[2,'second.json']]);
+    expect(ev('transaction-commit').map(r=>r.link_id)).toEqual([2]);}
+   {const {pr,revision,commit,ev}=cx(); // ambiguous open that really is link 1's commit stays attributed to link 1
+    pr.filename('reports','first.json',()=>{});revision();pr.filename('reports','second.json',()=>{});
+    commit();revision();commit();
+    expect(pr.snapshot()).toMatchObject({abandoned:0,pending_links:[],correlation_lost:false});
+    expect(ev('transaction-commit').map(r=>r.link_id)).toEqual([1,2]);}
+   {const {pr,open,ev}=cx(); // ambiguous open that never decides stays UNKNOWN and touches no link
+    pr.filename('reports','first.json',()=>{});const d=open();d.pragma('x');d.prepare('SELECT stamp FROM files').get();d.close();pr.filename('reports','second.json',()=>{});
+    const u=open();u.close();
+    expect(ev('db-attributed').filter(r=>r.role==='unattributed')).toHaveLength(1);
+    expect(pr.snapshot()).toMatchObject({abandoned:0,correlation_lost:false});
+    expect(pr.snapshot().pending_links.map(r=>[r.link_id,r.stage])).toEqual([[1,'read'],[2,'queued']]);}
+
   }finally{rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:50});}
  });
  it('legacy preparation is explicit; missing index never silently scans in a list request',async()=>{
