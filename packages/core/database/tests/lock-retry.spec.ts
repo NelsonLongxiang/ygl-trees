@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +28,23 @@ async function waitForLockDir(lockDir: string, ms = 5000): Promise<void> {
     await new Promise((r) => setTimeout(r, 50));
   }
   if (!existsSync(lockDir)) throw new Error("holder child never took the lock");
+}
+
+// #307: a fixed wall-clock upper bound measures the machine, not the product. The
+// bounded wait in db.ts is a loop that calls Atomics.wait(…, 250) while
+// Date.now() < deadline (deadline = now + YGL_LOCK_RETRY_MS, default 8000), and the
+// #303 admission gate waits in Atomics.wait(…, 25) slices. So the quantity the
+// PRODUCT requests is the sum of the timeouts it passes. Observe that (still
+// performing the real wait) and assert on it: scheduling slowness cannot change
+// it, while a fallback to the 8000 ms default window is still caught.
+function observeRequestedWait() {
+  const real = Atomics.wait as unknown as (...args: unknown[]) => unknown;
+  const requested: number[] = [];
+  const spy = vi.spyOn(Atomics, "wait").mockImplementation(((typedArray: any, index: number, value: number, timeout?: number) => {
+    if (timeout !== undefined) requested.push(timeout);
+    return real.call(Atomics, typedArray, index, value, timeout);
+  }) as any);
+  return { requested, total: () => requested.reduce((a, b) => a + b, 0), restore: () => spy.mockRestore() };
 }
 
 describe("db open lock retry (0.94, 68d051ae71)", () => {
@@ -68,11 +85,16 @@ describe("db open lock retry (0.94, 68d051ae71)", () => {
     const { DB } = require(DB_DIST) as typeof import("../../src/db");
     const prev = process.env.YGL_LOCK_RETRY_MS;
     process.env.YGL_LOCK_RETRY_MS = "400";
-    const t0 = Date.now();
+    const wait = observeRequestedWait();
     try {
       expect(() => new DB(file, { lock: true })).toThrow(/database is locked by another process.*waited 400ms/s);
-      expect(Date.now() - t0).toBeLessThan(3000);
+      // #307: the product must have requested a real wait for the 400 ms window (it
+      // actually waited), and must not have fallen back to the 8000 ms default.
+      // No upper wall-clock bound: a slow machine only adds 250 ms slices.
+      expect(wait.total()).toBeGreaterThan(400);
+      expect(wait.total()).toBeLessThan(8000);
     } finally {
+      wait.restore();
       if (prev === undefined) delete process.env.YGL_LOCK_RETRY_MS; else process.env.YGL_LOCK_RETRY_MS = prev;
       child.kill();
       if (child.exitCode === null) await new Promise((r) => child.once("exit", r));
@@ -84,10 +106,13 @@ describe("db open lock retry (0.94, 68d051ae71)", () => {
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(join(lockDir, "pid"), "999999999"); // no such process
     const { DB } = require(DB_DIST) as typeof import("../../src/db");
-    const t0 = Date.now();
+    const wait = observeRequestedWait();
     let db: any = null;
-    expect(() => { db = new DB(file, { lock: true }); }).not.toThrow();
-    expect(Date.now() - t0).toBeLessThan(2000);
+    try {
+      expect(() => { db = new DB(file, { lock: true }); }).not.toThrow();
+      // #307: a stale pid is stolen without waiting, so the product requests no sleep at all.
+      expect(wait.requested).toEqual([]);
+    } finally { wait.restore(); }
     db.close();
   }, 15_000);
 
@@ -98,11 +123,13 @@ describe("db open lock retry (0.94, 68d051ae71)", () => {
     const { DB } = require(DB_DIST) as typeof import("../../src/db");
     const prev = process.env.YGL_LOCK_RETRY_MS;
     process.env.YGL_LOCK_RETRY_MS = "0";
-    const t0 = Date.now();
+    const wait = observeRequestedWait();
     try {
       expect(() => new DB(file, { lock: true })).toThrow(/database is locked/);
-      expect(Date.now() - t0).toBeLessThan(1500);
+      // #307: YGL_LOCK_RETRY_MS=0 means no bounded wait, so the product requests no sleep.
+      expect(wait.requested).toEqual([]);
     } finally {
+      wait.restore();
       if (prev === undefined) delete process.env.YGL_LOCK_RETRY_MS; else process.env.YGL_LOCK_RETRY_MS = prev;
       rmSync(lockDir, { recursive: true, force: true });
     }
