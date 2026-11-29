@@ -1,5 +1,7 @@
 ## Unreleased
 
+- **导出数组改为显式排序**（Refs #176，契约定义）：`node export` 的 `edges` 按 parent、child、rel、mode、id 排序，`conditions` 按 node、kind、op、value、name、id 排序（`nodes` 仍按 tier、key）；同一棵树在 SQLite 与 PG 上导出同字节，export → import → export 往返稳定。既有导出里这两组的顺序可能变化，字段与取值不变。同时 PG 模式开放只读 `node export`（#176 W1-T4a：单只读事务快照；`node import` 仍拒绝）。
+
 ## 0.129.0
 
 发布候选。基于 `v0.128.0` 之后已进入 `master` 的 #322、#325、#326 和 #329。发布仍待候选门禁、独立验收和授权。

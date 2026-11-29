@@ -11,7 +11,7 @@
  * @module @ygl/techtree-model/async-store
  */
 import { DB } from "../../../core/database/src/db";
-import { AsyncDb, SqliteAsyncDb, getAsyncDb, assertSyncDelegationAllowed } from "../../../core/database/src/asyncdb";
+import { AsyncDb, SqliteAsyncDb, getAsyncDb, assertSyncDelegationAllowed, type SnapshotQueries } from "../../../core/database/src/asyncdb";
 import { TreeStore, Row } from "./reads";
 import { recordSelectionVia, sessionId, type Selection } from "../../../core/database/src/selection";
 
@@ -47,6 +47,41 @@ export async function materializeTree(adb: AsyncDb, treeId: string): Promise<DB>
       if (m) kinds.add(m[1]);
     }
     if (kinds.size) await copy("events", `kind IN (${[...kinds].map(() => "?").join(",")})`, [...kinds], " ORDER BY ts, id");
+  } catch (e) {
+    mem.close(); // a failed copy must not leak the in-memory handle
+    throw e;
+  }
+  return mem;
+}
+
+/**
+ * #176 W1-T4a: copy what `node export` reads for one tree out of PG — trees, nodes, node_edges,
+ * node_conditions, node_index — inside a single read-only snapshot (PgAsyncDb.readSnapshot), so an
+ * export is the definition before or after a concurrent write, never a mix of the two. Only the
+ * columns of the SQLite schema are copied (PG search columns are dropped) and rows come out in the
+ * export order of reads.ts exportTree, which sorts again in JavaScript: the contract has one home.
+ * The caller owns the returned handle and must close it.
+ */
+export async function materializeTreeDefinition(adb: AsyncDb, treeId: string): Promise<DB> {
+  const mem = new DB(":memory:");
+  mem.run("PRAGMA foreign_keys=OFF");
+  const colsOf = (table: string): string[] => (mem.all(`PRAGMA table_info(${table})`) as Row[]).map((c) => String(c.name));
+  const grab = async (q: SnapshotQueries, table: string, alias: string, from: string, params: unknown[]): Promise<void> => {
+    const cols = colsOf(table);
+    const prefix = alias ? `"${alias}".` : "";
+    const rows = await q.all(`SELECT ${cols.map((c) => `${prefix}"${c}"`).join(", ")} FROM ${from}`, params);
+    if (!rows.length) return;
+    const st = mem.db.prepare(`INSERT INTO ${table}(${cols.map((c) => `"${c}"`).join(",")}) VALUES(${cols.map(() => "?").join(",")})`);
+    for (const r of rows) st.run(cols.map((c) => r[c] ?? null));
+  };
+  try {
+    await (adb as import("../../../core/database/src/asyncdb").PgAsyncDb).readSnapshot(async (q) => {
+      await grab(q, "trees", "", "trees WHERE id=?", [treeId]);
+      await grab(q, "nodes", "", 'nodes WHERE tree_id=? ORDER BY tier, key COLLATE "C", id', [treeId]);
+      await grab(q, "node_edges", "e", 'node_edges e JOIN nodes p ON p.id=e.parent_id JOIN nodes c ON c.id=e.child_id WHERE e.tree_id=? ORDER BY p.key COLLATE "C", c.key COLLATE "C", e.rel, e.mode, e.id', [treeId]);
+      await grab(q, "node_conditions", "c", 'node_conditions c JOIN nodes n ON n.id=c.node_id WHERE n.tree_id=? ORDER BY n.key COLLATE "C", c.kind, c.op, c.value, c.name, c.id', [treeId]);
+      await grab(q, "node_index", "", "node_index WHERE tree_id=?", [treeId]);
+    });
   } catch (e) {
     mem.close(); // a failed copy must not leak the in-memory handle
     throw e;
@@ -327,7 +362,12 @@ export class AsyncTreeStore {
     this.guard(); return this.sync.ready(treeId, context, state);
   }
 
+  /** PG (#176 W1-T4a): one read-only snapshot of the tree's definition, then the same synchronous export. */
   async exportTree(treeId: string): Promise<unknown> {
+    if (this.pg) {
+      const mem = await materializeTreeDefinition(this.adb, treeId);
+      try { return new TreeStore(mem).exportTree(treeId); } finally { mem.close(); }
+    }
     this.guard(); return this.sync.exportTree(treeId);
   }
 

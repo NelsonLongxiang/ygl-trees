@@ -23,6 +23,12 @@ export interface AsyncDb {
   all(sql: string, params?: unknown[]): Promise<Record<string, any>[]>;
 }
 
+/** Statements that run inside one PgAsyncDb.readSnapshot transaction (`?` placeholders as elsewhere). */
+export interface SnapshotQueries {
+  get(sql: string, params?: unknown[]): Promise<Record<string, any> | null>;
+  all(sql: string, params?: unknown[]): Promise<Record<string, any>[]>;
+}
+
 /** SQLite adapter: wraps the sync DB in Promises (zero overhead — the
  *  underlying call is still synchronous, microtask hop only). */
 export class SqliteAsyncDb implements AsyncDb {
@@ -46,6 +52,7 @@ export class PgAsyncDb implements AsyncDb {
   private closing = false;
   private closePromise?: Promise<void>;
   private readonly active = new Set<Promise<unknown>>();
+  private snapshot: Promise<void> | null = null;
 
   /** clientFactory 可注入（测试）；默认 require("pg")。 */
   constructor(private readonly url: string, private readonly clientFactory?: (url: string) => any) {}
@@ -74,11 +81,43 @@ export class PgAsyncDb implements AsyncDb {
     if (this.closing) return Promise.reject(new Error("PG client is closing or closed"));
     const pending = Promise.resolve().then(async () => {
       await this.ready();
+      if (this.snapshot) await this.snapshot; // a snapshot transaction owns the client until it ends
       return this.client.query(this.pgSql(sql), params);
     });
     this.active.add(pending);
     void pending.then(() => { this.active.delete(pending); }, () => { this.active.delete(pending); });
     return pending;
+  }
+
+  /**
+   * #176 W1-T4a: run read-only statements in one REPEATABLE READ READ ONLY transaction, so every
+   * statement sees the same snapshot of the data. Other queries on this client wait until the
+   * transaction has committed or rolled back. The transaction is rolled back and the error
+   * rethrown when `fn` or any of its statements fails.
+   */
+  readSnapshot<T>(fn: (q: SnapshotQueries) => Promise<T>): Promise<T> {
+    if (this.closing) return Promise.reject(new Error("PG client is closing or closed"));
+    const run = async (): Promise<T> => {
+      await this.ready();
+      await this.client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      try {
+        const result = await fn({
+          get: async (sql, params = []) => (await this.client.query(this.pgSql(sql), params)).rows[0] ?? null,
+          all: async (sql, params = []) => (await this.client.query(this.pgSql(sql), params)).rows,
+        });
+        await this.client.query("COMMIT");
+        return result;
+      } catch (e) {
+        try { await this.client.query("ROLLBACK"); } catch (rollbackError) { /* the first error is the one to report; a failed rollback leaves the session to close() */ void rollbackError; }
+        throw e;
+      }
+    };
+    const previous = this.snapshot ?? Promise.resolve();
+    const mine = previous.then(run, run);
+    this.snapshot = mine.then(() => undefined, () => undefined);
+    this.active.add(mine);
+    void mine.then(() => { this.active.delete(mine); }, () => { this.active.delete(mine); });
+    return mine;
   }
 
   async get(sql: string, params: unknown[] = []): Promise<Record<string, any> | null> {

@@ -761,19 +761,37 @@ export class TreeStore {
   }
 
   // ================================================================ export
-  /** Dump the tree as portable JSON (adjacency + conditions + tiers). */
+  /**
+   * Dump the tree as portable JSON (adjacency + conditions + tiers).
+   * Array order is part of the export contract (docs/pg-compat.md, #176): nodes by tier, key;
+   * edges by parent, child, rel, mode, id; conditions by node, kind, op, value, name, id. The id
+   * only breaks ties, so the same tree gives the same bytes on SQLite and PG and across a
+   * re-import, whatever order the backend scans rows in.
+   */
   exportTree(treeId: string): any {
     const tree = this.db.get("SELECT * FROM trees WHERE id=?", [treeId]);
     const nodes = this.db.all("SELECT key,name,kind,tier,cost,cost_unit,payload,tags FROM nodes WHERE tree_id=? ORDER BY tier,key", [treeId]);
     const byId2Key = new Map<string, string>();
     for (const n of this.db.all("SELECT id,key FROM nodes WHERE tree_id=?", [treeId])) byId2Key.set(n.id, n.key);
-    const edges = this.db.all("SELECT parent_id,child_id,rel,mode,required,min_level,weight,note FROM node_edges WHERE tree_id=?", [treeId]);
+    const edges = this.db.all("SELECT id,parent_id,child_id,rel,mode,required,min_level,weight,note FROM node_edges WHERE tree_id=?", [treeId]);
+    const text = (v: unknown): string => (v == null ? "" : String(v));
+    const by = (keys: (r: Row) => unknown[]) => (a: Row, b: Row): number => {
+      const ka = keys(a), kb = keys(b);
+      for (let i = 0; i < ka.length; i++) {
+        if (text(ka[i]) < text(kb[i])) return -1;
+        if (text(ka[i]) > text(kb[i])) return 1;
+      }
+      return 0;
+    };
+    const keyOf = (id: unknown): string => byId2Key.get(String(id)) || text(id);
+    edges.sort(by((e) => [keyOf(e.parent_id), keyOf(e.child_id), e.rel, e.mode, e.id]));
     const nodeIdByKey = new Map<string, string>();
     for (const n of this.db.all("SELECT id,key FROM nodes WHERE tree_id=?", [treeId])) nodeIdByKey.set(n.key, n.id);
     const conds = this.db.all(
       "SELECT c.*, n.key AS node_key FROM node_conditions c JOIN nodes n ON n.id=c.node_id WHERE n.tree_id=?",
       [treeId]
     );
+    conds.sort(by((c) => [c.node_key, c.kind, c.op, c.value, c.name, c.id]));
     const idx = this.db.get("SELECT topo_order,tiers,in_degree,built_at,dirty FROM node_index WHERE tree_id=?", [treeId]);
     return {
       tree: { name: tree?.name, note: tree?.note },
