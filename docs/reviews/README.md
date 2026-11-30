@@ -20,6 +20,7 @@
 
 | 文件 | 主题 | 结论要点 |
 |---|---|---|
+| [sdk-public-contract-adr.md](sdk-public-contract-adr.md)（ADR方案，PROPOSED） | #296 统一公开契约与最小类型化 CLI client | 同包增量子入口、七读取与能力协商；#297 收据/单复合动作接缝；设计合入不使契约生效，运行验收 NOT_RUN |
 | `archive-m13/REVIEW-spec-validator-m13.md` | M13 设计评审（首轮） | 零人工确认、判据可机读、语料黄金化 |
 | `archive-m13/REVIEW-spec-validator-m13-r2.md` – `r6.md` | 设计细化（契约/封包/盲审/P0–P5） | 契约形状、封包 footer、open-world 议题 |
 | `archive-m13/REVIEW-spec-validator-m13-r7.md` – `r9.md` | 引擎实现评审 | compare 语义、predicate AST、corpus 冻结 |
