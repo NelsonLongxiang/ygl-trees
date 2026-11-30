@@ -89,9 +89,12 @@ parent_expected.version与原生版本同时核验；input/output字符串按UTF
 同 key 不同意图返回 conflict，不创建业务记录或新成功收据。不同 namespace/project 的相同 key 独立，不表示跨作用域可以绕开业务权限。
 
 **身份取舍**：新增 workspace UUID 与 database_incarnation UUID 由原生维护线在显式迁移中登记，非路径哈希、环境变量或客户端自报。
-恢复原库沿用原身份与收据；另开独立工作库须显式 fork 并换 incarnation（保留历史来源，但历史收据只查询、不能为新库放行写重放）。
+恢复分两类，**不是所有恢复都可沿用原写身份**：
+- 只有经获准恢复流程可证明所有已确认成功的receipt/key历史连续、完整保留，才可恢复原workspace/incarnation的写能力；不能用快照自身内容、当前只剩一个authority或旧expected仍匹配作此证明。
+- 旧备份回退、丢失日志或任何无法排除“备份之后曾有成功提交”的恢复，原incarnation写能力关闭，原请求提交知识保持unknown。可以显式fork新incarnation，但旧请求target必须因身份不匹配而拒绝，不准client偷偷换身份/key当成重放。来源收据只作历史查询，历史缺失必须标未知而非未提交。
+- 连续性证明/恢复批准属于维护线恢复前置，不在本稿新造恢复服务或第二账本。首片只支持受控恢复流程；不能检测管理员在服务之外无通知地覆写库，未遵守流程的恢复不属永久key承诺支持范围，客户端不能凭库中自报标志证明安全。
 原样复制同一身份的两份库不能同时作为可写 authority；本片不提供分布式克隆检测或跨库 exactly-once。
-若无法证明当前写目标是受准 incarnation，能力不可声明支持写；不静默迁移、换 home 或生成新身份掩盖不确定性。
+若无法证明当前写目标是受准incarnation且D2成功历史连续前提成立，能力不可声明支持写，写入口在进入业务事务前失败关闭；不静默迁移、换home或生成新身份掩盖不确定性。
 身份与 fork/恢复管理不进入 MCP 新动作，具体迁移 schema 仍须评审，不由 client 自动执行。
 
 ### D3. 可复算 intent，而不是任意 JSON.stringify
@@ -134,7 +137,7 @@ parent_expected.version与原生版本同时核验；input/output字符串按UTF
   同键判等必须比较intent_schema_id与canonical_intent原文，digest只是校验/索引；即使hash碰撞也不允许不同规范意图重放。
 - 只存**已提交成功**的收据；没有持久pending/failed占位。未提交失败不消耗key，不自动重新执行；调用方若显式再请求也必须仍满足原expected。
   若需失败请求的不可撤销保留是后继合同，不伪装本片已有。
-- 本片没有TTL与自动清除，不允许旧key在同scope重用为新动作。若未来裁剪正文，至少永久保留唯一key/原digest/成功身份 tombstone，并令旧结果显式不可回放；须另行评审。
+- 在D2受支持、成功历史连续完整的写incarnation内，本片没有TTL与自动清除，不允许已成功旧key在同scope重用为新动作。回退恢复不能把“查无receipt”当新key；连续性无法证明就禁用原写身份或显式fork并拒旧target。若未来裁剪正文，至少永久保留唯一key/规范意图判等证据/成功身份tombstone，并令旧结果显式不可回放；须另行评审。
 - 收据和原生业务对象是两类事实：删除工件不删除成功收据（receipt结果可标引用现已缺失，但原提交事实不变）；不得给receipt加业务对象级联删除。
 - schema提升、SQLite迁移、ORM快照、export/restore、PG mirror/migrate DDL、stats/doctor/schema-parity与既有资料按[九触点](../conventions.md#一加表九触点清单缺一即事故)一起评审。通用“FK全CASCADE”规则与收据保留有冲突，须专项明确此技术表的例外；在批准前不实施或声称符合现行规则。
 - PG镜像保存历史收据仅供历史查询，不启用新PG写合同；完整migration/fork/restore身份规则不得遗漏此表。
@@ -143,7 +146,7 @@ parent_expected.version与原生版本同时核验；input/output字符串按UTF
 
 固定一个受控业务服务，在 #285 owner 内接受调用：
 
-1. 在业务写前核能力/合同、显式target与受信namespace、project准入、完整请求schema/digest；不以client的namespace或hash充当授权。
+1. 在业务写前核能力/合同、显式target与受信namespace、project准入、完整请求schema/digest，以及D2受控恢复的历史连续写前提；不以client的namespace/hash、库自报身份或单authority充当授权/连续性证明。
 2. 进入既有 runTx，SQLite先writer reservation。重新核当前project准入与目标身份，随后按D2查询收据；有同schema+规范意图原文（并核digest）返回原成功结果+replayed=true，不执行expected或业务写；异意图即使digest碰撞也拒绝。归档项目的写入口仍拒绝，历史receipt只经当前获准的只读查询；归档不抹收据。
 3. 无收据时同事务重查active project、parent身份/content_sha256与output head；一条检查失败就抛出并rollback。
 4. 按当前manager执行 artifact追加，再写new artifact→parent的 `derived-from` 关系；关系目标精确ID，不走含标题模糊解析的CLI辅助器。
@@ -157,16 +160,21 @@ parent_expected.version与原生版本同时核验；input/output字符串按UTF
 
 ### D7. 收据查询、进程中断与清理失败
 
-#296须提供经同一服务的精确请求查询入口（动作/方法名待对齐），按D2完整元组+可选digest查询，不靠“最近200条rel”或最新日志猜测。
-查询需当前读取权限，不因知道key/digest就可越project读取；执行入口仍需当前写权限，历史查询不授写权。
+#296的request.receipt.show候选槽须经同一服务提供两种显式只读模式；不能以可选digest替代精确意图比较：
+
+- **match模式**：输入`mode="match"`与完整`expected_request`（D2原提交请求全部字段，包含原request_key，不含调用诊断）。服务先在当前读取授权内校验目标/namespace/project，按D3闭合schema独立验证并规范化预期请求；按请求元组查成功receipt，然后逐字节比较intent_schema_id/version、canonicalization_id/version及完整canonical_intent，digest仅核校验。禁止信任客户端给的规范原文/digest跳过规范化。此模式不检查当前parent/output expected、不启写事务或执行副作用。
+- **key_only模式**：输入`mode="key_only"`与D2完整请求元组，只返回历史存在性`found|not_found`、receipt_id及schema标识，不返回原结果/内容；固定`intent_match="not_checked"`，不得升级为调用者当前意图的committed或replay资格。仅key相同无法证明意图相同。
+- match返回闭合查询结果：`status=matched|conflict|not_found`、`intent_match=matched|conflict|not_found`，仅matched附D2不可变原结果和`current_preconditions="not_evaluated"`。conflict只说明该key存有不同规范意图，不泄露其正文/结果；not_found仍保持提交知识unknown。查询不带replayed=true（没有业务调用被重放）；写入口D6实际返回原结果才可标replayed。
+- 查询需当前读取权限，不因知道key/digest就可越project读取；执行入口仍需当前写权限，历史查询不授写权。成功结果D2仍不暴露canonical_intent，精确比较由服务在match模式内部完成。
 
 | 已知观察 | 合同结论 | 下一步允许动作 |
 |---|---|---|
 | 原事务rollback已确认 | 该次尝试not_committed；CLI启动审计可存在 | 显式处理冲突/输入；不重发任何外部动作 |
-| receipt存在且schema/规范意图原文相同、digest核同 | 本地committed、原结果可重放 | 历史查询/replay；replayed=true，current_preconditions=not_evaluated |
-| receipt存在但schema或规范意图不同（无论digest是否碰撞） | conflict | 不写任何本请求业务事实；不可换key自动掩盖冲突 |
-| 查询完整执行返回not_found | 该数据库快照没有已提交receipt | 不证明原进程已结束/不会随后commit；不自动重试、不得映射not_sent |
-| 超时/kill/坏JSON/截断/连接中断 | 调用方local_commit=unknown，除非已有确切receipt | 保原key，重新只读查询/对账；查询失败仍unknown |
+| match查询服务独立规范化完整expected_request，与receipt schema/规范意图原文精确相同并核digest | 该确切预期请求本地committed，历史原结果可读取 | 查询只回matched/current_preconditions=not_evaluated；D6写入口实际返回原结果时才replayed=true |
+| match查询找到相同key但schema或规范意图原文不同（无论digest是否碰撞） | intent_match=conflict，仅证明另一个意图的key历史存在 | 不暴露别的意图结果，不把本预期请求标committed；不得自动换key写入 |
+| key_only查询found | 仅该key历史有成功receipt，intent_match=not_checked | 不推导当前意图committed/replayed；需match模式核完整预期请求 |
+| 任一模式查询完整执行返回not_found | 当前快照无匹配key的成功receipt，预期请求提交知识仍unknown | 不证明原进程已结束/不会随后commit，亦不证明回退前无历史；不自动重试、不得映射not_sent |
+| 超时/kill/坏JSON/截断/连接中断 | 调用方local_commit=unknown，除非已取得对完整预期请求的matched或原commit确认 | 保原key及完整原请求，重新只读match查询/对账；key_only found或查询失败仍不能确认当前意图 |
 | commit已确认但cleanup失败rc1 | committed与cleanup_failed同时成立 | 查原key恢复结果、保留owner失败；不建新owner静默重开 |
 | 外部发送unknown | 外部状态独立未知 | 领域/适配器对账；SDK不重放外部动作 |
 
@@ -193,7 +201,10 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 **未闭合安装绑定依赖（PR339 B1）**：workspace/incarnation只标目标库，不能代替程序安装身份。describe自报contract/schema一致不证明真实动作仍由获准安装字节执行。#296须在其返修中定义独立于待验describe的expected安装来源、Node/JS入口及必要bundle/schema覆盖、观测与实际调用同安装的不可变或失败关闭前提；不能仅前后hash冒排除ABA。若查询后路径被同声明不同字节替换或无法证明稳定，client必须在本动作业务写前拒绝；已启动后失联仍按D7 unknown，不自动重新信任或重试。本稿不另造安装验证器；取得#339准确返修head后须核这一接缝再冻结实施，未闭合前不得声明可稳定启用本片。
 
 实施验收必须给本动作的F01–F08实际报告，全部当前NOT_RUN：同key顺序/并发、异intent/坏ref/过期expected、两个旧头竞争、工件后/关系后/receipt前rollback及commit后响应丢失、BUSY次数与PG显拒、历史重放非新资格、CLIclient/插件同合同、retouch+research/task真实双消费。
-另外必须覆盖：receipt保留与对象删除、export/restore/fork identity、not_found时原进程仍在途、cleanup后rc1但receipt存在、intent规范测试向量；dev与实际发布包都验，不仅源码测试。
+另外必须覆盖（全部NOT_RUN）：
+- B1恢复反例：S0备份后K已提交→原库丢失→从S0回退；原incarnation写能力须关闭且旧K同/异意图均拒绝；若显式fork，新incarnation不得静默转换旧K.target；只有成功历史连续完整被证明的恢复才可沿旧身份。
+- B2查询反例：key_only found不得令当前意图committed；match相同完整请求才matched；同key异意图须conflict；测试替身强制两意图digest相同而规范原文不同仍conflict；不返还冲突意图正文/结果，不产生业务写/收据/总线事件。
+- receipt保留与对象删除、export/restore/fork身份边界、not_found时原进程仍在途、cleanup后rc1但receipt存在、intent规范测试向量；dev与实际发布包都验，不仅源码测试。
 不把#298五轮Windows门挪作本合同验收，不接管#286锁修复。verifier只经CLI，MCP不自动增加事务动作。
 
 ## 后果
@@ -232,5 +243,5 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 | #296设计PR/H/tree | PR339 / 03f26ae1c61f04b9090873956064eb616cb1266f / c7b75e93b35a70553231d8855dfdb684d57f3520；B1 REQUEST_CHANGES待返修 | 新head须复核安装expected/稳定执行绑定再冻结实施；本稿不替其出门禁/评审判词 |
 | 合同/能力查询 | ygl-public/1.0 + sdk.describe候选；静态描述不启库 | 动态workspace身份/迁移在受管服务业务前核；本稿不改变静态describe无业务库约束 |
 | Ref读取与expected | NativeRef以artifact精确ID/project/target；ExpectedRef用version/content_sha256，本动作二者都需 | 摘要按D4全行schema，不是任意kind通用正文hash；实施前schema黄金冻结 |
-| 提交/收据查询 | artifact.publish→本片append-derived；request.receipt.show→D7精确查询 | receipt原始expected_refs须保存（在canonical_intent与结果外显映射），found/not_found/expired：本片无TTL不产生expired；其他版本expired仍unknown，不可not_sent |
+| 提交/收据查询 | artifact.publish→本片append-derived；request.receipt.show→D7 match/key_only两模式提案 | match必须完整expected_request服务规范化后比较原文；key_only found仅历史存在。receipt保原expected_refs和完整意图但不因查询泄露；本片无TTL不产生expired，其他版本expired仍unknown不可not_sent |
 | client/capability/包 | 同包增量ygl-trees/sdk及schema、client argv/受管窄服务 | 旧rc/JSON不变；客户端CommitKnowledge映射D7，公共response按339允许附加字段，本片请求/不可变receipt结果闭合 |
