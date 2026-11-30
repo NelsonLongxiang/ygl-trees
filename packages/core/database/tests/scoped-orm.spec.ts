@@ -47,6 +47,33 @@ describe("instance-owned lazy ORM", () => {
     expect(loadSelected).not.toHaveBeenCalled(); expect(mocks.open).not.toHaveBeenCalled();
     await expect(owner.getOrm("fixture.db")).rejects.toThrow(/closed/);
   });
+  it("joins a pending successful native close and rejects new gets before release settles", async () => {
+    const released = deferred<void>(), started = deferred<void>(), lease = connection();
+    lease.close.mockImplementation(() => { started.resolve(); return released.promise; });
+    mocks.open.mockResolvedValue(lease);
+    const { owner, loadSelected } = setup();
+    await owner.getOrm("fixture.db");
+    const first = owner.close();
+    let settled = false;
+    const observed = first.then(() => { settled = true; });
+    try {
+      await started.promise;
+      expect(owner.close()).toBe(first);
+      await expect(owner.getOrm("fixture.db")).rejects.toThrow(/closed/);
+      expect(settled).toBe(false);
+      expect(loadSelected).toHaveBeenCalledTimes(1);
+      expect(mocks.open).toHaveBeenCalledTimes(1);
+      expect(lease.close).toHaveBeenCalledTimes(1);
+    } finally {
+      // Always release the fixture barrier, including assertion failure; never leave teardown waiting.
+      released.resolve();
+      await observed;
+    }
+    expect(settled).toBe(true);
+    expect(owner.close()).toBe(first);
+    await expect(owner.getOrm("fixture.db")).rejects.toThrow(/closed/);
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+  });
   it("close during the loader barrier joins assembly and forbids late connection creation", async () => {
     const gate = deferred<typeof registration[]>(), started = deferred<void>();
     const { owner } = setup(vi.fn(() => { started.resolve(); return gate.promise; }));
