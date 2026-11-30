@@ -51,6 +51,8 @@
 | `REVIEW-webui-0.89.1.md` | WebUI 0.89.1 评审 | 视觉 token 与三视图骨架 |
 | `verify-list-perf-156.md`（开发诊断） | Windows 列表计时与串行性能段 | 两版同配置trace与九组pair、fs等待观测；官方G1差异具体干扰源未定，不冒充独立评审或发版验收 |
 
+| `sdk-transaction-receipt-adr.md`（提案） | #297 首片事务与持久请求收据 | SQLite封闭工件+关系+收据，规范intent与原子expected；unknown不重发外部动作、PG新写拒绝；对齐PR339提案，未实施 |
+
 ## 与 plan 的关系
 
 `docs/plan.md` 的执行记录按版本聚合「谁在 rNN 提了什么 → 修在哪」；本目录提供原文。两处若有出入，
