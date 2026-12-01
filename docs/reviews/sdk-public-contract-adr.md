@@ -84,6 +84,15 @@ receipt/publish 在相应阶段未完成时必须标 not_supported；实现后�
 构造参数必须显式包含 executable（或受支持 JS 入口及 Node executable）、cwd、workspace 绝对根、
 backend、session_id；各项目动作还必须有 project。客户端不自动调用 project use，不写父进程环境。
 
+安装身份的 expected 必须来自调用方既有获准安装/冻结绑定及其可核查清单，不反从待验 describe 的自报值构造。
+身份范围覆盖实际 Node executable、JS/CLI 入口、必要的完整 bundle 分块、schema 和会改变执行语义的运行时依赖/加载配置；
+仅入口路径、package version 或 schema 摘要相同不代表安装内容相同。安装清单的具体算法/格式可留实施，覆盖范围与独立来源不可省略。
+首片只支持有可信机制保持上述范围在 describe、装载和动作完成全程受控不可变的安装；可用机制须在实施时给证据，
+不能把文件权限名称、一次路径检查或前后 hash 当保证。Node/入口/分块/解析到的加载目标必须是同一获准冻结范围。
+正常升级、路径重定向、符号链接/加载解析变化或任何可影响执行字节的变化都使本次绑定失效；不得静默重信任新安装。
+无法证明同一稳定内容（包括不能排除 ABA）时，在启动业务动作前拒绝，并记录身份观察 unknown/unsupported；
+已经提交后才发现的异常仍按提交知识 unknown 对账，不倒推未提交。不得为实现本保证自行复制、安装或加锁用户环境。
+
 子进程用 argv 数组、shell=false。继承必要操作系统启动环境，但删除可改变 ygl 落点/选择的继承配置，
 按显式作用域重建已登记环境键；依赖 caller 明确提供的 host-approved 环境/配置引用传 PG 连接，
 秘密不进 argv、错误、日志或能力摘要。不得搜索本机凭据。PG 能力不满足不得回落 SQLite。
@@ -111,6 +120,8 @@ sdk.describe 的拟响应包含 contract_id/version、schema ids+sha256、packag
 动作 id/version、入口（cli/client/managed-plugin）、backend 支持矩阵及对应 rc/错误表引用。
 **静态声明**仅说明发布包的能力；不宣称已连接 workspace、PG schema 可用或业务授权通过。
 
+能力观测只对 D3 的同一获准冻结安装有效，不授信其他同声明安装；保存观测所绑定的安装身份范围及独立 expected 引用。
+业务调用前核该绑定仍有效、实际启动/加载目标仍属同一受控不可变范围；失效或不能证实则拒绝，不自动重跑 describe 后重新授信。
 客户端在业务动作前核契约主版本、所需动作/入口/backend与schema摘要；不兼容先拒绝，
 不靠“版本号足够大”放行。workspace 实际能力由原生服务在业务写前核；失败不得回退其他 backend。
 “业务零写入”与 CLI 启动审计/锁/清理可能写入分开测，不宣称整个进程绝对零写。
@@ -173,7 +184,7 @@ prepare ready 才0，其他动作按原表；不以通用 client 成功替代判
 | V05 | 七读动作真实黄金JSON及缺ID/跨项目/空列表/null/坏行 | DTO完整，rc与payload保持；关系窗口不伪称全量 |
 | V06 | rc0 FAIL、未ready、NEEDS-MATERIAL、ERROR及未知格式 | 进程与领域判定分离；不生成通用PASS |
 | V07 | timeout/中断/截断/解析坏、commit后丢响应、清理rc1 | unknown可查原key，不自动写重试，不伪称回滚 |
-| V08 | 缺能力/版本/backend、安装指纹不匹配 | 业务写前拒绝；审计/锁副作用独立核 |
+| V08 | 缺能力/版本/backend；安装 A/B 声明相同但 Node/入口/分块等字节不同；describe A 后路径换为 B；同字节回换但缺不可变保证（ABA） | 每例记录独立 expected 清单、观测身份、实际启动目标、拒绝点及业务状态前后证据；不匹配/稳定性无法证实均在业务动作启动前拒绝，不重新授信；审计/锁副作用独立核 |
 | V09 | #297同key顺序/并发同intent；异intent；相同内容不同key | 唯一工件关系收据/重放与冲突符合合同，不把内容去重代请求幂等 |
 | V10 | expected竞争、工件后/关系后/收据前失败与commit后失联 | 版本冲突不覆盖；原生事务无半套；收据恢复已提交事实 |
 | V11 | SQLite/声明支持的真PG、忙锁重试计数 | 无外部IO重做；缺PG腿明确NOT_RUN不能报跨backend通过 |

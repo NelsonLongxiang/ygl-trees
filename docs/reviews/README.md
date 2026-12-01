@@ -20,7 +20,6 @@
 
 | 文件 | 主题 | 结论要点 |
 |---|---|---|
-| [sdk-public-contract-adr.md](sdk-public-contract-adr.md)（ADR方案，PROPOSED） | #296 统一公开契约与最小类型化 CLI client | 同包增量子入口、七读取与能力协商；#297 收据/单复合动作接缝；设计合入不使契约生效，运行验收 NOT_RUN |
 | `archive-m13/REVIEW-spec-validator-m13.md` | M13 设计评审（首轮） | 零人工确认、判据可机读、语料黄金化 |
 | `archive-m13/REVIEW-spec-validator-m13-r2.md` – `r6.md` | 设计细化（契约/封包/盲审/P0–P5） | 契约形状、封包 footer、open-world 议题 |
 | `archive-m13/REVIEW-spec-validator-m13-r7.md` – `r9.md` | 引擎实现评审 | compare 语义、predicate AST、corpus 冻结 |
@@ -51,6 +50,8 @@
 | `REVIEW-0.84.0.md` | 0.84 版本评审 | 判定落账与校准读出 |
 | `REVIEW-webui-0.89.1.md` | WebUI 0.89.1 评审 | 视觉 token 与三视图骨架 |
 | `verify-list-perf-156.md`（开发诊断） | Windows 列表计时与串行性能段 | 两版同配置trace与九组pair、fs等待观测；官方G1差异具体干扰源未定，不冒充独立评审或发版验收 |
+| `dsh-context-channel-b-plan.md`（方案） | 通道 B：`ygl-trees/dsh-context` 每步推送（#333，承接 #237） | 与通道 A 的边界（固定路标 vs 按需导航）；三个待校准参数（门槛/top-k/冷却）与校准方法；八条护栏；可选 peerDependency 与版本矩阵；试点席待属主指定；一周采纳报告口径 |
+| [sdk-public-contract-adr.md](sdk-public-contract-adr.md)（ADR方案，PROPOSED） | #296 统一公开契约与最小类型化 CLI client | 同包增量子入口、七读取与能力协商；#297 收据/单复合动作接缝；设计合入不使契约生效，运行验收 NOT_RUN |
 
 ## 与 plan 的关系
 
