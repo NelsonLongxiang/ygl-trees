@@ -23,7 +23,7 @@ PR339该头的[非作者评审7273696660](https://github.com/NelsonLongxiang/ygl
 - [retouch #24](https://github.com/NelsonLongxiang/ecom-retouch-flow/issues/24) 已有领域请求算法与精确媒体/上下文引用；它仍钉发行版本。
   既有领域实现不是所有 ygl 写入口均有通用收据的证明；本稿不改其业务验收或立即升级消费者。
 
-## 决策（待非作者评审与维护线接受）
+## 决策（D1–D8曾获固定头设计PASS；D2A为已接受G2合同落稿，增量待复核）
 
 ### D1. 首片只做一个封闭动作，不提供任意事务 callback
 
@@ -89,13 +89,17 @@ parent_expected.version与原生版本同时核验；input/output字符串按UTF
 同 key 不同意图返回 conflict，不创建业务记录或新成功收据。不同 namespace/project 的相同 key 独立，不表示跨作用域可以绕开业务权限。
 
 **身份取舍**：新增 workspace UUID 与 database_incarnation UUID 由原生维护线在显式迁移中登记，非路径哈希、环境变量或客户端自报。
+**G2落稿状态（2026-11-30 14:35Z后）**：A有限收据保留/FK、B保守恢复、C原生维护准入合同均已获属主仅设计接受（KB47989b719a/428790ed03/e91bd5e3a3）；这只冻结后续实施依据，不授迁移/接线/部署，G2实际实现与动态仍未闭。当前Target/readProject不是下述原生权威。
 恢复分两类，**不是所有恢复都可沿用原写身份**：
 - 只有经获准恢复流程可证明所有已确认成功的receipt/key历史连续、完整保留，才可恢复原workspace/incarnation的写能力；不能用快照自身内容、当前只剩一个authority或旧expected仍匹配作此证明。
 - 旧备份回退、丢失日志或任何无法排除“备份之后曾有成功提交”的恢复，原incarnation写能力关闭，原请求提交知识保持unknown。可以显式fork新incarnation，但旧请求target必须因身份不匹配而拒绝，不准client偷偷换身份/key当成重放。来源收据只作历史查询，历史缺失必须标未知而非未提交。
-- 连续性证明/恢复批准属于维护线恢复前置，不在本稿新造恢复服务或第二账本。首片只支持受控恢复流程；不能检测管理员在服务之外无通知地覆写库，未遵守流程的恢复不属永久key承诺支持范围，客户端不能凭库中自报标志证明安全。
+- 连续性证明/恢复批准属于维护线恢复前置，不在本稿新造恢复服务或第二账本。首版一般备份只作历史读或显式fork；保原写身份仅限可证明完整停写搬迁：先撤写/阻新borrow、所有写在途明确commit/rollback、owner排空且旧authority失效；独占搬迁件含必要WAL，目标先write_disabled，完整成功历史可复算一致、登记与维护代次原子切换后才开放。切换/撤销未知则两端禁写；跨机不能保证旧源失效就不支持保身份。路径/UUID/hash/零receipt/MAX时间/仅剩一个authority均不是连续性证明。正常无恢复重启可依受保护登记重核，不声称检测管理员无通知覆写。
+- 首版不实现通用日志追赶或远程连续性平台；一般旧备份默认历史读或显式fork，旧请求原target拒，不以自动换key/身份重放。
 原样复制同一身份的两份库不能同时作为可写 authority；本片不提供分布式克隆检测或跨库 exactly-once。
 若无法证明当前写目标是受准incarnation且D2成功历史连续前提成立，能力不可声明支持写，写入口在进入业务事务前失败关闭；不静默迁移、换home或生成新身份掩盖不确定性。
-身份与 fork/恢复管理不进入 MCP 新动作，具体迁移 schema 仍须评审，不由 client 自动执行。
+身份与fork/恢复管理不进入MCP新动作，具体迁移schema与最终编号仍须评审/G3统筹，不由client自动执行。
+
+**已接受原生维护与准入合同（拟补，尚无实际可信提供者）**：受保护维护登记必须绑定实际DataSource对象、owner实例、connection epoch、资源与维护/准入代次；打开时从真实连接核后端/schema/main及attached库和目标身份，与受保护登记逐项比对，再由创建者产生借用能力。plain Target、caller自建DS、结构克隆、readProject回调或请求scope都不是该权威；无可核提供者/可保护撤销配置时unsupported，不公布写能力。每次写在该owner借用和同manager取得writer reservation后重核原生identity、principal+namespace+project+action及当前维护/授权代次，再做receipt/expected/业务写；close/reopen/目标变化/撤销使旧能力失效。撤销与业务按同一SQLite锁/受控变更协议串行；无法提供最终一致性的外部授权适配不启写。只读历史查询独立核read_receipt，删项目默认拒，获准保管角色另准；重放不绕当前append_derived权限。数据库身份不替PR339程序安装身份。
 
 ### D3. 可复算 intent，而不是任意 JSON.stringify
 
@@ -207,6 +211,31 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 - receipt保留与对象删除、export/restore/fork身份边界、not_found时原进程仍在途、cleanup后rc1但receipt存在、intent规范测试向量；dev与实际发布包都验，不仅源码测试。
 不把#298五轮Windows门挪作本合同验收，不接管#286锁修复。verifier只经CLI，MCP不自动增加事务动作。
 
+### D2A. G2已接受合同与实施差距（仅设计落稿，非G2关闭）
+
+**A：有限FK与永久保留**——仅command_receipts不向可删除业务project/artifact/relation设级联FK；成功scope tuple、schema/规范化版本、canonical原文及digest、原结果/receipt身份/commit信息永久保留。业务行删除只处理业务事实，不删成功key、不把历史ref冒充活对象；PK/unique、原文精确匹配与历史查回权限不变。敏感内容准入/退役另批，不能以永久保留为由免除准入；法律删除/清场与原文冲突时另案退役/隔离并禁写/重放，不提供删正文仍精确重放的虚假模式。首版无TTL/自动redaction/仅摘要替代。
+
+**B：保守恢复**——一般备份/导出恢复只历史读或显式fork；fork新incarnation保origin，来源receipt不改成新scope成功，旧请求target硬拒。保原写身份只限完整受控停写搬迁（撤写/排空/旧源失效/完整含WAL搬迁件/目标先拒写/历史比对/登记原子切换），无法证明就拒。普通export缺receipt或身份配置须标不完整，不具原身份可写恢复资格；过滤/精简export不用于可写恢复。PG镜像仅历史，无本片PG写。
+
+**C：原生维护与准入**——受保护登记绑定实际DS/owner/epoch及维护准入代次，同锁同事务重核当前principal+namespace+project+action；无可信提供者unsupported。敏感内容准入、敏感退役、销毁/删除业务对象均不由本设计自动授权。
+
+**与v3.1未提交实现的差距**：下表“代码已写”只表示未提交候选源码存在且经静态复核，绝不表示已接线或动态通过。v3.1为12文件patch SHAa5a3d6598df5b8c327c9f294ca4236401a97215cb234eaf80b9d6d62476ff14a；base b5e19ded85780f22e74b9055d1e9fc18e48a337c/tree479964a49f695ec42e4d6fbbde78688ee9cac4bc。
+
+| G2条款 | v3.1已有源码/缺口 | 状态与待验 |
+|---|---|---|
+| command_receipts永久复合PK/unique、无业务级联FK、成功才写 | DDL/entity/原事务写入和export/mirror/migrate/stats触点已写；无业务关系映射 | 代码已写；A设计已接受，迁移/删除语义N09/N10/N14 NOT_RUN，最终schema号待G3 |
+| 业务删除/导出/fork不改原receipt | 没有专门fork/restore/退役流程或删除策略实现，当前表无cascade只是DDL事实 | 未接线；N08/N09/N11及过滤export/退役另批，不能声明语义已验 |
+| 实际DS/owner/epoch绑定与受保护维护登记 | 仅Target参数和DS方言/project状态比较；没有登记、私有借用句柄、owner epoch、main/attached/redirect核验或真实连接绑定 | 未实现/无实际可信提供者；N01/N02必须unsupported而非把回调当权威 |
+| 同锁同事务当前namespace/project/action准入 | requireTarget只核active project，lookup仅readProject回调；无principal/namespace/action提供者、撤权锁序/代次 | 未实现；N03/N04/N12待补合同适配和负例 |
+| 历史读权限/删项目默认拒/无存在性泄露 | match规范化与key_only分离已写；项目删除后的保管角色/无侧漏边界未实现 | 查询算法已写未动态验证；N04及历史读未接线 |
+| 完整停写搬迁/源失效/目标先拒/历史比对/原子切换 | 无维护流程、搬迁件、独占/旧源失效、连续性核验或状态机 | 未实现；N05–N08/N11全NOT_RUN，旧备份只能按合同历史读/fork，当前代码没有该模式 |
+| 正常恢复与fork/旧target拒绝 | 无恢复/fork命令或历史只读模式 | 未实现；不能将现字符串比较称为连续性证明 |
+| 敏感内容准入/退役与销毁 | 没有提供者、政策执行或退役流程 | 另批，不在首片代码中推定；N14只列待验 |
+
+**N01–N14逐项出口（全部NOT_RUN，源码存在不等实测）**：N01错库同Target→实际绑定拒/零写；N02伪句柄/旧owner epoch→拒且新owner重核；N03错namespace/project/action或旧代次→当前准入拒无存在性泄露；N04撤权/删项目→写拒、历史读仅受准保管角色；N05备份后K提交回退旧快照→旧身份禁写、同异意图均拒且缺K仍unknown；N06在途未知/漏WAL/源未失效/切换失败→不保原身份、两端拒；N07完整停写搬迁正例→历史一致且不重写；N08 fork旧target拒且来源历史不变；N09业务删除receipt保留/权限不变/不冒活对象；N10强制digest碰撞异原文仍冲突、裁剪不冒精确判等；N11过滤/缺身份export不授原身份恢复；N12撤权与业务同锁明确胜负；N13 PG历史可镜像但新写拒无fallback；N14单删成功receipt后旧域不得继续写，销毁另案。每例需验证commit/cleanup/response/external知识分层、owner排空关闭和基表/关系/receipt/audit/bus零泄漏或准确增量。
+
+**精确未决前置**：实际可信维护/恢复/准入提供者与受保护配置落点、可证独占/旧源失效及OS目标身份能力、namespace授权与SQLite锁一致性适配、删项目后的保管授权来源、敏感内容准入与退役另批、G3统一schema编号/迁移顺序、PR339安装binding。上述任一未闭均保持unsupported或NOT_RUN，不以A/B/C设计接受、G1源码补齐或本落稿替代。
+
 ## 后果
 
 ### 选择收益与代价
@@ -215,7 +244,7 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 - receipt永久唯一身份与同事务解决本地丢响应对账，代价是持久存储增长、迁移/备份/恢复纪律与身份管理。
 - 状态token避免给所有对象强加revision列，但不具备ABA防护或授权fencing；有此需求的领域动作不得误用。
 - 单事务helper需要有限重构已有内部写函数，不改变旧CLI；必须用回归证明而非本文宣称兼容。
-- 本方案对workspace身份和receipt表FK保留提出schema治理取舍；未获专项评审不实施，不把“设计PR通过”升级为迁移批准。
+- workspace身份与receipt表FK保留取舍已经G2 A/B/C仅设计接受；实际迁移、接线与动态仍待专项实施和验证，不把“设计已接受”升级为迁移或运行批准。
 
 ### 拒绝备选
 
@@ -230,7 +259,7 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 
 推迟PG写、公开callback、批量事务、全kind版本协议、自动receipt裁剪、外部IO/文件发布、业务授权引擎、HTTP服务、调度、自动安装升级。
 本PR只新增本ADR，不改源码、schema、迁移、测试、包版本、锁、技能或工具登记；不合并、发版、部署或关闭#297。
-历史#285生命周期和旧消费者钉版继续有效；新动作/schema/SDK/F01–F08运行全部NOT_RUN。
+历史#285生命周期和旧消费者钉版继续有效；新动作/schema/SDK/F01–F08及G2 N01–N14运行全部NOT_RUN。G2 A/B/C为已接受设计而非已实现或动态通过；D2A及差距清单增量待非作者复核，PR340旧头PASS不自动迁新稿。
 
 ### 本文档候选验证（不代新合同实现验收）
 
