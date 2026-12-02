@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
+import { canForParity } from "../../../techtree/model/tests/can-parity";
 
 const ROOT = resolve(__dirname, "../../../..");
 const BIN = join(ROOT, "dist/bundle/bin.cjs");
@@ -49,7 +50,11 @@ function both(args: string[]): { rc: number | null; json: any } {
   expect(p.rc, "pg: " + p.text).toBe(s.rc);
   const sj = s.out.trim() ? normalise(JSON.parse(s.out)) : null;
   const pj = p.out.trim() ? normalise(JSON.parse(p.out)) : null;
-  expect(pj, args.join(" ")).toEqual(sj);
+  if (args[0] === "node" && args[1] === "can" && !args.some((arg) => arg === "--eval" || arg.startsWith("--eval="))) {
+    expect(canForParity(pj), args.join(" ")).toEqual(canForParity(sj));
+  } else {
+    expect(pj, args.join(" ")).toEqual(sj);
+  }
   return { rc: p.rc, json: pj };
 }
 
@@ -116,7 +121,16 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     both(["node", "link", "a", "B"]);
     both(["node", "cond", "add", "B", "--name", "lvl", "--op", ">=", "--value", "2"]);
     both(["node", "cond", "add", "B", "--name", "promo", "--op", ">=", "--value", "1", "--optional", "--effect", "cost_mul", "--weight", "0.5"]);
-    expect(both(["node", "can", "B"]).json).toMatchObject({ ok: false });
+    both(["node", "cond", "add", "B", "--name", "zeta", "--op", ">=", "--value", "3"]);
+    const blocked = both(["node", "can", "B"]);
+    expect(blocked.rc).toBe(0);
+    expect(blocked.json).toMatchObject({ ok: false });
+    expect(canForParity(blocked.json).missing_required).toEqual(["a (AND)", "lvl >= 2", "zeta >= 3"]);
+    const batch = both(["node", "can", "B", "a"]);
+    expect(batch.rc).toBe(0);
+    expect(batch.json.map((r: any) => r.key)).toEqual(["B", "a"]);
+    expect(canForParity(batch.json[0]).missing_required).toEqual(["a (AND)", "lvl >= 2", "zeta >= 3"]);
+    expect(both(["node", "cond", "rm", "B", "--name", "zeta"]).rc).toBe(0);
     both(["node", "unlock", "a"]);
     expect(both(["node", "show", "a"]).json.node).toMatchObject({ state: "unlocked", unlocked_at: "<time>" });
     expect(both(["node", "can", "B", "--state", "lvl=2"]).json).toMatchObject({ ok: true, cost_multiplier: 1 });
