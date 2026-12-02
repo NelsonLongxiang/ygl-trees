@@ -8,9 +8,9 @@
 
 [#289 的收敛](https://github.com/NelsonLongxiang/ygl-trees/issues/289#issuecomment-7032698670) 把统一 SDK 公开合同归 #296，复合事务/期望版本/请求收据归 #297。
 本稿复用 #297 八组故障标准与 #296 静态盘点，不再提交一份“可准备什么”的矩阵，而选择一条可被否决、替换和实现的首片合同。
-已读取[#296设计PR339](https://github.com/NelsonLongxiang/ygl-trees/pull/339)：head `03f26ae1c61f04b9090873956064eb616cb1266f` / base `b5e19ded85780f22e74b9055d1e9fc18e48a337c` / tree `c7b75e93b35a70553231d8855dfdb684d57f3520`。两稿均为提案，非接口已生效。
+已读取[#296设计PR339](https://github.com/NelsonLongxiang/ygl-trees/pull/339)：初读 head `03f26ae1c61f04b9090873956064eb616cb1266f` / tree `c7b75e93b35a70553231d8855dfdb684d57f3520`；该PR现已以 head `c4a11d8e26e439914c8850cd98ad58f9f123681d` 合入 master（merge `5660343bf7c7546f2068843a645281df9d8e988e` / tree `600f115d007d5ed618e7b9aac9786797ab96d3a3`）。两稿仍为设计，设计合入非接口已生效。
 本稿消费PR339的公开分层与接缝并在D9列出对齐；CLI/SDK最终方法绑定及schema黄金仍须实施前同评审。二者不能凭彼此草案宣称已接受。
-PR339该头的[非作者评审7273696660](https://github.com/NelsonLongxiang/ygl-trees/pull/339#issuecomment-7273696660)为REQUEST_CHANGES：B1安装身份expected、覆盖范围、describe与真实调用同安装绑定待修。本稿不以旧声明视为B1已闭合，D9列其依赖。
+PR339旧头03f26的[非作者评审7273696660](https://github.com/NelsonLongxiang/ygl-trees/pull/339#issuecomment-7273696660)为REQUEST_CHANGES（B1安装身份expected、覆盖范围、describe与真实调用同安装绑定待修），保留为历史。其B1设计返修已随c4a11d8e合入并经非作者增量PASS（[7328011228](https://github.com/NelsonLongxiang/ygl-trees/pull/339#issuecomment-7328011228)）；**设计已返修，安装绑定实施验收仍NOT_RUN**。本稿不以设计合入视为B1实施闭合，D9列其依赖。
 
 ### 现有能力与缺口
 
@@ -202,7 +202,7 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 已按PR339准确头核D1–D8与公开接缝。公共契约父标识拟为其`ygl-public/1.0`，本动作独立语义标识不取代父合同；描述器列`artifact.publish`及`request.receipt.show`的入口/backend/schema与状态。实现完整且故障测试可用后标experimental，F01–F08及PR339 V09–V12独立实测完成后才能升stable；不能要求stable才允许参加验收。设计PR仍为提案，不据此发布schema或SDK。
 本稿不增加七读取SDK范围；读ref所需的完整artifact与project字段由PR339的produce.show/project.show承载，缺失就unsupported，不用rel窗口推算版本。包/SDK使用其同包增量子入口提案；禁止提前exports截断旧deep imports。
 如#296不支持D2/D4/D7必需语义，应返修两份提案，不用临时深层import或外层账本补洞。
-**未闭合安装绑定依赖（PR339 B1）**：workspace/incarnation只标目标库，不能代替程序安装身份。describe自报contract/schema一致不证明真实动作仍由获准安装字节执行。#296须在其返修中定义独立于待验describe的expected安装来源、Node/JS入口及必要bundle/schema覆盖、观测与实际调用同安装的不可变或失败关闭前提；不能仅前后hash冒排除ABA。若查询后路径被同声明不同字节替换或无法证明稳定，client必须在本动作业务写前拒绝；已启动后失联仍按D7 unknown，不自动重新信任或重试。本稿不另造安装验证器；取得#339准确返修head后须核这一接缝再冻结实施，未闭合前不得声明可稳定启用本片。
+**未闭合安装绑定依赖（PR339 B1）**：workspace/incarnation只标目标库，不能代替程序安装身份。describe自报contract/schema一致不证明真实动作仍由获准安装字节执行。#296须在其返修中定义独立于待验describe的expected安装来源、Node/JS入口及必要bundle/schema覆盖、观测与实际调用同安装的不可变或失败关闭前提；不能仅前后hash冒排除ABA。若查询后路径被同声明不同字节替换或无法证明稳定，client必须在本动作业务写前拒绝；已启动后失联仍按D7 unknown，不自动重新信任或重试。本稿不另造安装验证器；实施前须对#339已合入的准确头（现为c4a11d8e）核这一接缝再冻结实施，未闭合前不得声明可稳定启用本片。
 
 实施验收必须给本动作的F01–F08实际报告，全部当前NOT_RUN：同key顺序/并发、异intent/坏ref/过期expected、两个旧头竞争、工件后/关系后/receipt前rollback及commit后响应丢失、BUSY次数与PG显拒、历史重放非新资格、CLIclient/插件同合同、retouch+research/task真实双消费。
 另外必须覆盖（全部NOT_RUN）：
@@ -269,7 +269,7 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 
 | 依赖 | 当前状态 | 绑定前必须核的内容 |
 |---|---|---|
-| #296设计PR/H/tree | PR339 / 03f26ae1c61f04b9090873956064eb616cb1266f / c7b75e93b35a70553231d8855dfdb684d57f3520；B1 REQUEST_CHANGES待返修 | 新head须复核安装expected/稳定执行绑定再冻结实施；本稿不替其出门禁/评审判词 |
+| #296设计PR/H/tree | PR339已合入master：head c4a11d8e26e439914c8850cd98ad58f9f123681d，merge 5660343bf7c7546f2068843a645281df9d8e988e / tree 600f115d007d5ed618e7b9aac9786797ab96d3a3；B1设计已返修，安装绑定实施验收NOT_RUN | 实施前须对该已合入准确头复核安装expected/稳定执行绑定并做接缝验收；本稿不替其实施出门禁/验收 |
 | 合同/能力查询 | ygl-public/1.0 + sdk.describe候选；静态描述不启库 | 动态workspace身份/迁移在受管服务业务前核；本稿不改变静态describe无业务库约束 |
 | Ref读取与expected | NativeRef以artifact精确ID/project/target；ExpectedRef用version/content_sha256，本动作二者都需 | 摘要按D4全行schema，不是任意kind通用正文hash；实施前schema黄金冻结 |
 | 提交/收据查询 | artifact.publish→本片append-derived；request.receipt.show→D7 match/key_only两模式提案 | match必须完整expected_request服务规范化后比较原文；key_only found仅历史存在。receipt保原expected_refs和完整意图但不因查询泄露；本片无TTL不产生expired，其他版本expired仍unknown不可not_sent |
