@@ -578,7 +578,7 @@ export async function main(argv: string[]): Promise<number> {
       checkPgWorkspace(home, pgUrl, PG_BUSINESS ? dbPath(home) : undefined);
     }
   } catch { bad(ctx, "workspace backend binding conflicts with configured target; use the bound PG target or a separate YGL_HOME (no SQLite fallback)"); return 2; }
-  return runWorkspaceInvocation(ctx, pgUrl ? { dialect: "postgres", url: pgUrl } : { dialect: "sqlite", file }, async ({ ctx, invocation, orm, detachControl }) => {
+  return runWorkspaceInvocation(ctx, pgUrl ? { dialect: "postgres", url: pgUrl } : { dialect: "sqlite", file }, async ({ ctx, invocation, orm, detachControl, stagePublication }) => {
   if (pgUrl && PG_BUSINESS) {
     if (group === "project" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped"); return 2; }
     if (group === "tree" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG tree use does not support --global; selection is session-scoped"); return 2; }
@@ -802,7 +802,7 @@ export async function main(argv: string[]): Promise<number> {
   const asyncStore = pgUrl ? new AsyncResearchStore(pgUrl) : new AsyncResearchStore(db);
   invocation.own({ name: "native-store", close: () => asyncStore.close() });
   const env: any = {
-    ctx, orm, invocation, detachControl,
+    ctx, orm, invocation, detachControl, stagePublication,
     cordis: app,     // Cordis Context (long-running services)
     db,              // DB instance (from ctx.database or fallback)
     store,           // Store (from ctx.research or fallback) — legacy sync face

@@ -11,7 +11,7 @@
  * @module @ygl/techtree-model/async-store
  */
 import { DB } from "../../../core/database/src/db";
-import { AsyncDb, SqliteAsyncDb, getAsyncDb, assertSyncDelegationAllowed, type SnapshotQueries } from "../../../core/database/src/asyncdb";
+import { AsyncDb, SqliteAsyncDb, getAsyncDb, assertSyncDelegationAllowed, type SnapshotQueries, type PgAsyncDb } from "../../../core/database/src/asyncdb";
 import { TreeStore, Row } from "./reads";
 import { recordSelectionVia, sessionId, type Selection } from "../../../core/database/src/selection";
 
@@ -54,39 +54,58 @@ export async function materializeTree(adb: AsyncDb, treeId: string): Promise<DB>
   return mem;
 }
 
-/**
- * #176 W1-T4a: copy what `node export` reads for one tree out of PG — trees, nodes, node_edges,
- * node_conditions, node_index — inside a single read-only snapshot (PgAsyncDb.readSnapshot), so an
- * export is the definition before or after a concurrent write, never a mix of the two. Only the
- * columns of the SQLite schema are copied (PG search columns are dropped) and rows come out in the
- * export order of reads.ts exportTree, which sorts again in JavaScript: the contract has one home.
- * The caller owns the returned handle and must close it.
- */
-export async function materializeTreeDefinition(adb: AsyncDb, treeId: string): Promise<DB> {
-  const mem = new DB(":memory:");
-  mem.run("PRAGMA foreign_keys=OFF");
-  const colsOf = (table: string): string[] => (mem.all(`PRAGMA table_info(${table})`) as Row[]).map((c) => String(c.name));
-  const grab = async (q: SnapshotQueries, table: string, alias: string, from: string, params: unknown[]): Promise<void> => {
-    const cols = colsOf(table);
-    const prefix = alias ? `"${alias}".` : "";
-    const rows = await q.all(`SELECT ${cols.map((c) => `${prefix}"${c}"`).join(", ")} FROM ${from}`, params);
-    if (!rows.length) return;
-    const st = mem.db.prepare(`INSERT INTO ${table}(${cols.map((c) => `"${c}"`).join(",")}) VALUES(${cols.map(() => "?").join(",")})`);
-    for (const r of rows) st.run(cols.map((c) => r[c] ?? null));
-  };
-  try {
-    await (adb as import("../../../core/database/src/asyncdb").PgAsyncDb).readSnapshot(async (q) => {
-      await grab(q, "trees", "", "trees WHERE id=?", [treeId]);
-      await grab(q, "nodes", "", 'nodes WHERE tree_id=? ORDER BY tier, key COLLATE "C", id', [treeId]);
-      await grab(q, "node_edges", "e", 'node_edges e JOIN nodes p ON p.id=e.parent_id JOIN nodes c ON c.id=e.child_id WHERE e.tree_id=? ORDER BY p.key COLLATE "C", c.key COLLATE "C", e.rel, e.mode, e.id', [treeId]);
-      await grab(q, "node_conditions", "c", 'node_conditions c JOIN nodes n ON n.id=c.node_id WHERE n.tree_id=? ORDER BY n.key COLLATE "C", c.kind, c.op, c.value, c.name, c.id', [treeId]);
-      await grab(q, "node_index", "", "node_index WHERE tree_id=?", [treeId]);
-    });
-  } catch (e) {
-    mem.close(); // a failed copy must not leak the in-memory handle
-    throw e;
+/** PG twin of selection.resolveTree: flag > env > session chain > global > only > none. */
+async function pgTreeSelection(q: SnapshotQueries, explicit?: string): Promise<Selection> {
+  if (explicit) return { name: explicit, id: "", source: "flag" };
+  if (process.env.YGL_TREE) return { name: process.env.YGL_TREE, id: "", source: "env" };
+  const parts = sessionId().split("/").filter(Boolean);
+  const chain = parts.length ? parts.map((_, i) => `current_tree@${parts.slice(0, parts.length - i).join("/")}`) : ["current_tree@default"];
+  for (const key of [...chain, "current_tree"]) {
+    const row = await q.get("SELECT value FROM meta WHERE key=?", [key]);
+    if (row?.value) return { name: String(row.value), id: "", source: key === "current_tree" ? "global" : "session" };
   }
-  return mem;
+  const rows = await q.all("SELECT name FROM trees LIMIT 2");
+  return rows.length === 1 ? { name: rows[0].name, id: "", source: "only" } : { name: "", id: "", source: "none" };
+}
+
+export class PgExportSelectionError extends Error {}
+
+/** The caller owns the PG connection. Selection and all definition reads share its snapshot. */
+export async function exportPgTree(adb: PgAsyncDb, explicit?: string): Promise<ReturnType<TreeStore["exportTree"]>> {
+  return adb.readSnapshot(async (q) => {
+    const { name } = recordSelectionVia(await pgTreeSelection(q, explicit));
+    if (!name) throw new PgExportSelectionError("no tree selected; use --tree to select a tree");
+    const rows = await q.all("SELECT id FROM trees WHERE name=? OR id=? LIMIT 2", [name, name]);
+    if (!rows.length) throw new PgExportSelectionError(`tree not found: ${name}`);
+    if (rows.length !== 1) throw new PgExportSelectionError(`ambiguous tree selector: ${name}`);
+    const treeId = String(rows[0].id);
+    const mem = new DB(":memory:");
+    let data: ReturnType<TreeStore["exportTree"]>;
+    try {
+      mem.run("PRAGMA foreign_keys=OFF");
+      const colsOf = (table: string): string[] => (mem.all(`PRAGMA table_info(${table})`) as Row[]).map((c) => String(c.name));
+      const grab = async (table: string, alias: string, from: string, params: unknown[]): Promise<number> => {
+        const cols = colsOf(table);
+        const prefix = alias ? `"${alias}".` : "";
+        const rows = await q.all(`SELECT ${cols.map((c) => `${prefix}"${c}"`).join(", ")} FROM ${from}`, params);
+        if (!rows.length) return 0;
+        const st = mem.db.prepare(`INSERT INTO ${table}(${cols.map((c) => `"${c}"`).join(",")}) VALUES(${cols.map(() => "?").join(",")})`);
+        for (const r of rows) st.run(cols.map((c) => r[c] ?? null));
+        return rows.length;
+      };
+      if (!(await grab("trees", "", "trees WHERE id=?", [treeId]))) throw new PgExportSelectionError(`tree not found: ${name}`);
+      await grab("nodes", "", 'nodes WHERE tree_id=? ORDER BY tier, key COLLATE "C", id', [treeId]);
+      await grab("node_edges", "e", 'node_edges e JOIN nodes p ON p.id=e.parent_id JOIN nodes c ON c.id=e.child_id WHERE e.tree_id=? ORDER BY p.key COLLATE "C", c.key COLLATE "C", e.rel, e.mode, e.id', [treeId]);
+      await grab("node_conditions", "c", 'node_conditions c JOIN nodes n ON n.id=c.node_id WHERE n.tree_id=? ORDER BY n.key COLLATE "C", c.kind, c.op, c.value, c.name, c.id', [treeId]);
+      await grab("node_index", "", "node_index WHERE tree_id=?", [treeId]);
+      data = new TreeStore(mem).exportTree(treeId);
+    } catch (error) {
+      try { mem.close(); } catch { /* Retain the first read or projection failure. */ }
+      throw error;
+    }
+    mem.close();
+    return data;
+  });
 }
 
 export class AsyncTreeStore {
@@ -129,21 +148,7 @@ export class AsyncTreeStore {
     return t;
   }
 
-  /** PG twin of selection.resolveTree: flag > env > session chain > global > only > none. */
-  private async pgTreeSelection(explicit?: string): Promise<Selection> {
-    if (explicit) return { name: explicit, id: "", source: "flag" };
-    if (process.env.YGL_TREE) return { name: process.env.YGL_TREE, id: "", source: "env" };
-    const parts = sessionId().split("/").filter(Boolean);
-    const chain = parts.length ? parts.map((_, i) => `current_tree@${parts.slice(0, parts.length - i).join("/")}`) : ["current_tree@default"];
-    for (const key of chain) {
-      const v = await this.metaGet(key);
-      if (v) return { name: v, id: "", source: "session" };
-    }
-    const g = await this.metaGet("current_tree");
-    if (g) return { name: g, id: "", source: "global" };
-    const rows = await this.adb.all("SELECT name FROM trees LIMIT 2");
-    return rows.length === 1 ? { name: rows[0].name, id: "", source: "only" } : { name: "", id: "", source: "none" };
-  }
+
 
   /** PG twin of selection.resolveProject for the tree-use mismatch hint: flag > env > session chain. */
   async pgProjectSelection(flag?: string): Promise<{ id: string; name: string; source: string }> {
@@ -246,7 +251,7 @@ export class AsyncTreeStore {
     this.guard(); return this.sync.treeList();
   }
   async treeSelection(name?: string): Promise<{ name: string | null; source: string }> {
-    if (this.pg) return recordSelectionVia(await this.pgTreeSelection(name));
+    if (this.pg) return recordSelectionVia(await pgTreeSelection(this.adb, name));
     this.guard(); return this.sync.treeSelection(name);
   }
   async nodeGet(treeId: string, keyOrId: string): Promise<Row | null> {
@@ -362,12 +367,7 @@ export class AsyncTreeStore {
     this.guard(); return this.sync.ready(treeId, context, state);
   }
 
-  /** PG (#176 W1-T4a): one read-only snapshot of the tree's definition, then the same synchronous export. */
   async exportTree(treeId: string): Promise<unknown> {
-    if (this.pg) {
-      const mem = await materializeTreeDefinition(this.adb, treeId);
-      try { return new TreeStore(mem).exportTree(treeId); } finally { mem.close(); }
-    }
     this.guard(); return this.sync.exportTree(treeId);
   }
 

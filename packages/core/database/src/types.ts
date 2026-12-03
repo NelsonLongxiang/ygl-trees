@@ -20,6 +20,7 @@ export interface Env {
   orm?: import("./scoped-orm").OrmAccess;
   invocation?: import("./invocation").InvocationAccess;
   detachControl?: () => void;
+  stagePublication?: (publication: { publish(): void; discard?(): void }) => void;
   ctx: Ctx;
   db: any; // DB instance (import from core/db for the real type)
   store: any; // Store instance (legacy sync face — db-cmds/webui until B4)

@@ -15,8 +15,11 @@ import { pgOrm, workspaceOrm } from "../../../core/database/src/orm-access";
  *   ygl-trees node export [--out file]  portable JSON
  */
 import * as fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
+import { PgAsyncDb } from "../../../core/database/src/asyncdb";
 import { Env } from "../../../core/database/src/types";
-import { AsyncTreeStore } from "./async-store";
+import { AsyncTreeStore, exportPgTree, PgExportSelectionError } from "./async-store";
 import { emitJson, ok, bad, out, head, table, show, paint, C, ack, warn } from "../../../core/text/src/fmt";
 import { rejectBare, validateEnum } from "../../../core/text/src/flagcheck";
 
@@ -34,7 +37,63 @@ import { clip, nowIso, shortId } from "../../../core/text/src/text";
 // direct-032bf3b4 (require-in-catch silently dies under ESM hosts).
 import { emitEvent } from "../../../core/text/src/eventbus";
 
+async function runPgExport(env: Env, url: string, flags: Env["args"]["flags"]): Promise<number> {
+  const { ctx, invocation, stagePublication } = env;
+  if (!invocation || !stagePublication) throw new Error("PG export requires a managed invocation");
+  const adb = new PgAsyncDb(url);
+  invocation.own({ name: "pg-tree-export", close: () => adb.close() });
+  const selector = flags.t ?? flags.tree;
+  const dest = flags.out === undefined || flags.out === true ? "" : String(flags.out);
+  let data: Awaited<ReturnType<typeof exportPgTree>>;
+  try {
+    data = await exportPgTree(adb, selector ? String(selector) : undefined);
+  } catch (error) {
+    bad(ctx, error instanceof PgExportSelectionError ? error.message : pgFailure());
+    return 1;
+  }
+
+  let temporary: string | undefined;
+  const discard = () => { if (temporary) fs.rmSync(temporary, { force: true }); };
+  try {
+    if (!dest) {
+      if (ctx.json) emitJson(ctx, data, 2);
+      else {
+        const bytes = JSON.stringify(data, null, 2);
+        stagePublication({ publish: () => console.log(bytes) });
+      }
+      return 0;
+    }
+
+    const bytes = JSON.stringify(data, null, 2);
+    const destination = resolve(dest);
+    const candidate = join(dirname(destination), `.ygl-export-${randomUUID()}.tmp`);
+    const fd = fs.openSync(candidate, "wx", 0o600);
+    temporary = candidate;
+    try { fs.writeFileSync(fd, bytes, "utf8"); }
+    catch (error) {
+      try { fs.closeSync(fd); } catch { /* Retain the write failure. */ }
+      throw error;
+    }
+    fs.closeSync(fd);
+    if (ctx.json) ack(ctx, { written: dest, nodes: data.nodes.length, edges: data.edges.length }, "");
+    stagePublication({
+      publish: () => {
+        fs.renameSync(candidate, destination);
+        temporary = undefined;
+        if (!ctx.json) ok(ctx, `exported to ${dest}`);
+      },
+      discard,
+    });
+    return 0;
+  } catch {
+    bad(ctx, "could not prepare node export output; check the export data and destination");
+    try { discard(); } catch { console.error("could not remove staged node export"); }
+    return 1;
+  }
+}
+
 export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
+  if (env.pgUrl && env.group === "node" && action === "export") return runPgExport(env, env.pgUrl, args.flags);
   const trees = new AsyncTreeStore(env.db);
   try {
     return await runWith(env, trees, action, rest, args);

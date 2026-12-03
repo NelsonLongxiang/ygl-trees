@@ -27,7 +27,7 @@ With `YGL_DB_URL` set to a migrated PG target, `tree new/list/show/use` and `nod
 
 ## Export order contract (#176 W1-T4a)
 
-`node export` arrays have one order on every backend: `nodes` by `tier`, `key`; `edges` by `parent`, `child`, `rel`, `mode`, `id`; `conditions` by `node`, `kind`, `op`, `value`, `name`, `id`. The id only breaks ties. The sort lives in `TreeStore.exportTree`, so a tree gives the same bytes on SQLite and PG and across a re-import, whatever order the backend scans rows in. On PG `AsyncTreeStore.exportTree` copies the tree definition out of one `REPEATABLE READ READ ONLY` snapshot (`materializeTreeDefinition`) and runs that same export; `node import` stays refused. See `docs/pg-compat.md`.
+`node export` arrays have one order on every backend: `nodes` by `tier`, `key`; `edges` by `parent`, `child`, `rel`, `mode`, `id`; `conditions` by `node`, `kind`, `op`, `value`, `name`, `id`. The id only breaks ties. The sort lives in `TreeStore.exportTree`. The parity and round-trip assertions cover the definition arrays, not rebuilt index metadata. PG resolves the selected tree and copies its definition inside the same `REPEATABLE READ READ ONLY` snapshot, then uses the same projection. PG file exports are staged beside the target and published atomically only after resource cleanup; failures leave the target unchanged. `node import` stays refused on PG. See [PostgreSQL compatibility](../../../docs/pg-compat.md).
 
 ## State timestamps
 

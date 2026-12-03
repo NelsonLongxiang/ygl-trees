@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
+import { PgAsyncDb } from "../../../core/database/src/asyncdb";
+import { exportPgTree } from "../../../techtree/model/src/async-store";
 import { migrateToPg } from "../src/pgsync";
 
 const ROOT = resolve(__dirname, "../../../..");
@@ -81,6 +83,60 @@ describe.skipIf(!adminUrl)("B8 real PG node export (isolated database)", () => {
     const before = await counts();
     expect(cli(["node", "export"]).rc).toBe(0);
     expect(await counts()).toEqual(before);
+  });
+  it("holds the old selection and tree definition when a second connection changes both", async () => {
+    const { Client } = require("pg");
+    const reader = new Client({ connectionString: target, statement_timeout: 10_000 });
+    const selector = "current_tree@b8-export-barrier";
+    const stamp = "2026-01-01T00:00:00.000Z";
+    let paused = false;
+    let writerCommitted = false;
+    await client.query("INSERT INTO trees (id,name,created) VALUES ($1,$2,$5),($3,$4,$5)", ["export-before", "before", "export-after", "after", stamp]);
+    await client.query("INSERT INTO nodes (id,tree_id,key,name,created) VALUES ($1,$2,$1,$1,$5),($3,$4,$3,$3,$5)", ["old-node", "export-before", "new-node", "export-after", stamp]);
+    await client.query("INSERT INTO meta (key,value) VALUES ($1,$2)", [selector, "before"]);
+    const adb = new PgAsyncDb(target, () => ({
+      connect: () => reader.connect(), end: () => reader.end(),
+      async query(sql: string, params: unknown[] = []) {
+        const result = await reader.query(sql, params);
+        if (!paused && sql === "SELECT value FROM meta WHERE key=$1" && params[0] === selector) {
+          paused = true;
+          // The reader has taken its snapshot, but has not resolved the tree row yet.
+          await client.query("BEGIN");
+          try {
+            await client.query("UPDATE meta SET value=$1 WHERE key=$2", ["after", selector]);
+            await client.query("DELETE FROM trees WHERE id=$1", ["export-before"]);
+            await client.query("COMMIT");
+            writerCommitted = true;
+          } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+          }
+        }
+        return result;
+      },
+    }));
+    const saved = { session: process.env.YGL_SESSION, tree: process.env.YGL_TREE, via: process.env.YGL_SELECTION_VIA };
+    const restore = (key: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    };
+    try {
+      process.env.YGL_SESSION = "b8-export-barrier";
+      delete process.env.YGL_TREE;
+      const before = await exportPgTree(adb);
+      expect(writerCommitted).toBe(true);
+      expect(before.tree.name).toBe("before");
+      expect(before.nodes.map((row: { key: string }) => row.key)).toEqual(["old-node"]);
+      const after = await exportPgTree(adb);
+      expect(after.tree.name).toBe("after");
+      expect(after.nodes.map((row: { key: string }) => row.key)).toEqual(["new-node"]);
+      await expect(exportPgTree(adb, "before")).rejects.toThrow("tree not found: before");
+      expect((await client.query("SELECT value FROM meta WHERE key=$1", [selector])).rows).toEqual([{ value: "after" }]);
+    } finally {
+      restore("YGL_SESSION", saved.session);
+      restore("YGL_TREE", saved.tree);
+      restore("YGL_SELECTION_VIA", saved.via);
+      await adb.close();
+    }
   });
   it("node import stays refused with rc 2 and the refusal names export as open", () => {
     const r = cli(["node", "import", "--file", "x.json"]);
