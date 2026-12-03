@@ -1,0 +1,76 @@
+name: "#298 Windows dashboard SSE diagnostic"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-298-windows-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    if: github.repository == 'NelsonLongxiang/ygl-trees' && github.ref == 'refs/heads/master' && github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: 'true'
+      NO_COLOR: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.12.0'
+      - name: Record the source and runner identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p tmp/issue-298-evidence
+          {
+            printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
+            git show -s --format='head=%H%ntree=%T' HEAD
+            sha256sum pnpm-lock.yaml
+            printf 'runner_os=%s runner_arch=%s image_version=%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${ImageVersion:-unknown}"
+            node -e 'console.log(JSON.stringify({node:process.version,abi:process.versions.modules,osRelease:require("node:os").release()}))'
+            corepack pnpm --version
+          } | tee tmp/issue-298-evidence/identity.log
+          test "$(corepack pnpm --version)" = 9.15.9
+      - name: Install locked dependencies
+        timeout-minutes: 10
+        run: |
+          corepack pnpm install --frozen-lockfile 2>&1 | tee tmp/issue-298-evidence/install.log
+      - name: Build the checked-out revision once
+        timeout-minutes: 12
+        run: |
+          corepack enable pnpm
+          pnpm build 2>&1 | tee tmp/issue-298-evidence/build.log
+      - name: Run one full unit suite with the original two workers
+        timeout-minutes: 45
+        run: |
+          log=tmp/issue-298-evidence
+          printf 'test_started_utc=%s\n' "$(date -u +%FT%TZ)" | tee "$log/test-status.txt"
+          set +e
+          node node_modules/vitest/vitest.mjs run --maxWorkers=2 --bail=1 --reporter=default --reporter=json --outputFile="$log/vitest.json" 2>&1 | tee "$log/vitest.log"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          printf 'vitest_exit=%s\nlog_exit=%s\ntest_finished_utc=%s\n' "${status[0]}" "${status[1]}" "$(date -u +%FT%TZ)" | tee -a "$log/test-status.txt"
+          test "${status[1]}" -eq 0
+          exit "${status[0]}"
+      - name: Verify the original SSE case ran in the suite
+        run: |
+          node -e 'const j = require("./tmp/issue-298-evidence/vitest.json"); const cases = j.testResults.flatMap(f => f.assertionResults).filter(t => !["pending", "skipped", "todo", "disabled"].includes(t.status)); if (j.success !== true || !cases.some(t => t.title === "drops SSE sockets and finishes its initialization before releasing the DB" && t.status === "passed")) { console.error("Expected the original #298 test in a successful full unit suite"); process.exit(1); }'
+      - name: Retain diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issue-298-windows-diagnostic
+          path: tmp/issue-298-evidence/
+          if-no-files-found: warn
+          retention-days: 7
