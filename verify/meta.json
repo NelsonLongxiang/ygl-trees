@@ -150,7 +150,7 @@
     },
     {
       "path": "scripts/merge-check.mjs",
-      "sha256": "1753f95926d256483a5e6d3d79d55113ec4509e43949d7ab892c0b032a34c612",
+      "sha256": "f09b9a2c4ab02f0703d2265eba0b1a7e11a6440770c267858c34314881d71afc",
       "role": "gate"
     },
     {
@@ -1658,6 +1658,14 @@
       "reason": "ticket 6349cd8a: delete the per-round unit log when the count gate passes; keep and name it on failure and drift (no tmp/ residue)",
       "actor": "open-a2a-net-dev",
       "at": "2026-11-25T07:18:57.266Z"
+    },
+    {
+      "path": "scripts/merge-check.mjs",
+      "old_sha256": "1753f95926d256483a5e6d3d79d55113ec4509e43949d7ab892c0b032a34c612",
+      "new_sha256": "f09b9a2c4ab02f0703d2265eba0b1a7e11a6440770c267858c34314881d71afc",
+      "reason": "G9 selects canonical GitHub master for new topic branches (#96)",
+      "actor": "G9 ticket author",
+      "at": "2026-12-03T05:22:52.879Z"
     }
   ],
   "kind": "engine",

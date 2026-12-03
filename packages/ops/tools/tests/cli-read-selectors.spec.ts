@@ -8,9 +8,20 @@ const BIN = join(ROOT, "dist/bundle/bin.cjs");
 let home: string;
 let other: string;
 
+// #307: a liveness guard, not a product bound — every child here boots lock-free
+// (YGL_TEST=1) and nothing in this file measures the product. vitest cannot
+// interrupt a synchronous spawnSync; it judges elapsed time only once the call
+// returns (hookTimeout/testTimeout = 60 s, vitest.config.ts). So the guard takes
+// all but 5 s of that declared budget (kill, collect output, report): a command
+// that is merely slow now fails only when the harness budget would be spent
+// anyway. The former 30 s had no derivation and halved it — under the Windows
+// full-suite load a single `project use` was killed at 30 s (ETIMEDOUT, #307)
+// before the hook's own budget was spent.
+const COMMAND_TIMEOUT_MS = 55_000;
+
 function run(args: string[], extra: Record<string, string | undefined> = {}) {
   const r = spawnSync(process.execPath, [BIN, ...args], {
-    encoding: "utf8", timeout: 30_000,
+    encoding: "utf8", timeout: COMMAND_TIMEOUT_MS,
     env: { ...process.env, YGL_HOME: home, YGL_SESSION: "read-selectors",
       YGL_DB_URL: "", YGL_PROJECT: "", YGL_TREE: "", YGL_TEST: "1",
       YGL_EVAL_OFFLINE: "1", NO_COLOR: "1", ...extra },

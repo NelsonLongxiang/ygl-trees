@@ -19,6 +19,14 @@ Applications choose lightweight entity manifests and supply literal lazy constru
 
 `InvocationOwner` stops admission, settles accepted work and closes consumers before connections and native DB resources. `DB.closeStrict()` confirms handle release before releasing only its instance-owned lock; failed or unknown cleanup retains failure and does not permit dependent release. `DatabaseService.stop()` returns the owning invocation close promise and must be awaited.
 
+### Direct consumer teardown boundary
+
+A `ScopedOrm` owns connection creation and release; it does not track arbitrary queries or transactions started through a returned `DataSource`. Direct consumers must stop intake and await their accepted work before awaiting `owner.close()`. When they use `InvocationOwner`, register the ORM as a `connection` resource and the native DB as a `database` resource, and run accepted operations through the invocation. Domain handlers borrow `env.orm`; they must not destroy the borrowed DataSource or close the application owner. Do not call an invocation’s terminal close from inside an operation that it is still tracking: the outer owner must initiate shutdown after that operation settles.
+
+`close()` is terminal and single-flight even while native release is pending: repeated calls join the same promise, and a new matching get is refused rather than reopening. A new owner is required after confirmed closure; unknown cleanup poisons the old owner and must not be treated as permission to retry a possibly committed write.
+
+PR #293 merged this composition/lifecycle implementation for #285; it deliberately did not close #285. Source tests and catalog declarations are not a release re-check. Closure still requires the issue’s exact-head independent acceptance, published-package/development-entry checks, and real isolated PG B8/G7 evidence with no conditional skips. #297’s separate append-derived/receipt candidate is not part of this lifecycle API or a substitute for these results.
+
 ## Configuration readers
 
 `config.ts` owns the single `CONFIG_REGISTRY`, `ConfigSpec`, `specOf`, `isSecretKey` and `configGet/configGetNumber/configGetBool` exports. Readers accept the DB type without a runtime DB import, resolve overrides against the registry defaults and perform no writes. Mutation, audit events, secret display and export filtering stay in ops/tools. Domain packages import these readers directly from this lower layer.
