@@ -28,27 +28,175 @@ function cli(args: string[]) {
   expect(result.error).toBeUndefined(); expect(result.signal).toBeNull();
   return { rc: result.status, value: JSON.parse(result.stdout), text: result.stderr };
 }
-// Child stdin may be nonblocking on POSIX; barrier failures must not escape into product catches.
+// Async event-loop stdin barrier so deadlines interrupt blocked reads on both Windows and POSIX.
+// Barrier failures write structured diagnostics to stderr and exit 97 without escaping into product catches.
+const asyncStdinReaderScript = [
+  "const timeoutMs = Math.max(1, Number(process.argv[1] || 15000));",
+  "const mode = String(process.argv[2] || \"native\");",
+  "let settled = false, retries = 0;",
+  "function fail(code, message) {",
+  "  if (settled) return; settled = true; clearTimeout(timer);",
+  "  process.stderr.write(\"barrier-error:\" + JSON.stringify({ code, message }) + \"\\n\");",
+  "  process.exit(97);",
+  "}",
+  "const timer = setTimeout(() => fail(\"ETIMEDOUT\", \"barrier deadline exceeded\"), timeoutMs);",
+  "function attach() {",
+  "  if (settled) return;",
+  "  if (mode === \"eagain\" && retries++ < 2) {",
+  "    process.stderr.write(\"barrier-retry:EAGAIN\\n\");",
+  "    setTimeout(attach, 10);",
+  "    return;",
+  "  }",
+  "  if (mode === \"eof\") { fail(\"EOF\", \"barrier closed or invalid release\"); return; }",
+  "  if (mode === \"read-error\") { fail(\"EIO\", \"injected barrier read failure\"); return; }",
+  "  process.stdin.on(\"error\", error => {",
+  "    if (error && error.code === \"EAGAIN\") { process.stderr.write(\"barrier-retry:EAGAIN\\n\"); setTimeout(() => { if (!settled) process.stdin.resume(); }, 10); return; }",
+  "    fail((error && error.code) || \"EIO\", (error && error.message) || \"barrier read failed\");",
+  "  });",
+  "  process.stdin.on(\"data\", chunk => {",
+  "    if (!chunk || chunk.length === 0 || settled) return;",
+  "    settled = true; clearTimeout(timer);",
+  "    if (chunk[0] === 120) { process.exit(0); return; }",
+  "    process.stderr.write(\"barrier-error:\" + JSON.stringify({ code: \"EOF\", message: \"barrier closed or invalid release\" }) + \"\\n\");",
+  "    process.exit(97);",
+  "  });",
+  "  process.stdin.on(\"end\", () => fail(\"EOF\", \"barrier closed or invalid release\"));",
+  "  process.stdin.resume();",
+  "}",
+  "attach();",
+].join("\n");
+
 const stdinBarrier = [
-  "function waitForStdin() {",
+  "const __barrierChildProcess = require(\"node:child_process\");",
+  "const __barrierReaderScript = " + JSON.stringify(asyncStdinReaderScript) + ";",
+  "function waitForStdin(timeoutMs = 15000, mode = \"native\") {",
   "  try {",
-  "    const byte = Buffer.alloc(1), wait = new Int32Array(new SharedArrayBuffer(4)), deadline = Date.now() + 15000;",
-  "    for (;;) {",
-  "      if (Date.now() >= deadline) throw Object.assign(Error(\"barrier deadline exceeded\"), { code: \"ETIMEDOUT\" });",
-  "      try {",
-  "        if (fs.readSync(0, byte, 0, 1, null) === 1 && byte[0] === 120) return;",
-  "        throw Object.assign(Error(\"barrier closed or invalid release\"), { code: \"EOF\" });",
-  "      } catch (error) {",
-  "        if (error.code !== \"EAGAIN\") throw error;",
-  "        Atomics.wait(wait, 0, 0, 10);",
-  "      }",
+  "    const res = __barrierChildProcess.spawnSync(process.execPath, [\"-e\", __barrierReaderScript, String(timeoutMs), String(mode)], {",
+  "      stdio: [\"inherit\", \"pipe\", \"pipe\"], encoding: \"utf8\", timeout: Math.max(1000, Number(timeoutMs) + 5000),",
+  "    });",
+  "    const rawErr = typeof res.stderr === \"string\" ? res.stderr : \"\";",
+  "    for (const line of rawErr.split(/\\r?\\n/)) {",
+  "      if (line.startsWith(\"barrier-retry:\")) fs.writeSync(2, line + \"\\n\");",
   "    }",
+  "    if (res.status === 0 && !res.error && !res.signal) return;",
+  "    const errLine = rawErr.split(/\\r?\\n/).find(line => line.startsWith(\"barrier-error:\"));",
+  "    if (errLine) {",
+  "      const parsed = JSON.parse(errLine.slice(\"barrier-error:\".length));",
+  "      throw Object.assign(Error(parsed.message || \"barrier failed\"), { code: parsed.code || \"EIO\" });",
+  "    }",
+  "    if (res.error && res.error.code === \"ETIMEDOUT\") throw Object.assign(Error(\"barrier deadline exceeded\"), { code: \"ETIMEDOUT\" });",
+  "    throw Object.assign(Error((res.error && res.error.message) || (\"barrier exited \" + res.status + \"/\" + res.signal)), { code: (res.error && res.error.code) || \"EIO\" });",
   "  } catch (error) {",
-  "    fs.writeSync(2, \"barrier-fatal:\" + JSON.stringify({ code: error.code, message: error.message }) + \"\\n\");",
+  "    fs.writeSync(2, \"barrier-fatal:\" + JSON.stringify({ code: error.code || \"EIO\", message: error.message }) + \"\\n\");",
   "    process.exit(97);",
   "  }",
   "}",
 ].join("\n");
+
+type BarrierExit = { code: number | null; signal: NodeJS.Signals | null };
+function startBarrierChild(
+  argv: string[],
+  options: {
+    readyPattern: RegExp;
+    readyTimeoutMs?: number;
+    closeTimeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+  },
+) {
+  const readyTimeoutMs = options.readyTimeoutMs ?? 15000;
+  const closeTimeoutMs = options.closeTimeoutMs ?? 15000;
+  const child = spawn(process.execPath, argv, { cwd: repo, stdio: ["pipe", "pipe", "pipe"], env: options.env });
+  let stdout = "", stderr = "", closedAt: BarrierExit | undefined;
+  let readyMs = 0, closeMs = 0;
+  child.stdout.on("data", data => { stdout += String(data); });
+  child.stderr.on("data", data => { stderr += String(data); });
+  const closed = new Promise<BarrierExit>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => { closedAt = { code, signal }; resolve(closedAt); });
+  });
+  const waitReady = (): Promise<void> => {
+    if (options.readyPattern.test(stdout)) return Promise.resolve();
+    const start = Date.now();
+    return new Promise<void>((resolve, reject) => {
+      let done = false;
+      const finish = (err?: Error) => {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        child.stdout.off("data", onData); child.off("error", onError); child.off("close", onClose);
+        readyMs = Date.now() - start;
+        if (err) reject(err); else resolve();
+      };
+      const onData = () => { if (options.readyPattern.test(stdout)) finish(); };
+      const onError = (err: Error) => finish(new Error(`barrier stage "ready" spawn error after ${Date.now() - start}ms: ${err.message}; stdout=${stdout}; stderr=${stderr}`));
+      const onClose = (code: number | null, signal: NodeJS.Signals | null) => finish(
+        new Error(`barrier stage "ready" exited early (code=${code}, signal=${signal}) after ${Date.now() - start}ms; stdout=${stdout}; stderr=${stderr}`),
+      );
+      const timer = setTimeout(
+        () => finish(new Error(`barrier stage "ready" timed out after ${Date.now() - start}ms (limit ${readyTimeoutMs}ms); stdout=${stdout}; stderr=${stderr}`)),
+        readyTimeoutMs,
+      );
+      child.stdout.on("data", onData);
+      child.once("error", onError);
+      child.once("close", onClose);
+    });
+  };
+  const releaseAndClose = async (payload = "x"): Promise<BarrierExit & { stdout: string; stderr: string; readyMs: number; closeMs: number }> => {
+    const start = Date.now();
+    try { child.stdin.end(payload); } catch { /* stdin may already be closed */ }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        closed,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`barrier stage "release-close" timed out after ${Date.now() - start}ms (limit ${closeTimeoutMs}ms); stdout=${stdout}; stderr=${stderr}`)),
+            closeTimeoutMs,
+          );
+        }),
+      ]);
+      closeMs = Date.now() - start;
+      return { ...result, stdout, stderr, readyMs, closeMs };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const cleanup = async (): Promise<void> => {
+    try { child.stdin.end(); } catch { /* ignore */ }
+    if (closedAt !== undefined) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill(); } catch { /* ignore */ }
+    }
+    let escalate: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closed.catch(() => undefined),
+        new Promise<void>(resolve => {
+          escalate = setTimeout(() => {
+            if (closedAt === undefined && child.exitCode === null && child.signalCode === null) {
+              try { child.kill("SIGKILL"); } catch { /* ignore */ }
+            }
+          }, 2000);
+          giveUp = setTimeout(resolve, 5000);
+        }),
+      ]);
+    } finally {
+      if (escalate) clearTimeout(escalate);
+      if (giveUp) clearTimeout(giveUp);
+    }
+  };
+  return {
+    child,
+    get stdout() { return stdout; },
+    get stderr() { return stderr; },
+    get readyMs() { return readyMs; },
+    get closeMs() { return closeMs; },
+    waitReady,
+    releaseAndClose,
+    closed,
+    cleanup,
+  };
+}
 
 describe("admission gate crash recovery", () => {
   it("human doctor fix cannot delete a live application lock installed by an ordinary writer", async () => {
@@ -67,19 +215,7 @@ describe("admission gate crash recovery", () => {
       "const site = sites[0], frame = normalize(doctorFile) + \":\" + (site + 1) + \":\";",
       "assert.match(lines.slice(site + 1, site + 8).join(\"\\n\"), /const admission = gate\\(dbPath, \"doctor --fix\"\\)/, \"outer holder read must precede admission\");",
       "const db = new core.DB(file, { lock: false, managed: true });",
-      "const rawReadSync = fs.readSync;",
-      "let injected = 0, paused = false;",
-      "fs.readSync = function(fd, ...args) {",
-      "  if (fd === 0) {",
-      "    if (mode === \"eagain\" && injected++ < 2) {",
-      "      fs.writeSync(2, \"barrier-retry:EAGAIN\\n\");",
-      "      throw Object.assign(Error(\"simulated nonblocking stdin\"), { code: \"EAGAIN\" });",
-      "    }",
-      "    if (mode === \"eof\") return 0;",
-      "    if (mode === \"read-error\") throw Object.assign(Error(\"injected barrier read failure\"), { code: \"EIO\" });",
-      "  }",
-      "  return rawReadSync.call(this, fd, ...args);",
-      "};",
+      "let paused = false;",
       "const acquire = core.acquireLockAdmission;",
       "core.acquireLockAdmission = function(target, task) {",
       "  if (target === file && task === \"doctor --fix\") {",
@@ -93,7 +229,7 @@ describe("admission gate crash recovery", () => {
       "  if (!paused && normalize(name) === normalize(file) + \".ygllock/pid\" && String(value).trim() === deadPid && normalize(new Error().stack).includes(frame)) {",
       "    paused = true;",
       "    fs.writeSync(1, \"outer-holder:\" + JSON.stringify({ pid: String(value).trim(), line: site + 1 }) + \"\\n\");",
-      "    waitForStdin();",
+      "    waitForStdin(15000, mode);",
       "    fs.writeSync(1, \"outer-resumed:\" + JSON.stringify({ holder: String(value).trim(), valid: /^[1-9][0-9]*$/.test(String(value).trim()), alive: core.pidAlive(String(value).trim()) }) + \"\\n\");",
       "  }",
       "  return value;",
@@ -106,36 +242,26 @@ describe("admission gate crash recovery", () => {
     const argv = (mode: string) => ["-e", script, file, home, deadPid, doctorFile, join(repo, "dist/packages/core/database/src/db.js"), mode];
     for (const mode of ["native", "eagain"]) {
       seedLock();
-      const child = spawn(process.execPath, argv(mode), {
-        cwd: repo, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, YGL_LOCK_RETRY_MS: "0", YGL_NO_UPDATE_CHECK: "1" },
+      const barrier = startBarrierChild(argv(mode), {
+        readyPattern: /outer-holder:[^\n]+\n/,
+        env: { ...process.env, YGL_LOCK_RETRY_MS: "0", YGL_NO_UPDATE_CHECK: "1" },
       });
-      let stdout = "", stderr = "", timer: ReturnType<typeof setTimeout> | undefined, writer: DB | undefined;
-      const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-        child.once("error", reject); child.once("close", (code, signal) => resolve({ code, signal }));
-      });
-      child.stderr.on("data", data => { stderr += data; });
-      const ready = new Promise<void>((resolve, reject) => {
-        timer = setTimeout(() => reject(Error("doctor barrier not reached " + stdout + stderr)), 15000);
-        child.stdout.on("data", data => { stdout += data; if (/outer-holder:[^\n]+\n/.test(stdout)) { clearTimeout(timer); resolve(); } });
-        child.once("error", reject); child.once("close", () => reject(Error("doctor exited before barrier " + stdout + stderr)));
-      });
+      let writer: DB | undefined;
       try {
-        await ready;
-        const barrier = JSON.parse(stdout.match(/outer-holder:([^\n]+)\n/)![1]);
-        expect(barrier.pid).toBe(deadPid); expect(barrier.line).toBeGreaterThan(0);
+        await barrier.waitReady();
+        const marker = JSON.parse(barrier.stdout.match(/outer-holder:([^\n]+)\n/)![1]);
+        expect(marker.pid).toBe(deadPid); expect(marker.line).toBeGreaterThan(0);
         writer = new DB(file, { lock: true, managed: true });
         const owner = readFileSync(join(lock, "owner"), "utf8");
-        child.stdin.end("x"); const result = await closed;
-        expect(result.signal, stderr).toBeNull(); expect(result.code, stdout + stderr).toBe(0);
-        if (mode === "eagain") expect(stderr.match(/barrier-retry:EAGAIN/g)).toHaveLength(2);
-        expect(JSON.parse(stdout.match(/outer-resumed:([^\n]+)\n/)![1])).toEqual({ holder: deadPid, valid: true, alive: false });
-        expect(stdout).toContain("admission-after-barrier\n");
+        const result = await barrier.releaseAndClose("x");
+        expect(result.signal, result.stderr).toBeNull(); expect(result.code, result.stdout + result.stderr).toBe(0);
+        if (mode === "eagain") expect(result.stderr.match(/barrier-retry:EAGAIN/g)).toHaveLength(2);
+        expect(JSON.parse(result.stdout.match(/outer-resumed:([^\n]+)\n/)![1])).toEqual({ holder: deadPid, valid: true, alive: false });
+        expect(result.stdout).toContain("admission-after-barrier\n");
         expect(readFileSync(join(lock, "owner"), "utf8")).toBe(owner);
         expect(readFileSync(join(lock, "pid"), "utf8")).toBe(String(process.pid));
       } finally {
-        if (timer) clearTimeout(timer);
-        child.stdin.end(); if (child.exitCode === null && child.signalCode === null) child.kill();
-        await closed; writer?.closeStrict();
+        try { await barrier.cleanup(); } finally { writer?.closeStrict(); }
       }
     }
     for (const [mode, code] of [["eof", "EOF"], ["read-error", "EIO"]]) {
@@ -156,31 +282,22 @@ describe("admission gate crash recovery", () => {
       'const fs=require("node:fs"),{clearDeadAdmission}=require('+JSON.stringify(join(repo,"dist/packages/core/database/src/db.js"))+');',
       'const file=process.argv[1],gate=file+".ygllock.recovery",rename=fs.renameSync;',
       stdinBarrier,
-      "fs.renameSync=function(from,to){if(from===gate){fs.writeSync(1,\"paused\\n\");waitForStdin();}return rename.apply(this,arguments);};",
+      "fs.renameSync=function(from,to){if(from===gate){fs.writeSync(1,\"paused\\n\");waitForStdin(15000,\"native\");}return rename.apply(this,arguments);};",
       'try{const cleared=clearDeadAdmission(file);process.stdout.write(JSON.stringify({cleared})+"\\n");}catch(error){process.stderr.write(String(error));process.exitCode=1;}',
     ].join("\n");
-    const child = spawn(process.execPath, ["-e", script, file], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
-    let stdout = "", stderr = "", timer: ReturnType<typeof setTimeout> | undefined;
-    child.stderr.on("data", data => { stderr += data; });
-    const closed = new Promise<{code:number|null;signal:NodeJS.Signals|null}>((resolve,reject) => {
-      child.once("error", reject); child.once("close", (code, signal) => resolve({code,signal}));
-    });
-    const ready = new Promise<void>((resolve,reject) => {
-      timer=setTimeout(()=>reject(new Error("reclaimer did not reach barrier: "+stdout+stderr)),15000);
-      child.stdout.on("data", data => { stdout+=data; if(stdout.includes("paused\n")){clearTimeout(timer);resolve();} });
-      child.once("error", reject);child.once("close",()=>reject(new Error("reclaimer exited before barrier: "+stdout+stderr)));
-    });
+    const barrier = startBarrierChild(["-e", script, file], { readyPattern: /paused\n/ });
     let current: ReturnType<typeof acquireLockAdmission> | undefined;
     try {
-      await ready; current=acquireLockAdmission(file);
-      expect(readFileSync(join(gate,"owner"),"utf8")).toBe(current.token);
-      child.stdin.end("x"); const result=await closed;
-      expect(result.signal,stderr).toBeNull();expect(result.code,stderr).toBe(0);
-      expect(JSON.parse(stdout.slice(stdout.indexOf("\n")+1).trim()).cleared).toBe(false);
-      expect(readFileSync(join(gate,"owner"),"utf8")).toBe(current.token);
-      expect(readFileSync(join(gate,"pid"),"utf8")).toBe(String(process.pid));
+      await barrier.waitReady();
+      current = acquireLockAdmission(file);
+      expect(readFileSync(join(gate, "owner"), "utf8")).toBe(current.token);
+      const result = await barrier.releaseAndClose("x");
+      expect(result.signal, result.stderr).toBeNull(); expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout.slice(result.stdout.indexOf("\n") + 1).trim()).cleared).toBe(false);
+      expect(readFileSync(join(gate, "owner"), "utf8")).toBe(current.token);
+      expect(readFileSync(join(gate, "pid"), "utf8")).toBe(String(process.pid));
     } finally {
-      if(timer)clearTimeout(timer);child.stdin.end();if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;current?.release();
+      try { await barrier.cleanup(); } finally { current?.release(); }
     }
   });
 
@@ -222,5 +339,77 @@ describe("admission gate crash recovery", () => {
   it.each(["live", "unknown"])("doctor fix cannot clear a %s gate", mode => {
     seed(mode === "live" ? String(process.pid) : undefined); const result = cli(["doctor", "--fix"]);
     expect(result.rc).toBe(1); expect(Array.isArray(result.value)).toBe(true); expect(result.value.find((row: any) => row.name === "admission_gate")).toMatchObject({ status: "fail" }); expect(existsSync(gate)).toBe(true);
+  });
+
+  describe("barrier handshake diagnostics (#336)", () => {
+    const simpleBarrierChild = (childTimeoutMs: number, hangAfterResumeMs = 0) => [
+      "const fs = require(\"node:fs\");",
+      stdinBarrier,
+      "fs.writeSync(1, \"paused\\n\");",
+      `waitForStdin(${childTimeoutMs}, "native");`,
+      hangAfterResumeMs > 0
+        ? `fs.writeSync(1, "resumed\\n"); setTimeout(() => process.exit(0), ${hangAfterResumeMs});`
+        : "fs.writeSync(1, \"resumed\\n\");",
+    ].join("\n");
+
+    it("normal release resumes the child and records stage timings", async () => {
+      const barrier = startBarrierChild(["-e", simpleBarrierChild(5000)], { readyPattern: /paused\n/, readyTimeoutMs: 5000, closeTimeoutMs: 5000 });
+      try {
+        await barrier.waitReady();
+        const result = await barrier.releaseAndClose("x");
+        expect(result.signal, result.stderr).toBeNull();
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toContain("resumed\n");
+        expect(result.readyMs).toBeGreaterThanOrEqual(0);
+        expect(result.closeMs).toBeGreaterThanOrEqual(0);
+      } finally {
+        await barrier.cleanup();
+      }
+    });
+
+    it("deadline interrupts blocked stdin before a late or missing release", async () => {
+      const barrier = startBarrierChild(["-e", simpleBarrierChild(250)], { readyPattern: /paused\n/, readyTimeoutMs: 5000, closeTimeoutMs: 5000 });
+      let lateRelease: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await barrier.waitReady();
+        const t0 = Date.now();
+        lateRelease = setTimeout(() => { try { barrier.child.stdin.end("x"); } catch { /* ignore */ } }, 1200);
+        const exit = await barrier.closed;
+        const elapsed = Date.now() - t0;
+        expect(exit.signal).toBeNull();
+        expect(exit.code).toBe(97);
+        expect(elapsed).toBeLessThan(1100);
+        expect(barrier.stderr).toContain('barrier-fatal:{"code":"ETIMEDOUT"');
+        expect(barrier.stdout).not.toContain("resumed\n");
+      } finally {
+        if (lateRelease) clearTimeout(lateRelease);
+        await barrier.cleanup();
+      }
+    });
+
+    it("parent release-close timeout names the stage, kills only its child, and releases its held gate", async () => {
+      const barrier = startBarrierChild(["-e", simpleBarrierChild(5000, 10000)], { readyPattern: /paused\n/, readyTimeoutMs: 5000, closeTimeoutMs: 250 });
+      let current: ReturnType<typeof acquireLockAdmission> | undefined;
+      try {
+        await barrier.waitReady();
+        current = acquireLockAdmission(file);
+        expect(existsSync(gate)).toBe(true);
+        await expect(barrier.releaseAndClose("x")).rejects.toThrow(/barrier stage "release-close" timed out/);
+      } finally {
+        try { await barrier.cleanup(); } finally { current?.release(); }
+      }
+      expect(existsSync(gate)).toBe(false);
+    });
+
+    it("early child exit fails immediately in the ready stage with exit metadata", async () => {
+      const barrier = startBarrierChild(["-e", "process.stderr.write('boom\\n'); process.exit(42);"], { readyPattern: /paused\n/, readyTimeoutMs: 15000 });
+      const t0 = Date.now();
+      try {
+        await expect(barrier.waitReady()).rejects.toThrow(/barrier stage "ready" exited early \(code=42, signal=null\)/);
+        expect(Date.now() - t0).toBeLessThan(5000);
+      } finally {
+        await barrier.cleanup();
+      }
+    });
   });
 });
