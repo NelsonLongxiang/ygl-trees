@@ -76,7 +76,7 @@ G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为
 bash scripts/pg-gate.sh               # pinned postgres:16.4-alpine → pnpm build（当前头）→ B8 real PG → dual-backend-matrix --strict
 ```
 
-结果（rc、双腿、镜像 tag、`b8_pg: N passed, 0 skipped` 与报告路径）贴进发布记录；**「矩阵绿」包括 B8 真库测试，是发布收口条件的一部分**。G7 在自己的 loopback 临时容器上设置 `B8_TEST_PG_ADMIN_URL`，必跑 business/research/query/claim-cli/kb-loop/removal/claim-state/upgrade/techtree 九份 B8 PG spec；offline primitives 单列，不冒充真库覆盖。用例数从本次报告读取，不硬编码旧 issue 计数。缺 Docker、PG 不可达、任一失败/跳过或缺文件报告均红，不回落 skip。默认 `pnpm test` 不启动 Docker，其 PG 跳过数不算 G7 通过。容器清理只使用本轮 `docker run` 成功返回的不可变 ID，创建失败不按同名删除。直调 `--b8-pg-only` 仅接受显式端口的数值 loopback（127.0.0.1/::1）、`/postgres` 且无 query/fragment 的 URL；这是误配防线，不证明本地库可丢弃，调用者仍须使用隔离测试实例，标准 G7 自动创建该实例。
+结果（rc、双腿、镜像 tag、`b8_pg: N passed, 0 skipped` 与报告路径）贴进发布记录；**「矩阵绿」包括 B8 真库测试，是发布收口条件的一部分**。G7 在自己的 loopback 临时容器上设置 `B8_TEST_PG_ADMIN_URL`，必跑 business/research/query/claim-cli/kb-loop/removal/claim-state/claim-scope/upgrade/techtree 十份 B8 PG spec（清单以 `pgSpecs()` 自动发现为准，b8-pg-gate.spec.ts 钉 10 份）；offline primitives 单列，不冒充真库覆盖。用例数从本次报告读取，不硬编码旧 issue 计数。缺 Docker、PG 不可达、任一失败/跳过或缺文件报告均红，不回落 skip。默认 `pnpm test` 不启动 Docker，其 PG 跳过数不算 G7 通过。容器清理只使用本轮 `docker run` 成功返回的不可变 ID，创建失败不按同名删除。直调 `--b8-pg-only` 仅接受显式端口的数值 loopback（127.0.0.1/::1）、`/postgres` 且无 query/fragment 的 URL；这是误配防线，不证明本地库可丢弃，调用者仍须使用隔离测试实例，标准 G7 自动创建该实例。
 
 G7 同时必跑 SQLite 字节黄金门（#132）：`node scripts/dual-backend-matrix.mjs --b8-sqlite-only`，设置 `B8_SQLITE_BASELINE_BIN` 执行 `b8-sqlite-golden.spec.ts`。基线固定 npm `ygl-trees@0.117.1`（下一版相对当前已发布版），源码内记录下载 URL、tarball SHA-256 与 bundle SHA-256；不跟随 latest 漂移。下一次选择新基线必须显式改 pin、记录来源与哈希并走评审，不自动接受字节变化。发布记录必须附 `b8_sqlite_golden: 1 passed, 0 skipped (baseline ygl-trees@<v> sha256 <…>)`、原始报告与 summary 路径。下载/解包/版本/哈希不符、spec非零/skip/缺报告均失败，不冒绿；离线可用 `--baseline-tgz <已下载包>`，仍必须通过同一 pin 的 tarball+bundle 哈希。黄金门只保留 #114 已明示两条输出差异，不批量更新基线。黄金测试清单由 `goldenSpecs()` 导出；报告判定与 `goldenArgv()` 的实际 Vitest 参数共用此来源，外部清单消费者无需再硬编码路径。
 
@@ -108,8 +108,9 @@ node scripts/volume-gate.mjs      # spec.md 26KB / docs 活跃 880KB 双上限�
 
 ### G9 合并祖先守卫（pre-push 内建 + 事后复核）
 
-- pre-push 钩子内置非快进拒推（不可经 YGL_SKIP_HOOKS 跳过——只跳测试套件）。
-- 合并后复核：`node scripts/merge-check.mjs <合并 sha>` ——防「回执是真的、代码不在主干上」。
+- pre-push 拒绝已有 ref 的非快进更新；新建分支（旧 SHA 全零）则要求本次查到的 GitHub master 提交是待推提交的祖先。删除和新 tag 不走新分支检查。`YGL_SKIP_HOOKS` 只跳测试套件，不跳 G9。
+- G9 直接查 canonical GitHub 仓库，不以 Gitee `origin/master` 或本地跟踪引用代替。无法取得基线或本机没有该提交时拒绝；先从 GitHub 获取 master（`git fetch https://github.com/NelsonLongxiang/ygl-trees.git master`），再基于它更新 topic 并重试。
+- 合并后复核：`node scripts/merge-check.mjs <合并 sha>` 默认核该合并是否在 GitHub master 上；显式第二参数只作指定基线的本地对照，不代表 GitHub 核收。
 
 ```bash
 pnpm test          # 单测 + 构建 + demo
