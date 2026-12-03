@@ -24,6 +24,7 @@ cd "$ROOT" || exit 1
 # drop remote history ("receipt real, code not on trunk" — dad595b).
 G9_NONFF=0
 TAG_PUSH=0
+GITHUB_MASTER=""
 while read -r _local_ref _local_sha remote_ref _remote_sha; do
   case "$remote_ref" in
     refs/tags/*) TAG_PUSH=1 ;;
@@ -37,6 +38,17 @@ while read -r _local_ref _local_sha remote_ref _remote_sha; do
       G9_NONFF=1
       echo "pre-push: G9 NON-FAST-FORWARD — remote tip is not an ancestor of the local push"
       echo "  pull/rebase first. This guard is not skippable via YGL_SKIP_HOOKS."
+    fi
+  elif [[ "$_remote_sha" == 0000000000000000000000000000000000000000 && "$remote_ref" == refs/heads/* ]]; then
+    # A new branch has no remote tip. Pin the canonical GitHub master once
+    # per push, regardless of the push remote or the local tracking refs.
+    if [ -z "$GITHUB_MASTER" ]; then
+      GITHUB_MASTER="$(node scripts/merge-check.mjs --github-master)" || exit 1
+    fi
+    if ! git merge-base --is-ancestor "$GITHUB_MASTER" "$_local_sha" 2>/dev/null; then
+      G9_NONFF=1
+      echo "pre-push: G9 NEW BRANCH — GitHub master ($GITHUB_MASTER) is not an ancestor of $remote_ref"
+      echo "  base the new branch on GitHub master first. This guard is not skippable via YGL_SKIP_HOOKS."
     fi
   fi
 done

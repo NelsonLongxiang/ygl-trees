@@ -108,8 +108,9 @@ node scripts/volume-gate.mjs      # spec.md 26KB / docs 活跃 880KB 双上限�
 
 ### G9 合并祖先守卫（pre-push 内建 + 事后复核）
 
-- pre-push 钩子内置非快进拒推（不可经 YGL_SKIP_HOOKS 跳过——只跳测试套件）。
-- 合并后复核：`node scripts/merge-check.mjs <合并 sha>` ——防「回执是真的、代码不在主干上」。
+- pre-push 拒绝已有 ref 的非快进更新；新建分支（旧 SHA 全零）则要求本次查到的 GitHub master 提交是待推提交的祖先。删除和新 tag 不走新分支检查。`YGL_SKIP_HOOKS` 只跳测试套件，不跳 G9。
+- G9 直接查 canonical GitHub 仓库，不以 Gitee `origin/master` 或本地跟踪引用代替。无法取得基线或本机没有该提交时拒绝；先从 GitHub 获取 master（`git fetch https://github.com/NelsonLongxiang/ygl-trees.git master`），再基于它更新 topic 并重试。
+- 合并后复核：`node scripts/merge-check.mjs <合并 sha>` 默认核该合并是否在 GitHub master 上；显式第二参数只作指定基线的本地对照，不代表 GitHub 核收。
 
 ```bash
 pnpm test          # 单测 + 构建 + demo

@@ -6,7 +6,7 @@
  * G1/G7/G8：脚本在场 + bash -n 语法钉（内容语义由发布流程实跑）。
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawnSync, execSync } from "node:child_process";
+import { spawnSync, execSync, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
@@ -101,6 +101,63 @@ describe("#96 G9 merge-check", () => {
     expect(bad2.status).toBe(1);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
+});
+
+describe("#96 G9 new topic against GitHub master", () => {
+  const zero = "0".repeat(40);
+  const github = "https://github.com/NelsonLongxiang/ygl-trees.git";
+
+  it("uses GitHub master for a new branch, while preserving existing-ref, tag and deletion behavior", (ctx) => {
+    const bash = spawnSync(BASH, ["--version"], { encoding: "utf8" });
+    if (bash.error?.code === "ENOENT") { ctx.skip(`bash not resolvable (${BASH})`); return; }
+    expect(bash.status).toBe(0);
+    const root = mkdtempSync(join(tmpdir(), "ygl-g9-topic-"));
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty.gitconfig"),
+      GIT_ALLOW_PROTOCOL: "file", YGL_SKIP_HOOKS: "1" };
+    // Inherit no push/worktree context and allow only local file transport.
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[key];
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+    const hook = (local: string, remote: string, old = zero) => spawnSync(BASH, [join(REPO, ".githooks/pre-push"), "origin", "fixture"], {
+      cwd: root, env, encoding: "utf8", timeout: 15_000, input: `refs/heads/topic ${local} ${remote} ${old}\n`,
+    });
+    const verify = (...args: string[]) => run([join(REPO, "scripts/merge-check.mjs"), ...args], { cwd: root, env });
+    const expectRc = (r: ReturnType<typeof hook>, rc: number, diagnostic: RegExp) => {
+      expect(r.error).toBeUndefined();
+      expect(r.signal).toBeNull();
+      const output = r.stdout + r.stderr;
+      expect(r.status, output).toBe(rc);
+      expect(output).toMatch(diagnostic);
+    };
+    try {
+      git("init", "-q", "-b", "master");
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "first", "--allow-empty");
+      const old = git("rev-parse", "HEAD");
+      git("remote", "add", "origin", "https://gitee.com/fixture/mirror.git");
+      git("update-ref", "refs/remotes/origin/master", old);
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "master advances", "--allow-empty");
+      const master = git("rev-parse", "HEAD");
+      git("init", "-q", "--bare", "master.git");
+      git("push", "./master.git", "HEAD:refs/heads/master");
+      git("config", `url.${join(root, "master.git").replace(/\\/g, "/")}.insteadOf`, github);
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "topic", "--allow-empty");
+      const topic = git("rev-parse", "HEAD");
+      mkdirSync(join(root, "scripts"));
+      writeFileSync(join(root, "scripts/merge-check.mjs"), readFileSync(join(REPO, "scripts/merge-check.mjs")));
+
+      expectRc(hook(old, "refs/heads/new-topic"), 1, /G9 NEW BRANCH.*GitHub master/);
+      expectRc(hook(topic, "refs/heads/new-topic"), 0, /G9 ancestor guard already ran/);
+      expectRc(verify(master), 0, new RegExp(`is an ancestor of ${master} `));
+      expectRc(verify(topic), 1, /not on the trunk/);
+      expectRc(verify(old, "origin/master"), 0, /origin\/master/);
+      expectRc(hook(old, "refs/heads/existing", master), 1, /G9 NON-FAST-FORWARD/);
+      expectRc(hook(topic, "refs/heads/existing", master), 0, /G9 ancestor guard already ran/);
+      // If GitHub cannot provide a baseline, fail closed on creation only.
+      git("--git-dir=master.git", "update-ref", "-d", "refs/heads/master");
+      expectRc(hook(topic, "refs/heads/new-topic"), 1, /GitHub master unavailable/);
+      expectRc(hook(zero, "refs/heads/existing", master), 0, /G9 ancestor guard already ran/);
+      expectRc(hook(old, "refs/tags/new-tag"), 0, /G9 ancestor guard already ran/);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  }, 60_000);
 });
 
 describe("#96 G1/G7/G8 script surfaces", () => {
