@@ -50,14 +50,14 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       return { rc: r.status, out: r.stdout || "", text: (r.stdout || "") + (r.stderr || "") };
     } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   };
-  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"]])(
+  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"]])(
     "opened face %s %s reaches PG (rc 1 masked failure, not the rc 2 refusal)", (...args) => {
       const r = run(args);
       expect(r.rc, r.text).toBe(1);
       expect(JSON.parse(r.out).error).not.toMatch(/needs the SQLite workspace face/);
       expect(r.text).not.toMatch(/127\.0\.0\.1:1/);
     }, 60_000);
-  it.each([["node", "search", "q"], ["node", "export"], ["node", "import", "--file", "x.json"]])(
+  it.each([["node", "search", "q"], ["node", "import", "--file", "x.json"]])(
     "face outside T1 %s %s is refused with rc 2", (...args) => {
       const r = run(args);
       expect(r.rc).toBe(2);

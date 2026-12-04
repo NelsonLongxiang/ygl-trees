@@ -13,6 +13,8 @@ export interface WorkspaceInvocation {
   readonly orm: ScopedOrm;
   /** Only a long-lived control waiter detaches; its actual requests/jobs stay tracked. */
   detachControl(): void;
+  /** Register one publication to run only after successful resource release. */
+  stagePublication(publication: { publish(): void; discard?(): void }): void;
 }
 interface InvocationOptions {
   stdout?: (serialized: string) => void;
@@ -32,6 +34,11 @@ export async function runWorkspaceInvocation(
   const stderr = options.stderr ?? ((message: string) => { console.error(message); });
   const signals = options.signals ?? process;
   let code = 0;
+  let publication: Parameters<WorkspaceInvocation["stagePublication"]>[0] | undefined;
+  const stagePublication: WorkspaceInvocation["stagePublication"] = next => {
+    if (publication) throw new Error("command publication is already staged");
+    publication = next;
+  };
   let finishedWork!: () => void;
   const workSettled = new Promise<void>(resolve => { finishedWork = resolve; });
   // A detached serve waiter must stop before joining; it is a release prerequisite, not a drain activity.
@@ -49,6 +56,19 @@ export async function runWorkspaceInvocation(
           else bad(ctx, "workspace cleanup failed");
         }
       }
+      if (publication) {
+        if (code === 0) {
+          try { publication.publish(); }
+          catch {
+            code = 1;
+            bad(ctx, "could not publish command output; check the destination and retry");
+          }
+        }
+        if (code !== 0) {
+          try { publication.discard?.(); }
+          catch { stderr("could not remove staged command output"); }
+        }
+      }
       if (ctx.json) result.commit(stdout);
       return code;
     });
@@ -59,7 +79,7 @@ export async function runWorkspaceInvocation(
   signals.on("SIGINT", interrupt);
   signals.on("SIGTERM", interrupt);
   try {
-    try { code = await invocation.control(detachControl => work(Object.freeze({ ctx, invocation, orm, detachControl }))); }
+    try { code = await invocation.control(detachControl => work(Object.freeze({ ctx, invocation, orm, detachControl, stagePublication }))); }
     catch (error: any) {
       code = 1;
       bad(ctx, target.dialect === "postgres" ? "PostgreSQL operation failed; check the selected workspace and server diagnostics" : error?.message || String(error));
