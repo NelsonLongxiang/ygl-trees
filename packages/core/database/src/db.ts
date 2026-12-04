@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha1, nowIso } from "../../text/src/text";
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 18;
 
 /** #51: ONE SQLite driver for every write path. The wasm driver's Node VFS
  *  implements its own lock protocol that native SQLite (better-sqlite3, used
@@ -348,6 +348,26 @@ CREATE TABLE IF NOT EXISTS node_index (
 );
 
 -- ---------------------------------------------------------------- generic graph
+-- #297: success-only technical receipt. Deliberately NO FK to business rows: deleting an artifact
+-- must not erase the committed request identity. Permanent retention/FK exception requires schema review.
+CREATE TABLE IF NOT EXISTS command_receipts (
+  workspace_id TEXT NOT NULL,
+  database_incarnation TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  intent_schema_id TEXT NOT NULL,
+  intent_sha256 TEXT NOT NULL,
+  canonical_intent TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  committed_at TEXT NOT NULL,
+  contract_id TEXT NOT NULL,
+  receipt_id TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)
+);
+
 CREATE TABLE IF NOT EXISTS relations (
   id       TEXT PRIMARY KEY,
   src_type TEXT NOT NULL, src_id TEXT NOT NULL,
@@ -840,7 +860,7 @@ export class DB {
       // applied version; replay-safe)
       this.db.run(
         `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
-        [SCHEMA_VERSION, nowIso(), 'v16: claims.scope (grant key) · v13: verifier_instances/verifier_runs (verifier registry, #206) · v12: patrol_checks/patrol_findings (boundary assertions + disposition queue, 0.93-T2) · v11: claims.channel (direct-ce9eaf7a) · v10: events.seq + ledger']
+        [SCHEMA_VERSION, nowIso(), 'v18: command_receipts (#297 success-only request receipts; v17 is the #205 S2 lease step in #349) · v16: claims.scope (grant key) · v13: verifier_instances/verifier_runs (verifier registry, #206) · v12: patrol_checks/patrol_findings (boundary assertions + disposition queue, 0.93-T2) · v11: claims.channel (direct-ce9eaf7a) · v10: events.seq + ledger']
       );
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text)");
