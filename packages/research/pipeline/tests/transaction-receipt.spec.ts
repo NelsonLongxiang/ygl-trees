@@ -147,6 +147,13 @@ describe("#297 internal append-derived receipt service", () => {
     expect(count(other, "artifacts")).toBe(3); expect(count(other, "relations")).toBe(2); expect(count(other, "command_receipts")).toBe(2);
   }));
 
+  it("refuses a mismatched parent kind or version alone, even with the correct state token", () => fixture(async (ds, other, request) => {
+    const before = businessCounts(other);
+    await expect(appendDerived(ds, { ...request, parent_expected: { ...request.parent_expected, artifact_kind: "note" } }, TARGET)).rejects.toMatchObject({ code: "conflict" });
+    await expect(appendDerived(ds, { ...request, parent_expected: { ...request.parent_expected, version: "2" } }, TARGET)).rejects.toMatchObject({ code: "conflict" });
+    expect(businessCounts(other)).toEqual(before);
+  }));
+
   it("present-head checks: stale head id, stale token and stale version each conflict with no write", () => fixture(async (ds, other, request) => {
     const first = await appendDerived(ds, request, TARGET);
     const onHead = (key: string, patch: Record<string, string>) => ({ ...request, request_key: key, output: { ...request.output, content: "next\n" + key },
@@ -302,6 +309,15 @@ describe("#297 canonical intent vectors", () => {
     const nested = {}; Object.defineProperty(nested, "state", { get: nestedGetter, enumerable: true });
     expect(() => parseAppendDerivedRequest({ ...request, output_expected: nested })).toThrow("data properties");
     expect(nestedGetter).not.toHaveBeenCalled();
+    // Accessors and non-plain prototypes are rejected in every nested object, not just the root.
+    const parentAccessor = { ...request.parent }; Object.defineProperty(parentAccessor, "id", { get: () => "hidden", enumerable: true });
+    expect(() => parseAppendDerivedRequest({ ...request, parent: parentAccessor })).toThrow("data property");
+    const classInstance = class Parent { constructor() { Object.assign(this, request.parent); } };
+    expect(() => parseAppendDerivedRequest({ ...request, parent: new classInstance() })).toThrow("plain object");
+    const nullProtoOutput = Object.assign(Object.create(null), request.output);
+    expect(parseAppendDerivedRequest({ ...request, output: nullProtoOutput }).output).toEqual(request.output);
+    const arrayOutput = Object.assign([], request.output);
+    expect(() => parseAppendDerivedRequest({ ...request, output: arrayOutput })).toThrow("must be an object");
   });
 
   it("pins the wire format: canonical bytes, domain-separated digest and the full state token", () => {
