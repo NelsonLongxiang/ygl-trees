@@ -102,6 +102,26 @@ function cli(url: string, home: string, args: string[], expectedRc?: number) {
   return { rc: p.status, json: p.stdout.trim() ? JSON.parse(p.stdout) : null, text };
 }
 
+async function createActiveInstance(
+  ds: Parameters<typeof verifierInstanceCreate>[0],
+  id: string,
+  repo: string
+) {
+  return (
+    await verifierInstanceCreate(ds, {
+      id,
+      identity_sha256: `sha_${id}`,
+      kind: "pack",
+      pack: "ygl-v-pr-gate",
+      pack_version: "1.0.0",
+      binding: JSON.stringify({ params: {}, rev: "main", target: `git:${repo}` }),
+      owner: "ops",
+      schedule: "manual",
+      state: "active",
+    })
+  ).row;
+}
+
 describe.skipIf(!adminUrl)("#205 S2 central PG verifier leases (real PG)", () => {
   beforeAll(async () => {
     const target = new URL(adminUrl);
