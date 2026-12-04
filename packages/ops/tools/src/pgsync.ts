@@ -523,8 +523,8 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
   // v15 (#276): kb_notes/skills market grant scope — same empty-string legacy default.
   { version: 15, note: "v15: kb_notes/skills.scope (market grant scope, #276)", sql: `ALTER TABLE kb_notes ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''; ALTER TABLE skills ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
   { version: 16, note: "v16: claims.scope (grant key)", sql: `ALTER TABLE claims ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
-  // Candidate-local v17 only: coordinator must reconcile S2 numbering before integration. Historical receipt DDL enables no PG writes.
-  { version: 17, note: "v17: command_receipts (#297 historical success receipts)", sql: migrateTableDdl(["command_receipts"]) },
+  // v17 is reserved for the #205 S2 lease/op-receipt step (#349 lands first); this PR merges after it.
+  { version: 18, note: "v18: command_receipts (#297 historical success receipts)", sql: migrateTableDdl(["command_receipts"]) },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an

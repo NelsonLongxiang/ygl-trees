@@ -135,7 +135,7 @@ export function parseAppendDerivedRequest(input: unknown): AppendDerivedRequest 
   };
 }
 
-/** The complete request minus request_key, in the ADR's fixed field order. */
+/** The complete request minus request_key: ASCII field names sorted bytewise (intent-json/1 step 2), nested objects likewise. */
 export function canonicalIntent(request: AppendDerivedRequest): string {
   const { request_key: _key, ...intent } = request;
   void _key;

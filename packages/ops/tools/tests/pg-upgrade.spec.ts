@@ -32,12 +32,22 @@ function fakeClient(opts: { ledger?: boolean; version?: number | null; indexes?:
 }
 
 describe("#176 W5b PG upgrade track", () => {
-  it("every SCHEMA_VERSION above the PG baseline has exactly one PG upgrade step", () => {
+  // #349 (#205 S2) owns v17 and lands before this PR (coordinator ruling, A order).
+  // Until it merges, this branch alone cannot supply the v17 step; the invariant is
+  // asserted for every version this PR is responsible for, and v17 is pinned as
+  // "owned elsewhere" so a silent renumbering cannot slip through.
+  const S2_OWNED_VERSION = 17;
+
+  it("every SCHEMA_VERSION above the PG baseline has exactly one PG upgrade step (v17 owned by #349)", () => {
     expect(PG_BASELINE_VERSION).toBeLessThanOrEqual(SCHEMA_VERSION);
     const versions = PG_UPGRADES.map((s) => s.version);
     expect(new Set(versions).size).toBe(versions.length);
-    for (let v = PG_BASELINE_VERSION + 1; v <= SCHEMA_VERSION; v++) expect(versions, `missing PG step for v${v}`).toContain(v);
+    for (let v = PG_BASELINE_VERSION + 1; v <= SCHEMA_VERSION; v++) {
+      if (v === S2_OWNED_VERSION) { expect(versions, "v17 must not be claimed by this PR").not.toContain(v); continue; }
+      expect(versions, `missing PG step for v${v}`).toContain(v);
+    }
     expect(versions.every((v) => v > PG_BASELINE_VERSION && v <= SCHEMA_VERSION)).toBe(true);
+    expect(SCHEMA_VERSION).toBe(18);
   });
 
   it("v14 to v15 applies only the two additive grant columns and records version 15", async () => {
@@ -50,15 +60,25 @@ describe("#176 W5b PG upgrade track", () => {
     expect(c.log.at(-1)).toBe("COMMIT");
   });
 
-  it("candidate v16 to v17 creates historical command receipts without enabling PG execution", async () => {
-    const c = fakeClient({ version: 16 });
-    const r = await upgradePgSchema(c, 17);
-    expect(r.steps).toEqual([17]);
-    const step = PG_UPGRADES.find(s => s.version === 17)!;
+  it("v17 (S2-migrated) to v18 creates historical command receipts without enabling PG execution", async () => {
+    // Start from a database already carrying #349's v17; only the receipt step may run.
+    const c = fakeClient({ version: 17 });
+    const r = await upgradePgSchema(c, 18);
+    expect(r.steps).toEqual([18]);
+    const step = PG_UPGRADES.find(s => s.version === 18)!;
     expect(step.sql).toContain("CREATE TABLE IF NOT EXISTS command_receipts");
     expect(step.sql).toContain("PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)");
     expect(c.log).toContain("CREATE TABLE IF NOT");
+    expect(c.log.filter(l => /ALTER TABLE/.test(l))).toEqual([]);
     expect(c.log.at(-1)).toBe("COMMIT");
+  });
+
+  it("a v16 database is refused rather than silently skipping the S2-owned v17", async () => {
+    // This PR must not be the thing that carries a database across v17: #349 does.
+    const c = fakeClient({ version: 16 });
+    await expect(upgradePgSchema(c, 18)).rejects.toThrow(/no PG upgrade step for v17/);
+    expect(c.log).toContain("ROLLBACK");
+    expect(c.log).not.toContain("COMMIT");
   });
 
   it("MIGRATE_INDEXES names are unique and include the W5a events index", () => {
