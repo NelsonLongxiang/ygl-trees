@@ -15,11 +15,12 @@
  *  - full refresh: DELETE child-first, INSERT parent-first, both in FK
  *    declaration order derived from the source schema
  */
+import { randomBytes } from "node:crypto";
 import type { DB } from "../../../core/database/src/db";
 import { ngram } from "../../../core/text/src/text";
 import { exportableRows } from "./config";
 
-/** Mirror targets, FK-dependency-safe order (same list as `db export`). */
+/** Mirror targets, FK-dependency-safe order. Excludes central-PG-authoritative lease/receipt tables. */
 export const MIRROR_TABLES = [
   "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
   "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
@@ -27,6 +28,33 @@ export const MIRROR_TABLES = [
   "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings",
   "verifier_instances", "verifier_runs",
 ];
+
+/** Central-PG-authoritative tables migrated once via `db migrate pg`, never wiped by `db sync pg`. */
+const MIGRATE_TABLES = [...MIRROR_TABLES, "verifier_leases", "verifier_op_receipts"];
+
+const V17_INST_ALTER = `ALTER TABLE verifier_instances ADD COLUMN IF NOT EXISTS incarnation text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS binding_rev integer NOT NULL DEFAULT 1`;
+const V17_RUN_ALTER = "ALTER TABLE verifier_runs " + [
+  "mode text NOT NULL DEFAULT 'historical'", "lease_generation bigint NOT NULL DEFAULT 0",
+  ..."attempt_id op_id spec_id spec_sha256 evidence_ref tuple_sha256".split(" ").map((c) => `${c} text NOT NULL DEFAULT ''`),
+  "spec_version integer NOT NULL DEFAULT 0", "publish_state text NOT NULL DEFAULT 'ready'",
+].map((c) => `ADD COLUMN IF NOT EXISTS ${c}`).join(",");
+
+/** Refuse `db sync pg` against a central PG workspace (bound or holding verifier registry identity). */
+export async function assertSyncTargetIsMirror(client: PgQuery): Promise<void> {
+  const hasMeta = await client.query(`SELECT 1 AS hit FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='meta'`);
+  if (!hasMeta.rows.length) return;
+  const rows = (await client.query(`SELECT key,value FROM meta WHERE key IN ('backend_binding','verifier.registry_id')`)).rows as Array<{ key: string; value: string }>;
+  for (const r of rows) {
+    if (r.key === "verifier.registry_id" && String(r.value || "").trim()) {
+      throw new Error("refusing db sync pg: target PG is a central workspace (meta.verifier.registry_id is set)");
+    }
+    if (r.key === "backend_binding") {
+      let mode: unknown;
+      try { mode = JSON.parse(r.value)?.mode; } catch { mode = undefined; }
+      if (mode === "pg") throw new Error("refusing db sync pg: target PG is a central workspace (meta.backend_binding.mode=pg)");
+    }
+  }
+}
 
 /** Base tables whose FTS ngram we recompute — input functions MUST mirror
  *  the FTS inserts in store.ts / tree.ts exactly, or recall diverges. */
@@ -40,6 +68,7 @@ const NGRAM_INPUT: Record<string, (r: any) => string> = {
 
 function pgType(sqliteType: string): string {
   const t = String(sqliteType || "").toUpperCase();
+  if (t.includes("BIGINT")) return "bigint";
   if (t.includes("INT")) return "integer";
   if (t.includes("REAL") || t.includes("DOUB") || t.includes("FLOA")) return "double precision";
   return "text";
@@ -94,6 +123,7 @@ export async function syncToPg(db: DB, url: string, only?: string[]): Promise<Sy
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   try {
+    await assertSyncTargetIsMirror(client);
     const verNum = Number((await client.query("SHOW server_version_num")).rows[0].server_version_num);
     const ver = (await client.query("SELECT version()")).rows[0].version;
     const fulltext: SyncResult["fulltext"] = verNum >= 120000 ? "tsvector+GIN" : "ngram-only(pg<12)";
@@ -112,6 +142,8 @@ export async function syncToPg(db: DB, url: string, only?: string[]): Promise<Sy
       const pk = pkCols.length ? `, PRIMARY KEY (${pkCols.map((c) => `"${c}"`).join(",")})` : "";
       await client.query(`CREATE TABLE IF NOT EXISTS "${t}" (${defs.join(", ")}${pk})`);
       if (t === "claims") await client.query("ALTER TABLE claims ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''");
+      if (t === "verifier_instances") await client.query(V17_INST_ALTER);
+      if (t === "verifier_runs") await client.query(V17_RUN_ALTER);
       if (NGRAM_INPUT[t] && verNum >= 120000) {
         // Punctuation normalization BEFORE tsvector: slash/dot/colon-joined
         // latin runs (docker/mongo, bin/bash, hosts) parse as compound
@@ -156,185 +188,66 @@ export async function syncToPg(db: DB, url: string, only?: string[]): Promise<Sy
 // (no dual-backend writes by design; see docs/pg-compat.md).
 
 const MIGRATE_DDL = `
-CREATE SEQUENCE IF NOT EXISTS events_seq;  -- v10/PG-A④: backing sequence for events.seq (PG-native writes)
+CREATE SEQUENCE IF NOT EXISTS events_seq;
 CREATE TABLE meta (key text PRIMARY KEY, value text NOT NULL);
-CREATE TABLE config (
-  key text PRIMARY KEY, value text NOT NULL DEFAULT '',
-  note text DEFAULT '', updated text NOT NULL);
-CREATE TABLE skills (
-  id text PRIMARY KEY, name text NOT NULL UNIQUE, version text DEFAULT '0.1.0',
-  description text NOT NULL DEFAULT '', body text NOT NULL DEFAULT '',
-  tags text DEFAULT '', origin text DEFAULT '',
-  enabled integer NOT NULL DEFAULT 1, hits integer NOT NULL DEFAULT 0,
-  scope text NOT NULL DEFAULT '',
-  created text NOT NULL, updated text NOT NULL);
-CREATE TABLE skill_refs (
-  id text PRIMARY KEY, skill_id text NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
-  path text NOT NULL, content text NOT NULL DEFAULT '', UNIQUE (skill_id, path));
-CREATE TABLE projects (
-  id text PRIMARY KEY, name text NOT NULL UNIQUE, question text NOT NULL DEFAULT '',
-  inclusion text DEFAULT '', exclusion text DEFAULT '', status text NOT NULL DEFAULT 'active',
-  created text NOT NULL, updated text NOT NULL);
-CREATE TABLE queries (
-  id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  text text NOT NULL, engine text DEFAULT '', status text NOT NULL DEFAULT 'pending',
-  note text DEFAULT '', content_hash text NOT NULL DEFAULT '', created text NOT NULL,
-  UNIQUE (project_id, content_hash));
-CREATE TABLE sources (
-  id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  url text DEFAULT '', title text NOT NULL DEFAULT '', url_hash text NOT NULL,
-  content_hash text NOT NULL DEFAULT '', abstract text DEFAULT '', content text DEFAULT '',
-  engine text DEFAULT '', relevance integer NOT NULL DEFAULT 0, confidence text NOT NULL DEFAULT 'B',
-  tags text DEFAULT '', retrieved_at text NOT NULL,
-  created text NOT NULL DEFAULT '',            -- v9
-  UNIQUE (project_id, url_hash));
-CREATE TABLE query_sources (
-  query_id text NOT NULL REFERENCES queries(id) ON DELETE CASCADE,
-  source_id text NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  note text DEFAULT '', created text NOT NULL, PRIMARY KEY (query_id, source_id));
-CREATE TABLE evidence (
-  id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  source_id text NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  quote text NOT NULL, note text DEFAULT '', locator text DEFAULT '',
-  content_hash text NOT NULL DEFAULT '', created text NOT NULL,
-  UNIQUE (source_id, content_hash));
-CREATE TABLE claims (
-  id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  text text NOT NULL, status text NOT NULL DEFAULT 'unverified', confidence text NOT NULL DEFAULT 'B',
-  content_hash text NOT NULL DEFAULT '', created text NOT NULL,
-  updated text NOT NULL DEFAULT '',                -- v9
-  channel text NOT NULL DEFAULT '',                -- v11 prediction ledger channel
-  scope text NOT NULL DEFAULT '',
-  UNIQUE (project_id, content_hash));
-CREATE TABLE claim_evidence (
-  claim_id text NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
-  evidence_id text NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,
-  stance text NOT NULL DEFAULT 'supports', PRIMARY KEY (claim_id, evidence_id));
-CREATE TABLE artifacts (
-  id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  kind text NOT NULL DEFAULT 'section', title text NOT NULL DEFAULT '',
-  format text NOT NULL DEFAULT 'markdown', content text NOT NULL DEFAULT '',
-  version integer NOT NULL DEFAULT 1, created text NOT NULL,
-  updated text NOT NULL DEFAULT '',                  -- v9
-  meta text NOT NULL DEFAULT '');
-CREATE TABLE kb_notes (
-  id text PRIMARY KEY, title text NOT NULL, body text NOT NULL DEFAULT '',
-  source_url text DEFAULT '', origin text DEFAULT '', tags text DEFAULT '',
-  confidence text NOT NULL DEFAULT 'B', reuse integer NOT NULL DEFAULT 0,
-  content_hash text NOT NULL DEFAULT '', scope text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL,
-  UNIQUE (content_hash));
-CREATE TABLE kb_links (
-  from_id text NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE,
-  to_id text NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE,
-  rel text NOT NULL DEFAULT 'related', PRIMARY KEY (from_id, to_id, rel));
-CREATE TABLE trees (
-  id text PRIMARY KEY, project_id text REFERENCES projects(id) ON DELETE CASCADE,
-  name text NOT NULL UNIQUE, note text DEFAULT '', created text NOT NULL);
-CREATE TABLE nodes (
-  id text PRIMARY KEY, tree_id text NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
-  key text NOT NULL, name text NOT NULL, kind text NOT NULL DEFAULT 'tech',
-  tier integer NOT NULL DEFAULT 0, cost double precision NOT NULL DEFAULT 0,
-  cost_unit text DEFAULT '', payload text DEFAULT '', tags text DEFAULT '',
-  created text NOT NULL, UNIQUE (tree_id, key));
-CREATE TABLE node_edges (
-  id text PRIMARY KEY, tree_id text NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
-  parent_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  child_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  rel text NOT NULL DEFAULT 'prereq', mode text NOT NULL DEFAULT 'AND',
-  required integer NOT NULL DEFAULT 1, min_level integer NOT NULL DEFAULT 1,
-  weight double precision NOT NULL DEFAULT 1, note text DEFAULT '',
-  created text NOT NULL DEFAULT '',                 -- v9
-  UNIQUE (parent_id, child_id, rel));
-CREATE TABLE node_closure (
-  tree_id text NOT NULL, ancestor text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  descendant text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  depth integer NOT NULL, PRIMARY KEY (ancestor, descendant));
-CREATE TABLE node_conditions (
-  id text PRIMARY KEY, node_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  name text NOT NULL, kind text NOT NULL DEFAULT 'flag', expr text NOT NULL DEFAULT '',
-  op text NOT NULL DEFAULT '>=', value text NOT NULL DEFAULT '',
-  required integer NOT NULL DEFAULT 1, effect text NOT NULL DEFAULT 'gate',
-  weight double precision NOT NULL DEFAULT 1, note text DEFAULT '',
-  created text NOT NULL DEFAULT '');                -- v9
-CREATE TABLE node_state (
-  tree_id text NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
-  context text NOT NULL DEFAULT 'default', node_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  status text NOT NULL DEFAULT 'locked', level integer NOT NULL DEFAULT 0,
-  progress double precision NOT NULL DEFAULT 0, updated text NOT NULL,
-  PRIMARY KEY (tree_id, context, node_id));
-CREATE TABLE node_index (
-  tree_id text PRIMARY KEY REFERENCES trees(id) ON DELETE CASCADE,
-  topo_order text NOT NULL DEFAULT '', tiers text NOT NULL DEFAULT '',
-  in_degree text NOT NULL DEFAULT '', built_at text NOT NULL, dirty integer NOT NULL DEFAULT 1);
-CREATE TABLE relations (
-  id text PRIMARY KEY, src_type text NOT NULL, src_id text NOT NULL,
-  dst_type text NOT NULL, dst_id text NOT NULL, rel text NOT NULL DEFAULT 'related',
-  weight double precision NOT NULL DEFAULT 1,
-  created text NOT NULL DEFAULT '',                 -- v9
-  UNIQUE (src_type, src_id, dst_type, dst_id, rel));
-CREATE TABLE jobs (
-  id text PRIMARY KEY, title text NOT NULL, command text NOT NULL,
-  every_minutes integer DEFAULT 0, at text DEFAULT '', enabled integer NOT NULL DEFAULT 1,
-  runs integer NOT NULL DEFAULT 0, last_run text DEFAULT '',
-  status text NOT NULL DEFAULT 'pending', created text NOT NULL,
-  project_id text NOT NULL DEFAULT '', owner text NOT NULL DEFAULT '');
-CREATE TABLE runs (
-  id text PRIMARY KEY, job_id text NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-  started text NOT NULL, finished text DEFAULT '', rc integer, output text DEFAULT '');
-CREATE TABLE events (
-  id text PRIMARY KEY, ts text NOT NULL, actor text NOT NULL DEFAULT 'cli', kind text NOT NULL,
-  entity text DEFAULT '', entity_id text DEFAULT '', payload text DEFAULT '',
-  level text NOT NULL DEFAULT 'info',
-  seq bigint DEFAULT nextval('events_seq'));  -- v10/PG-A④: monotonic order for PG-native writes (nullable: mirrored rows carry NULL)
-CREATE TABLE schema_migrations (   -- v10/PG-A③: applied-schema ledger, both backends
-  backend text NOT NULL, version integer NOT NULL, applied_at text NOT NULL,
-  note text NOT NULL DEFAULT '', PRIMARY KEY (backend, version));
-CREATE TABLE patrol_checks (       -- v12/0.93-T2: boundary assertions
-  id text PRIMARY KEY, name text NOT NULL, description text NOT NULL DEFAULT '',
-  sql text NOT NULL, severity text NOT NULL DEFAULT 'S2',
-  enabled integer NOT NULL DEFAULT 1, created text NOT NULL, updated text NOT NULL, UNIQUE(name));
-CREATE TABLE patrol_findings (     -- v12/0.93-T2: disposition queue
-  id text PRIMARY KEY,
-  check_id text NOT NULL REFERENCES patrol_checks(id) ON DELETE CASCADE,
-  row_key text NOT NULL, detail text NOT NULL DEFAULT '', severity text NOT NULL DEFAULT 'S2',
-  status text NOT NULL DEFAULT 'open', first_seen text NOT NULL, last_seen text NOT NULL,
-  resolved text, note text NOT NULL DEFAULT '', UNIQUE(check_id, row_key));
-CREATE TABLE verifier_instances (  -- v13/#206
-  id text PRIMARY KEY, identity_sha256 text NOT NULL, kind text NOT NULL DEFAULT 'pack',
-  pack text NOT NULL, pack_version text NOT NULL, binding text NOT NULL, owner text NOT NULL,
-  schedule text NOT NULL DEFAULT '', state text NOT NULL DEFAULT 'active', note text NOT NULL DEFAULT '',
-  created text NOT NULL, updated text NOT NULL, UNIQUE(identity_sha256));
-CREATE TABLE verifier_runs (       -- v13/#206
-  id text PRIMARY KEY,
-  instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
-  verdict text NOT NULL, judged_at text NOT NULL, target_sha text NOT NULL DEFAULT '',
-  payload_sha256 text NOT NULL DEFAULT '', archive_sha256 text NOT NULL DEFAULT '',
-  executor text NOT NULL DEFAULT '', engine_version text NOT NULL DEFAULT '', created text NOT NULL);
+CREATE TABLE config (key text PRIMARY KEY, value text NOT NULL DEFAULT '', note text DEFAULT '', updated text NOT NULL);
+CREATE TABLE skills (id text PRIMARY KEY, name text NOT NULL UNIQUE, version text DEFAULT '0.1.0', description text NOT NULL DEFAULT '', body text NOT NULL DEFAULT '', tags text DEFAULT '', origin text DEFAULT '', enabled integer NOT NULL DEFAULT 1, hits integer NOT NULL DEFAULT 0, scope text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL);
+CREATE TABLE skill_refs (id text PRIMARY KEY, skill_id text NOT NULL REFERENCES skills(id) ON DELETE CASCADE, path text NOT NULL, content text NOT NULL DEFAULT '', UNIQUE (skill_id, path));
+CREATE TABLE projects (id text PRIMARY KEY, name text NOT NULL UNIQUE, question text NOT NULL DEFAULT '', inclusion text DEFAULT '', exclusion text DEFAULT '', status text NOT NULL DEFAULT 'active', created text NOT NULL, updated text NOT NULL);
+CREATE TABLE queries (id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE, text text NOT NULL, engine text DEFAULT '', status text NOT NULL DEFAULT 'pending', note text DEFAULT '', content_hash text NOT NULL DEFAULT '', created text NOT NULL, UNIQUE (project_id, content_hash));
+CREATE TABLE sources (id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE, url text DEFAULT '', title text NOT NULL DEFAULT '', url_hash text NOT NULL, content_hash text NOT NULL DEFAULT '', abstract text DEFAULT '', content text DEFAULT '', engine text DEFAULT '', relevance integer NOT NULL DEFAULT 0, confidence text NOT NULL DEFAULT 'B', tags text DEFAULT '', retrieved_at text NOT NULL, created text NOT NULL DEFAULT '', UNIQUE (project_id, url_hash));
+CREATE TABLE query_sources (query_id text NOT NULL REFERENCES queries(id) ON DELETE CASCADE, source_id text NOT NULL REFERENCES sources(id) ON DELETE CASCADE, note text DEFAULT '', created text NOT NULL, PRIMARY KEY (query_id, source_id));
+CREATE TABLE evidence (id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE, source_id text NOT NULL REFERENCES sources(id) ON DELETE CASCADE, quote text NOT NULL, note text DEFAULT '', locator text DEFAULT '', content_hash text NOT NULL DEFAULT '', created text NOT NULL, UNIQUE (source_id, content_hash));
+CREATE TABLE claims (id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE, text text NOT NULL, status text NOT NULL DEFAULT 'unverified', confidence text NOT NULL DEFAULT 'B', content_hash text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL DEFAULT '', channel text NOT NULL DEFAULT '', scope text NOT NULL DEFAULT '', UNIQUE (project_id, content_hash));
+CREATE TABLE claim_evidence (claim_id text NOT NULL REFERENCES claims(id) ON DELETE CASCADE, evidence_id text NOT NULL REFERENCES evidence(id) ON DELETE CASCADE, stance text NOT NULL DEFAULT 'supports', PRIMARY KEY (claim_id, evidence_id));
+CREATE TABLE artifacts (id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind text NOT NULL DEFAULT 'section', title text NOT NULL DEFAULT '', format text NOT NULL DEFAULT 'markdown', content text NOT NULL DEFAULT '', version integer NOT NULL DEFAULT 1, created text NOT NULL, updated text NOT NULL DEFAULT '', meta text NOT NULL DEFAULT '');
+CREATE TABLE kb_notes (id text PRIMARY KEY, title text NOT NULL, body text NOT NULL DEFAULT '', source_url text DEFAULT '', origin text DEFAULT '', tags text DEFAULT '', confidence text NOT NULL DEFAULT 'B', reuse integer NOT NULL DEFAULT 0, content_hash text NOT NULL DEFAULT '', scope text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL, UNIQUE (content_hash));
+CREATE TABLE kb_links (from_id text NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE, to_id text NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE, rel text NOT NULL DEFAULT 'related', PRIMARY KEY (from_id, to_id, rel));
+CREATE TABLE trees (id text PRIMARY KEY, project_id text REFERENCES projects(id) ON DELETE CASCADE, name text NOT NULL UNIQUE, note text DEFAULT '', created text NOT NULL);
+CREATE TABLE nodes (id text PRIMARY KEY, tree_id text NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
+  key text NOT NULL, name text NOT NULL, kind text NOT NULL DEFAULT 'tech', tier integer NOT NULL DEFAULT 0, cost double precision NOT NULL DEFAULT 0, cost_unit text DEFAULT '', payload text DEFAULT '', tags text DEFAULT '', created text NOT NULL, UNIQUE (tree_id, key));
+CREATE TABLE node_edges (id text PRIMARY KEY, tree_id text NOT NULL REFERENCES trees(id) ON DELETE CASCADE, parent_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, child_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, rel text NOT NULL DEFAULT 'prereq', mode text NOT NULL DEFAULT 'AND', required integer NOT NULL DEFAULT 1, min_level integer NOT NULL DEFAULT 1, weight double precision NOT NULL DEFAULT 1, note text DEFAULT '', created text NOT NULL DEFAULT '', UNIQUE (parent_id, child_id, rel));
+CREATE TABLE node_closure (tree_id text NOT NULL, ancestor text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, descendant text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, depth integer NOT NULL, PRIMARY KEY (ancestor, descendant));
+CREATE TABLE node_conditions (id text PRIMARY KEY, node_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, name text NOT NULL, kind text NOT NULL DEFAULT 'flag', expr text NOT NULL DEFAULT '', op text NOT NULL DEFAULT '>=', value text NOT NULL DEFAULT '', required integer NOT NULL DEFAULT 1, effect text NOT NULL DEFAULT 'gate', weight double precision NOT NULL DEFAULT 1, note text DEFAULT '', created text NOT NULL DEFAULT '');
+CREATE TABLE node_state (tree_id text NOT NULL REFERENCES trees(id) ON DELETE CASCADE, context text NOT NULL DEFAULT 'default', node_id text NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, status text NOT NULL DEFAULT 'locked', level integer NOT NULL DEFAULT 0, progress double precision NOT NULL DEFAULT 0, updated text NOT NULL, PRIMARY KEY (tree_id, context, node_id));
+CREATE TABLE node_index (tree_id text PRIMARY KEY REFERENCES trees(id) ON DELETE CASCADE, topo_order text NOT NULL DEFAULT '', tiers text NOT NULL DEFAULT '', in_degree text NOT NULL DEFAULT '', built_at text NOT NULL, dirty integer NOT NULL DEFAULT 1);
+CREATE TABLE relations (id text PRIMARY KEY, src_type text NOT NULL, src_id text NOT NULL, dst_type text NOT NULL, dst_id text NOT NULL, rel text NOT NULL DEFAULT 'related', weight double precision NOT NULL DEFAULT 1, created text NOT NULL DEFAULT '', UNIQUE (src_type, src_id, dst_type, dst_id, rel));
+CREATE TABLE jobs (id text PRIMARY KEY, title text NOT NULL, command text NOT NULL, every_minutes integer DEFAULT 0, at text DEFAULT '', enabled integer NOT NULL DEFAULT 1, runs integer NOT NULL DEFAULT 0, last_run text DEFAULT '', status text NOT NULL DEFAULT 'pending', created text NOT NULL, project_id text NOT NULL DEFAULT '', owner text NOT NULL DEFAULT '');
+CREATE TABLE runs (id text PRIMARY KEY, job_id text NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, started text NOT NULL, finished text DEFAULT '', rc integer, output text DEFAULT '');
+CREATE TABLE events (id text PRIMARY KEY, ts text NOT NULL, actor text NOT NULL DEFAULT 'cli', kind text NOT NULL, entity text DEFAULT '', entity_id text DEFAULT '', payload text DEFAULT '', level text NOT NULL DEFAULT 'info', seq bigint DEFAULT nextval('events_seq'));
+CREATE TABLE schema_migrations (backend text NOT NULL, version integer NOT NULL, applied_at text NOT NULL, note text NOT NULL DEFAULT '', PRIMARY KEY (backend, version));
+CREATE TABLE patrol_checks (id text PRIMARY KEY, name text NOT NULL, description text NOT NULL DEFAULT '', sql text NOT NULL, severity text NOT NULL DEFAULT 'S2', enabled integer NOT NULL DEFAULT 1, created text NOT NULL, updated text NOT NULL, UNIQUE(name));
+CREATE TABLE patrol_findings (id text PRIMARY KEY, check_id text NOT NULL REFERENCES patrol_checks(id) ON DELETE CASCADE, row_key text NOT NULL, detail text NOT NULL DEFAULT '', severity text NOT NULL DEFAULT 'S2', status text NOT NULL DEFAULT 'open', first_seen text NOT NULL, last_seen text NOT NULL, resolved text, note text NOT NULL DEFAULT '', UNIQUE(check_id, row_key));
+CREATE TABLE verifier_instances (id text PRIMARY KEY, identity_sha256 text NOT NULL, kind text NOT NULL DEFAULT 'pack', pack text NOT NULL, pack_version text NOT NULL, binding text NOT NULL, owner text NOT NULL, schedule text NOT NULL DEFAULT '', state text NOT NULL DEFAULT 'active', note text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL, incarnation text NOT NULL DEFAULT '', binding_rev integer NOT NULL DEFAULT 1, UNIQUE(identity_sha256));
+CREATE TABLE verifier_runs (id text PRIMARY KEY, instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE, verdict text NOT NULL, judged_at text NOT NULL, target_sha text NOT NULL DEFAULT '', payload_sha256 text NOT NULL DEFAULT '', archive_sha256 text NOT NULL DEFAULT '', executor text NOT NULL DEFAULT '', engine_version text NOT NULL DEFAULT '', created text NOT NULL, mode text NOT NULL DEFAULT 'historical', lease_generation bigint NOT NULL DEFAULT 0, attempt_id text NOT NULL DEFAULT '', op_id text NOT NULL DEFAULT '', spec_id text NOT NULL DEFAULT '', spec_version integer NOT NULL DEFAULT 0, spec_sha256 text NOT NULL DEFAULT '', evidence_ref text NOT NULL DEFAULT '', publish_state text NOT NULL DEFAULT 'ready', tuple_sha256 text NOT NULL DEFAULT '');
+CREATE TABLE verifier_leases (instance_id text PRIMARY KEY REFERENCES verifier_instances(id) ON DELETE CASCADE, generation bigint NOT NULL DEFAULT 0, holder text, attempt_id text, expires_at text, claimed_at text, claim_op_id text, terminal_run_id text, updated text NOT NULL);
+CREATE TABLE verifier_op_receipts (op_id text PRIMARY KEY, instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE, kind text NOT NULL, actor text NOT NULL, request_sha256 text NOT NULL, generation bigint NOT NULL DEFAULT 0, outcome text NOT NULL, result_json text NOT NULL, created text NOT NULL);
 `;
 
 const MIGRATE_INDEXES = `
-CREATE INDEX IF NOT EXISTS idx_sources_project  ON sources(project_id);
+CREATE INDEX IF NOT EXISTS idx_sources_project ON sources(project_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_project ON evidence(project_id);
-CREATE INDEX IF NOT EXISTS idx_claims_project   ON claims(project_id);
+CREATE INDEX IF NOT EXISTS idx_claims_project ON claims(project_id);
 CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text);
-CREATE INDEX IF NOT EXISTS idx_artifacts_proj   ON artifacts(project_id);
-CREATE INDEX IF NOT EXISTS idx_events_ts        ON events(ts);
-CREATE INDEX IF NOT EXISTS idx_events_kind_entity ON events(kind, entity_id, ts);  -- #176 W5a: parity with SCHEMA_SQL (found by the structural gate)
-CREATE INDEX IF NOT EXISTS idx_jobs_enabled     ON jobs(enabled);
-CREATE INDEX IF NOT EXISTS idx_patrol_status    ON patrol_findings(status);
-CREATE INDEX IF NOT EXISTS idx_nodes_tree       ON nodes(tree_id);
-CREATE INDEX IF NOT EXISTS idx_nodes_tier       ON nodes(tree_id, tier);
-CREATE INDEX IF NOT EXISTS idx_edge_child       ON node_edges(child_id);
-CREATE INDEX IF NOT EXISTS idx_edge_parent      ON node_edges(parent_id);
-CREATE INDEX IF NOT EXISTS idx_edge_req         ON node_edges(child_id, required);
-CREATE INDEX IF NOT EXISTS idx_closure_desc     ON node_closure(descendant);
-CREATE INDEX IF NOT EXISTS idx_closure_anc      ON node_closure(ancestor);
-CREATE INDEX IF NOT EXISTS idx_cond_node        ON node_conditions(node_id);
-CREATE INDEX IF NOT EXISTS idx_cond_req         ON node_conditions(node_id, required);
-CREATE INDEX IF NOT EXISTS idx_state_ctx        ON node_state(tree_id, context);
-CREATE INDEX IF NOT EXISTS idx_state_status     ON node_state(tree_id, context, status);
-CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state);  -- v13/#206
-CREATE INDEX IF NOT EXISTS idx_verifier_runs_instance ON verifier_runs(instance_id, judged_at);  -- v13/#206
+CREATE INDEX IF NOT EXISTS idx_artifacts_proj ON artifacts(project_id);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS idx_events_kind_entity ON events(kind, entity_id, ts);
+CREATE INDEX IF NOT EXISTS idx_jobs_enabled ON jobs(enabled);
+CREATE INDEX IF NOT EXISTS idx_patrol_status ON patrol_findings(status);
+CREATE INDEX IF NOT EXISTS idx_nodes_tree ON nodes(tree_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_tier ON nodes(tree_id, tier);
+CREATE INDEX IF NOT EXISTS idx_edge_child ON node_edges(child_id);
+CREATE INDEX IF NOT EXISTS idx_edge_parent ON node_edges(parent_id);
+CREATE INDEX IF NOT EXISTS idx_edge_req ON node_edges(child_id, required);
+CREATE INDEX IF NOT EXISTS idx_closure_desc ON node_closure(descendant);
+CREATE INDEX IF NOT EXISTS idx_closure_anc ON node_closure(ancestor);
+CREATE INDEX IF NOT EXISTS idx_cond_node ON node_conditions(node_id);
+CREATE INDEX IF NOT EXISTS idx_cond_req ON node_conditions(node_id, required);
+CREATE INDEX IF NOT EXISTS idx_state_ctx ON node_state(tree_id, context);
+CREATE INDEX IF NOT EXISTS idx_state_status ON node_state(tree_id, context, status);
+CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state); -- v13
+CREATE INDEX IF NOT EXISTS idx_verifier_runs_instance ON verifier_runs(instance_id, judged_at); -- v13
+CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance ON verifier_op_receipts(instance_id, created); -- v17
 `;
 
 export interface MigrateResult {
@@ -378,7 +291,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
 
     // guard: refuse a target that already holds our tables with data
     if (!fresh) {
-      for (const t of MIRROR_TABLES) {
+      for (const t of MIGRATE_TABLES) {
         const exists = await client.query(
           `SELECT 1 AS hit FROM information_schema.tables WHERE table_name=$1`, [t]
         );
@@ -392,7 +305,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
         }
       }
     } else {
-      for (const t of [...MIRROR_TABLES].reverse())
+      for (const t of [...MIGRATE_TABLES].reverse())
         await client.query(`DROP TABLE IF EXISTS "${t}" CASCADE`);
     }
 
@@ -412,7 +325,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       }
 
       // drift guard: hand-written DDL must match the live SQLite columns
-      for (const t of MIRROR_TABLES) {
+      for (const t of MIGRATE_TABLES) {
         const src = (db.all(`PRAGMA table_info(${t})`) as any[]).map((c) => c.name).sort();
         const dst = (
           await client.query(
@@ -433,13 +346,34 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       }
 
       const result: Array<{ table: string; rows: number }> = [];
-      for (const t of MIRROR_TABLES) {
+      for (const t of MIGRATE_TABLES) {
         const rows = await copyTable(client, db, t, true);
         // verify per-table count inside the same transaction
         const n = (await client.query(`SELECT count(*)::int n FROM "${t}"`)).rows[0].n;
         if (n !== rows) throw new Error(`count mismatch on ${t}: copied ${rows}, found ${n}`);
         result.push({ table: t, rows });
       }
+      // #205 S2 C9 migration boundary: SQLite history never carries live PG leases,
+      // legacy instances get a stable non-empty incarnation, generation high-water marks
+      // and op receipts are preserved, and registry authority identity is initialized once.
+      await client.query(
+        `UPDATE verifier_instances
+         SET incarnation = 'inc_' || substr(md5(id || ':' || identity_sha256 || ':' || created), 1, 24)
+         WHERE incarnation = ''`
+      );
+      await client.query(
+        `UPDATE verifier_leases
+         SET holder = NULL, attempt_id = NULL, expires_at = NULL, claimed_at = NULL, claim_op_id = NULL
+         WHERE holder IS NOT NULL OR expires_at IS NOT NULL OR attempt_id IS NOT NULL`
+      );
+      await client.query(
+        `INSERT INTO meta(key, value) VALUES('verifier.registry_id', $1) ON CONFLICT (key) DO NOTHING`,
+        [`reg_${randomBytes(12).toString("hex")}`]
+      );
+      await client.query(
+        `INSERT INTO meta(key, value) VALUES('verifier.registry_incarnation', $1) ON CONFLICT (key) DO NOTHING`,
+        [`rinc_${randomBytes(12).toString("hex")}`]
+      );
       // PG-A③: record the migrated schema generation (replaces the copied
       // 'sqlite' seed row set with the PG-side graduation record)
       const uvM = (db.get("PRAGMA user_version") as { user_version?: number })?.user_version ?? 0;
@@ -481,7 +415,7 @@ function preflightTypeCheck(db: DB): Array<{ table: string; column: string; rowi
   for (const t of tables) {
     const cols = db.all(`PRAGMA table_info(${t.name})`) as any[];
     for (const c of cols) {
-      if (c.type !== "INTEGER") continue;
+      if (c.type !== "INTEGER" && c.type !== "BIGINT") continue;
       // SQLite typeof() returns 'integer', 'real', 'text', 'blob', 'null'
       const bad = db.all(
         `SELECT rowid, ${c.name} AS v FROM ${t.name} WHERE typeof(${c.name}) NOT IN ('integer','null') LIMIT 5`
@@ -516,6 +450,16 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
   // v15 (#276): kb_notes/skills market grant scope — same empty-string legacy default.
   { version: 15, note: "v15: kb_notes/skills.scope (market grant scope, #276)", sql: `ALTER TABLE kb_notes ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''; ALTER TABLE skills ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
   { version: 16, note: "v16: claims.scope (grant key)", sql: `ALTER TABLE claims ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
+  {
+    version: 17,
+    note: "v17: verifier_leases/verifier_op_receipts + S2 fencing columns (#205)",
+    sql: [
+      `${V17_INST_ALTER};`,
+      `UPDATE verifier_instances SET incarnation = 'inc_' || substr(md5(id || ':' || identity_sha256 || ':' || created), 1, 24) WHERE incarnation = '';`,
+      `${V17_RUN_ALTER};`,
+      migrateTableDdl(["verifier_leases", "verifier_op_receipts"]),
+    ].join("\n"),
+  },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an
@@ -529,9 +473,23 @@ export function migrateTableDdl(tables: string[]): string {
   }).join("\n");
 }
 
+/** Index statements & names declared in MIGRATE_INDEXES up through `target` schema version. */
+function migrateIndexesForVersion(target?: number): { sql: string; names: string[] } {
+  const lines = MIGRATE_INDEXES.split("\n").map((l) => l.trim()).filter(Boolean);
+  const kept = target === undefined
+    ? lines
+    : lines.filter((l) => {
+        const vm = /--\s*v(\d+)\b/.exec(l);
+        return !vm || Number(vm[1]) <= target;
+      });
+  const sql = kept.join("\n");
+  const names = [...sql.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
+  return { sql, names };
+}
+
 /** Index names declared in MIGRATE_INDEXES, in order. */
 export function migrateIndexNames(): string[] {
-  return [...MIGRATE_INDEXES.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
+  return migrateIndexesForVersion().names;
 }
 
 export interface PgQuery { query(sql: string, params?: any[]): Promise<{ rows: any[] }> }
@@ -545,10 +503,10 @@ export async function pgSchemaVersion(client: PgQuery): Promise<number | null> {
   return v === null || v === undefined ? null : Number(v);
 }
 
-export async function missingPgIndexes(client: PgQuery): Promise<string[]> {
+export async function missingPgIndexes(client: PgQuery, names: string[] = migrateIndexNames()): Promise<string[]> {
   const r = await client.query("SELECT indexname FROM pg_indexes WHERE schemaname=current_schema()");
   const have = new Set(r.rows.map((x: any) => String(x.indexname)));
-  return migrateIndexNames().filter((n) => !have.has(n));
+  return names.filter((n) => !have.has(n));
 }
 
 export class PgUpgradeError extends Error {}
@@ -568,7 +526,8 @@ export async function upgradePgSchema(client: PgQuery, target: number, steps: Pg
     for (let v = from + 1; v <= target; v++) {
       if (!pending.some((s) => s.version === v)) throw new PgUpgradeError(`no PG upgrade step for v${v}; this engine cannot upgrade PG from v${from} to v${target}`);
     }
-    const before = await missingPgIndexes(client);
+    const targetIndexes = migrateIndexesForVersion(target);
+    const before = await missingPgIndexes(client, targetIndexes.names);
     for (const s of pending) {
       await client.query(s.sql);
       await client.query(
@@ -577,8 +536,8 @@ export async function upgradePgSchema(client: PgQuery, target: number, steps: Pg
         [s.version, new Date().toISOString(), `pg upgrade: ${s.note}`]
       );
     }
-    await client.query(MIGRATE_INDEXES);
-    const after = await missingPgIndexes(client);
+    if (targetIndexes.sql) await client.query(targetIndexes.sql);
+    const after = await missingPgIndexes(client, targetIndexes.names);
     if (after.length) throw new PgUpgradeError(`indexes still missing after upgrade: ${after.join(", ")}`);
     await client.query("COMMIT");
     const created = before.filter((n) => !after.includes(n));

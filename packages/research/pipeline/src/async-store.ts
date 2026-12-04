@@ -139,6 +139,8 @@ export class AsyncResearchStore {
       node_conditions: await t("node_conditions"),
       verifier_instances: await t("verifier_instances"),
       verifier_runs: await t("verifier_runs"),
+      verifier_leases: await t("verifier_leases"),
+      verifier_op_receipts: await t("verifier_op_receipts"),
     };
   }
 
