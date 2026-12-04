@@ -245,32 +245,18 @@ const LAST_RUN = (col: string) =>
   `(SELECT r.${col} FROM verifier_runs r WHERE r.instance_id=i.id ORDER BY r.judged_at DESC, r.id DESC LIMIT 1)`;
 const SELECT_INSTANCE = `SELECT i.*, ${LAST_RUN("id")} AS last_run_id, ${LAST_RUN("verdict")} AS last_verdict, ${LAST_RUN("judged_at")} AS last_judged_at FROM verifier_instances i`;
 
-async function queryInstanceRow(env: Env, id: string): Promise<any> {
+async function queryRows(env: Env, sql: string, params: any[]): Promise<any[]> {
   if (env.pgUrl) {
-    const ds = await pgOrm(env);
-    const rows = (await ds.query(`${SELECT_INSTANCE} WHERE i.id=$1`, [id])) as any[];
-    return rows[0] ?? null;
+    let i = 0;
+    return (await pgOrm(env)).query(sql.replace(/\?/g, () => `$${++i}`), params) as Promise<any[]>;
   }
-  return env.store.db.get(`${SELECT_INSTANCE} WHERE i.id=?`, [id]);
+  return env.store.db.all(sql, params);
 }
 
-async function queryLeaseRow(env: Env, id: string): Promise<Record<string, any> | null> {
-  if (env.pgUrl) {
-    const ds = await pgOrm(env);
-    const rows = (await ds.query(
-      `SELECT instance_id, generation::text AS generation, holder, attempt_id, expires_at, claimed_at, claim_op_id, terminal_run_id, updated
-       FROM verifier_leases WHERE instance_id=$1`,
-      [id]
-    )) as any[];
-    return rows[0] ?? null;
-  }
-  const row = env.store.db.get(
-    `SELECT instance_id, CAST(generation AS TEXT) AS generation, holder, attempt_id, expires_at, claimed_at, claim_op_id, terminal_run_id, updated
-     FROM verifier_leases WHERE instance_id=?`,
-    [id]
-  );
-  return row ?? null;
-}
+const queryInstanceRow = async (env: Env, id: string): Promise<any> => (await queryRows(env, `${SELECT_INSTANCE} WHERE i.id=?`, [id]))[0] ?? null;
+
+const queryLeaseRow = async (env: Env, id: string): Promise<Record<string, any> | null> =>
+  (await queryRows(env, `SELECT instance_id,CAST(generation AS TEXT) AS generation,holder,attempt_id,expires_at,claimed_at,claim_op_id,terminal_run_id,updated FROM verifier_leases WHERE instance_id=?`, [id]))[0] ?? null;
 
 export function runInstance(env: Env, rest: string[], args: any): number | Promise<number> {
   const { ctx } = env;
@@ -299,57 +285,28 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
 
   if (sub === "list") {
     const scope = args.flags?.scope === undefined ? null : String(args.flags.scope).trim();
-    const render = (rawRows: any[]): number => {
-      const rows = rawRows.map(present).filter((r: Record<string, any>) => scope === null || r.scope === scope);
-      if (ctx.json) { emitJson(ctx, rows, 2); return 0; }
-      head(ctx, `Verifier instances (${rows.length})`);
-      table(ctx, rows.map((r: Record<string, any>) => ({ ...r, target: r.binding?.target ?? "", pack_ref: `${r.pack}@${r.pack_version}`, last: r.last_verdict ?? "—" })),
-        ["id", "scope", "pack", "target", "owner", "state", "last"], ["id", "scope", "pack_ref", "target", "owner", "state", "last"]);
-      return 0;
-    };
-    if (env.pgUrl) {
-      const where: string[] = [], params: string[] = [];
-      for (const [k, col] of [["owner", "i.owner"], ["state", "i.state"], ["pack", "i.pack"]] as const) {
-        const v = args.flags?.[k];
-        if (v === undefined) continue;
-        params.push(String(v).trim());
-        where.push(`${col}=$${params.length}`);
-      }
-      return pgOrm(env)
-        .then((ds) => ds.query(`${SELECT_INSTANCE}${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY i.created, i.id`, params) as Promise<any[]>)
-        .then(render)
-        .catch(fail);
-    }
     const where: string[] = [], params: string[] = [];
     for (const [k, col] of [["owner", "i.owner"], ["state", "i.state"], ["pack", "i.pack"]] as const) {
-      const v = args.flags?.[k];
-      if (v === undefined) continue;
-      where.push(`${col}=?`); params.push(String(v).trim());
+      if (args.flags?.[k] !== undefined) { where.push(`${col}=?`); params.push(String(args.flags[k]).trim()); }
     }
-    const rows = env.store.db.all(`${SELECT_INSTANCE}${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY i.created, i.id`, params);
-    return render(rows);
+    return queryRows(env, `${SELECT_INSTANCE}${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY i.created, i.id`, params)
+      .then((rawRows): number => {
+        const rows = rawRows.map(present).filter((r: Record<string, any>) => scope === null || r.scope === scope);
+        if (ctx.json) { emitJson(ctx, rows, 2); return 0; }
+        head(ctx, `Verifier instances (${rows.length})`);
+        table(ctx, rows.map((r: Record<string, any>) => ({ ...r, target: r.binding?.target ?? "", pack_ref: `${r.pack}@${r.pack_version}`, last: r.last_verdict ?? "—" })),
+          ["id", "scope", "pack", "target", "owner", "state", "last"], ["id", "scope", "pack_ref", "target", "owner", "state", "last"]);
+        return 0;
+      })
+      .catch(fail);
   }
 
   if (sub === "show") {
     const id = rest[1];
-    const load = async (): Promise<number> => {
+    return (async (): Promise<number> => {
       const row = await queryInstanceRow(env, id);
       if (!row) { bad(ctx, `verifier instance not found: ${id}`); return 1; }
-      let runs: any[];
-      if (env.pgUrl) {
-        const ds = await pgOrm(env);
-        runs = (await ds.query(
-          `SELECT id, verdict, judged_at, target_sha, payload_sha256, archive_sha256, executor, engine_version, created, mode
-           FROM verifier_runs WHERE instance_id=$1 ORDER BY judged_at DESC, id DESC LIMIT ${SHOW_RUNS}`,
-          [id]
-        )) as any[];
-      } else {
-        runs = env.store.db.all(
-          `SELECT id, verdict, judged_at, target_sha, payload_sha256, archive_sha256, executor, engine_version, created, mode
-           FROM verifier_runs WHERE instance_id=? ORDER BY judged_at DESC, id DESC LIMIT ${SHOW_RUNS}`,
-          [id]
-        );
-      }
+      const runs = await queryRows(env, `SELECT id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,executor,engine_version,created,mode FROM verifier_runs WHERE instance_id=? ORDER BY judged_at DESC,id DESC LIMIT ${SHOW_RUNS}`, [id]);
       const lease = await queryLeaseRow(env, id);
       const shown = { ...present(row), lease, runs };
       if (ctx.json) { emitJson(ctx, shown, 2); return 0; }
@@ -358,8 +315,7 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
       out(ctx, `  ${"runs".padEnd(16)} ${runs.length ? "" : "—"}`);
       for (const r of runs as Array<Record<string, any>>) out(ctx, `    ${r.judged_at}  ${String(r.verdict).padEnd(14)} ${r.id}  ${String(r.target_sha).slice(0, 12)}${r.archive_sha256 ? "" : "  (no archive)"}`);
       return 0;
-    };
-    return load().catch(fail);
+    })().catch(fail);
   }
 
   if (sub === "import-latest") {

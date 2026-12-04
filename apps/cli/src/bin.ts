@@ -195,12 +195,10 @@ ${paint(C.bold, "verify", color)}      spec validator (M13): material → spec �
                                        unscoped ygl-v-* only for global packs, a project pack's scope must match its git target (#213)
   instance list [--owner] [--state] [--pack] [--scope <project|global>] | instance show <id> | instance retire <id> --reason <r>
   instance import-latest <latest.json> --owner <who>
-                                       bridge one legacy-repo run (ygl-verifier-latest/1) into the registry (SQLite only, #207)
-  lease claim <instance-id> --holder <id> --op-id <id> [--ttl <1..3600>] [--attempt-id <id>]
-                                       claim a central PG fencing lease with monotonic bigint generation (#205 S2; PG only)
-  lease renew <instance-id> --holder <id> --generation <n> --op-id <id> [--ttl <1..3600>]
-  lease release <instance-id> --holder <id> --generation <n> --op-id <id>
-  lease receipt <op-id> --holder <id>  read-only historical receipt lookup (authority:true|false, zero writes)
+                                       bridge one legacy-repo run (ygl-verifier-latest/1, SQLite only, #207)
+  lease claim|renew|release <id> --holder <h> --op-id <op> [--generation <n>] [--ttl <1..3600>]
+                                       central PG fencing leases (#205 S2; PG only)
+  lease receipt <op-id> --holder <h>   read-only historical receipt lookup (authority:true|false)
   archive <run-id|spec-id> [--snapshot <db>]         take-away archive; --snapshot feeds cross-impl runs
   archive verify <file>                              re-verify an archive's full hash chain
   self-check [--corpus <dir>] [--no-cases]           recursive gate: vectors → digest → shapes → cases → archives
@@ -634,10 +632,10 @@ export async function main(argv: string[]): Promise<number> {
         }
         if (PG_VERIFY) {
           await requirePgColumns(ds, {
-            verifier_instances: ["id", "identity_sha256", "kind", "pack", "pack_version", "binding", "owner", "schedule", "state", "note", "created", "updated", "incarnation", "binding_rev"],
-            verifier_leases: ["instance_id", "generation", "holder", "attempt_id", "expires_at", "claimed_at", "claim_op_id", "terminal_run_id", "updated"],
-            verifier_op_receipts: ["op_id", "instance_id", "kind", "actor", "request_sha256", "generation", "outcome", "result_json", "created"],
-            verifier_runs: ["id", "instance_id", "verdict", "judged_at", "mode", "lease_generation", "attempt_id", "op_id", "publish_state"],
+            verifier_instances: "id identity_sha256 kind pack pack_version binding owner schedule state note created updated incarnation binding_rev".split(" "),
+            verifier_leases: "instance_id generation holder attempt_id expires_at claimed_at claim_op_id terminal_run_id updated".split(" "),
+            verifier_op_receipts: "op_id instance_id kind actor request_sha256 generation outcome result_json created".split(" "),
+            verifier_runs: "id instance_id verdict judged_at mode lease_generation attempt_id op_id publish_state".split(" "),
             events: eventColumns,
           });
         }

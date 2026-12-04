@@ -64,49 +64,38 @@ export function validateReportArtifact(report: VerifyReport, ctx: ReportValidati
     const regFile = join(ctx.registrationsDir, `${binaryKey(bin)}.json`);
     if (!existsSync(regFile)) problems.push(`unknown verifier: binary ${String(bin).slice(0, 16)}… has no build registration`);
     else {
-      const reg = readJsonFile<{ spec_version?: number; engine_version?: string; corpus_version?: string; signature?: any }>(regFile);
-      if (reg.spec_version !== undefined && report.verifier.spec_version !== undefined && reg.spec_version !== report.verifier.spec_version) {
-        problems.push(`version mismatch: report spec_version ${report.verifier.spec_version} ≠ registered ${reg.spec_version}`);
-      }
-      if (reg.engine_version !== undefined && reg.engine_version !== report.verifier.engine_version) {
-        problems.push(`version mismatch: report engine_version ${report.verifier.engine_version} ≠ registered ${reg.engine_version}`);
-      }
-      if (reg.corpus_version !== undefined && reg.corpus_version !== report.verifier.corpus_version) {
-        problems.push(`version mismatch: report corpus_version ${report.verifier.corpus_version} ≠ registered ${reg.corpus_version}`);
+      const reg = readJsonFile<Record<string, any>>(regFile);
+      for (const k of ["spec_version", "engine_version", "corpus_version"] as const) {
+        if (reg[k] !== undefined && (k !== "spec_version" || report.verifier[k] !== undefined) && reg[k] !== (report.verifier as any)[k]) {
+          problems.push(`version mismatch: report ${k} ${(report.verifier as any)[k]} ≠ registered ${reg[k]}`);
+        }
       }
       const recorded = reg.signature;
       if (recorded?.signed && !recorded?.verified) {
         problems.push(`binary signature was never verified: ${String(recorded.key_id ?? "").slice(0, 16)}…`);
       }
-      const workspaceBin = join(ctx.binariesDir, `${binaryKey(bin)}.bin`);
-      if (existsSync(workspaceBin)) {
+      const binPath = join(ctx.binariesDir, `${binaryKey(bin)}.bin`);
+      if (existsSync(binPath)) {
         try {
-          const probe = readSealedBinary(readFileSync(workspaceBin));
-          if (probe.binary_sha256 !== bin) {
-            problems.push(`binary identity mismatch: workspace copy is ${probe.binary_sha256.slice(0, 16)}… but the report names ${String(bin).slice(0, 16)}…`);
+          const sealed = readSealedBinary(readFileSync(binPath));
+          if (sealed.binary_sha256 !== bin) {
+            problems.push(`binary identity mismatch: workspace copy is ${sealed.binary_sha256.slice(0, 16)}… but the report names ${String(bin).slice(0, 16)}…`);
           }
-        } catch (e: any) {
-          problems.push(`cannot read workspace binary: ${e?.message || e}`);
-        }
-      }
-      if (recorded?.signed) {
-        signed = true;
-        const table = ctx.resolveKeyTable();
-        const binPath = join(ctx.binariesDir, `${binaryKey(bin)}.bin`);
-        if (!existsSync(binPath)) problems.push("binary not found in the workspace: the signed build cannot be re-verified (re-register it)");
-        else {
-          try {
-            const sealed = readSealedBinary(readFileSync(binPath));
-            const verdict = verifySealSignature(sealed, table);
+          if (recorded?.signed) {
+            signed = true;
+            const verdict = verifySealSignature(sealed, ctx.resolveKeyTable());
             if (!verdict.ok) problems.push(`binary signature does not verify: ${verdict.problems.join("; ")}`);
             keyId = sealed.footer.key_id ?? null;
             if (report.verifier.public_key_fingerprint && sealed.footer.key_id && report.verifier.public_key_fingerprint !== sealed.footer.key_id) {
               problems.push("key mismatch: report public_key_fingerprint ≠ sealed binary key_id");
             }
-          } catch (e: any) {
-            problems.push(`cannot re-verify signed binary: ${e?.message || e}`);
           }
+        } catch (e: any) {
+          problems.push(`cannot read workspace binary: ${e?.message || e}`);
         }
+      } else if (recorded?.signed) {
+        signed = true;
+        problems.push("binary not found in the workspace: the signed build cannot be re-verified (re-register it)");
       }
     }
   }

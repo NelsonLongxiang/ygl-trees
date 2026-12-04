@@ -30,7 +30,7 @@ import {
   verifierLeaseRelease,
   verifierLeaseRenew,
 } from "../../../research/pipeline/src/verifier-leases";
-import { migrateToPg } from "../src/pgsync";
+import { migrateToPg, syncToPg } from "../src/pgsync";
 import { assertNoPgPassword } from "./fixtures/pg-output-guard";
 
 const REPO = resolve(__dirname, "../../../..");
@@ -453,6 +453,9 @@ describe.skipIf(!adminUrl)("#205 S2 central PG verifier leases (real PG)", () =>
       await expect(
         verifierLeaseRelease(ds, { instance_id: "vi_c56", holder: "node-a", generation: "1", op_id: "op-c6-rel" })
       ).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
+      await expect(
+        verifierLeaseRelease(ds, { instance_id: "vi_c56", holder: "node-b", generation: "1", op_id: "op-c6-rel" })
+      ).rejects.toMatchObject({ rc: 2, reason: "conflict" });
 
       // Read-only receipt lookup after release reports historical:true, authority:false with ZERO audit writes.
       const eventsBefore = await withClient(url, async (c) => (await c.query("SELECT count(*)::int n FROM events WHERE entity_id='vi_c56'")).rows[0].n);
@@ -556,5 +559,47 @@ describe.skipIf(!adminUrl)("#205 S2 central PG verifier leases (real PG)", () =>
     expect(existsSync(join(pgHome, "ygl-trees.db"))).toBe(false);
     expect(existsSync(join(pgHome, "verify"))).toBe(false);
     expect(readdirSync(pgHome)).toEqual(["pg-binding.json"]);
+  }, 60000);
+
+  it("refuses db sync pg against a bound central PG workspace and preserves gen-3 lease fences, receipts, instances, and meta", async () => {
+    const url = await seedMigratedPg("syncguard");
+    await withClient(url, (c) =>
+      c.query(`INSERT INTO meta(key,value) VALUES('backend_binding',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [
+        JSON.stringify({ mode: "pg", url_hash: pgTargetHash(url) }),
+      ])
+    );
+    const owner = createWorkspaceOrm({ dialect: "postgres", url });
+    const emptyLocal = new DB(join(root, "syncguard-empty-local.db"), { lock: false });
+    try {
+      const ds = await owner.getPgOrm(url);
+      await createActiveInstance(ds, "vi_syncguard", "o/syncguard");
+      const c1 = await verifierLeaseClaim(ds, { instance_id: "vi_syncguard", holder: "node-a", op_id: "op-sg-1", ttl_seconds: 60 });
+      expect(c1.generation).toBe("1");
+      const rel = await verifierLeaseRelease(ds, { instance_id: "vi_syncguard", holder: "node-a", generation: "1", op_id: "op-sg-2" });
+      expect(rel.generation).toBe("2");
+      const c3 = await verifierLeaseClaim(ds, { instance_id: "vi_syncguard", holder: "node-b", op_id: "op-sg-3", ttl_seconds: 60 });
+      expect(c3.generation).toBe("3");
+
+      // Concurrent same-op_id replay on active instance serializes and returns duplicate:true.
+      const dupReplay = await verifierLeaseClaim(ds, { instance_id: "vi_syncguard", holder: "node-b", op_id: "op-sg-3", ttl_seconds: 60 });
+      expect(dupReplay).toMatchObject({ duplicate: true, generation: "3" });
+
+      // Attempting db sync pg from an empty local SQLite MUST be refused without wiping anything.
+      await expect(syncToPg(emptyLocal, url)).rejects.toThrow(/refusing db sync pg: target PG is a central workspace/);
+
+      const after = await withClient(url, async (c) => ({
+        lease: (await c.query("SELECT generation::text AS g, holder FROM verifier_leases WHERE instance_id='vi_syncguard'")).rows[0],
+        receipts: (await c.query("SELECT count(*)::int n FROM verifier_op_receipts WHERE instance_id='vi_syncguard'")).rows[0].n,
+        instances: (await c.query("SELECT count(*)::int n FROM verifier_instances WHERE id='vi_syncguard'")).rows[0].n,
+        metaKeys: (await c.query("SELECT key FROM meta WHERE key IN ('backend_binding','verifier.registry_id') ORDER BY key")).rows.map((r: any) => r.key),
+      }));
+      expect(after.lease).toEqual({ g: "3", holder: "node-b" });
+      expect(after.receipts).toBe(3);
+      expect(after.instances).toBe(1);
+      expect(after.metaKeys).toEqual(["backend_binding", "verifier.registry_id"]);
+    } finally {
+      emptyLocal.close();
+      await owner.close();
+    }
   }, 60000);
 });

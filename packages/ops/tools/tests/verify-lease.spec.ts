@@ -14,12 +14,15 @@ import { createWorkspaceOrm } from "../../../../apps/cli/src/workspace-orm";
 import {
   DEFAULT_LEASE_TTL_SECONDS,
   MAX_PG_BIGINT,
+  canonicalRequestHash,
   nextGeneration,
   parseGeneration,
   validateTtlSeconds,
   VerifierLeaseError,
   verifierLeaseClaim,
+  verifierLeaseRelease,
 } from "../../../research/pipeline/src/verifier-leases";
+import { assertSyncTargetIsMirror, MIRROR_TABLES } from "../src/pgsync";
 import { leasePreflight } from "../src/verify-lease";
 import { validateReportArtifact } from "../src/verify-report-validate";
 import { payloadHash } from "../../../verify/core/src/engine";
@@ -175,5 +178,88 @@ describe("#205 S2 shared pure report validation seam", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
+  });
+});
+
+describe("#205 S2 rework guards: syncToPg central-PG refusal & L7 release replay actor check", () => {
+  it("excludes authoritative lease/receipt tables from MIRROR_TABLES and refuses central PG targets in assertSyncTargetIsMirror", async () => {
+    expect(MIRROR_TABLES).not.toContain("verifier_leases");
+    expect(MIRROR_TABLES).not.toContain("verifier_op_receipts");
+
+    // Brand-new mirror without meta table -> allowed
+    await expect(assertSyncTargetIsMirror({ query: async () => ({ rows: [] }) })).resolves.toBeUndefined();
+    // Disposable SQLite mirror with meta table but no central markers -> allowed
+    await expect(
+      assertSyncTargetIsMirror({
+        query: async (sql) => (sql.includes("information_schema.tables") ? { rows: [{ hit: 1 }] } : { rows: [] }),
+      })
+    ).resolves.toBeUndefined();
+    // Central PG with verifier.registry_id -> refused
+    await expect(
+      assertSyncTargetIsMirror({
+        query: async (sql) =>
+          sql.includes("information_schema.tables")
+            ? { rows: [{ hit: 1 }] }
+            : { rows: [{ key: "verifier.registry_id", value: "reg_abc123" }] },
+      })
+    ).rejects.toThrow(/refusing db sync pg.*verifier\.registry_id/);
+    // Central PG with backend_binding.mode === 'pg' -> refused
+    await expect(
+      assertSyncTargetIsMirror({
+        query: async (sql) =>
+          sql.includes("information_schema.tables")
+            ? { rows: [{ hit: 1 }] }
+            : { rows: [{ key: "backend_binding", value: JSON.stringify({ mode: "pg", url_hash: "deadbeef" }) }] },
+      })
+    ).rejects.toThrow(/refusing db sync pg.*backend_binding\.mode=pg/);
+  });
+
+  it("distinguishes release op_id replay by same actor (stale_acquisition) vs different actor (conflict, kills L7)", async () => {
+    const reqHash = canonicalRequestHash({
+      kind: "release",
+      instance_id: "vi_l7",
+      holder: "node-a",
+      generation: "1",
+      registry_id: null,
+      registry_incarnation: null,
+      incarnation: null,
+    });
+    const prior = {
+      op_id: "op-rel-l7",
+      instance_id: "vi_l7",
+      kind: "release",
+      actor: "node-a",
+      request_sha256: reqHash,
+      generation: "2",
+      outcome: "accepted",
+      result_json: JSON.stringify({ instance_id: "vi_l7", holder: "node-a", generation: "2", op_id: "op-rel-l7" }),
+      created: "2026-12-01T00:00:00Z",
+    };
+    const mockMgr = {
+      options: { type: "postgres" },
+      query: async (sql: string) => {
+        if (sql.includes("INSERT INTO meta")) return [];
+        if (sql.includes("FROM meta")) {
+          return [
+            { key: "verifier.registry_id", value: "reg_1" },
+            { key: "verifier.registry_incarnation", value: "rinc_1" },
+          ];
+        }
+        if (sql.includes("FROM verifier_op_receipts")) return [prior];
+        return [];
+      },
+    };
+    const mockDs: any = {
+      options: { type: "postgres" },
+      transaction: async (fn: any) => fn(mockMgr),
+    };
+    // Same actor replay -> stale_acquisition (authority already revoked)
+    await expect(
+      verifierLeaseRelease(mockDs, { instance_id: "vi_l7", holder: "node-a", generation: "1", op_id: "op-rel-l7" })
+    ).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
+    // Different actor replay with same op_id -> conflict (distinct from stale_acquisition)
+    await expect(
+      verifierLeaseRelease(mockDs, { instance_id: "vi_l7", holder: "node-b", generation: "1", op_id: "op-rel-l7" })
+    ).rejects.toMatchObject({ rc: 2, reason: "conflict" });
   });
 });
