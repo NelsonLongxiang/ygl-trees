@@ -26,6 +26,7 @@
   },
   "files": [
     "dist",
+    "dsh-context.js",
     "ygl.bundle.json",
     "README.md",
     "docs",
