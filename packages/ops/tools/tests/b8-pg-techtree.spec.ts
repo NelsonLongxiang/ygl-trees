@@ -150,16 +150,18 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     both(["node", "ready", "--all"]);
   }, 300000);
 
-  it("faces outside T1–T3 stay refused on PG with rc 2: --eval, cond --due, unopened commands, --global", () => {
+  it("faces outside T1–T4a stay refused on PG with rc 2: --eval, cond --due, unopened commands, --global", () => {
     const evalR = cli("pg", ["node", "can", "B", "--eval", "--json"]);
     expect(evalR.rc).toBe(2);
     expect(JSON.parse(evalR.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
     const due = cli("pg", ["node", "cond", "--due", "--json"]);
     expect(due.rc).toBe(2);
     expect(JSON.parse(due.out).error).toMatch(/cond --due needs the SQLite workspace face/);
-    const other = cli("pg", ["node", "export", "--json"]);
-    expect(other.rc).toBe(2);
-    expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants \(no --eval, no cond --due\)/);
+    for (const args of [["node", "import", "--file", "x.json", "--json"], ["node", "search", "q", "--json"]]) {
+      const other = cli("pg", args);
+      expect(other.rc, other.text).toBe(2);
+      expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export \(no --eval, no cond --due, no import\)/);
+    }
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
   });
 

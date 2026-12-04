@@ -30,7 +30,12 @@ const CHILDREN = ["a", "b", "c", "d", "e", "f", "g", "h"];
 /** Build the same tree through the CLI on any workspace and return its `node export` JSON. */
 function buildAndExport(workspace: string, backend: Record<string, string>) {
   const run = (args: string[]) => cli(args, { YGL_HOME: workspace, ...backend });
-  expect(run(["tree", "new", "t"]).rc).toBe(0);
+  if (backend.YGL_DB_URL === "") {
+    const init = run(["db", "init"]);
+    expect(init.rc, init.text).toBe(0);
+  }
+  const created = run(["tree", "new", "t"]);
+  expect(created.rc, created.text).toBe(0);
   expect(run(["tree", "use", "t"]).rc).toBe(0);
   for (const k of ["root", ...CHILDREN]) expect(run(["node", "add", k, "--cost", "2"]).rc).toBe(0);
   for (const c of CHILDREN) expect(run(["node", "link", "root", c]).rc).toBe(0);
