@@ -1,7 +1,7 @@
 /**
  * #96 Now 门禁 G1–G9 落地的对照测试。
  * G4：commit-claims 对 5e4978d 形（声称 skills/ 但 diff 无）红、诚实提交绿。
- * G6：ratchet --write 无 --reason rc2、带 reason 写 _attribution。
+ * G6：ratchet --write 拒绝缺失或不合格式的归因；合格归因只写入隔离基线。
  * G9：merge-check 对 ancestor/非 ancestor 判定。
  * G1/G7/G8：脚本在场 + bash -n 语法钉（内容语义由发布流程实跑）。
  */
@@ -72,16 +72,45 @@ describe("#96 G6 ratchet attribution", () => {
     } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 
-  it("--write without --reason → rc2", () => {
-    const r = run(["scripts/ratchet.mjs", "--write"]);
-    expect(r.status).toBe(2);
-    expect(String(r.stdout || "") + String(r.stderr || "")).toMatch(/--reason/);
+  function withAttributionFixture(check: (script: string, baselinePath: string, original: string, root: string) => void) {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/ratchet-attribution-"));
+    try {
+      mkdirSync(join(root, "scripts"));
+      const script = join(root, "scripts/ratchet.mjs");
+      const baselinePath = join(root, "ratchet-baseline.json");
+      const original = JSON.stringify({ version: 1, _note: "fixture note", metrics: {} });
+      writeFileSync(script, readFileSync(join(REPO, "scripts/ratchet.mjs")));
+      writeFileSync(baselinePath, original);
+      check(script, baselinePath, original, root);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  }
+
+  it("invalid --write attribution exits rc2 before loading the bundle and leaves baseline untouched", () => {
+    withAttributionFixture((script, baselinePath, original) => {
+      for (const flags of [[], ["--reason"], ["--reason", "   "], ["--reason", "bundle grew"],
+        ["--reason", "bundle: grew 7 B"], ["--reason", ": bundle +7 B"], ["--reason", "#83:   "],
+        ["--reason", "d-invalid: bundle +7 B"], ["--reason", "#83: bundle +7 B", "--reason", "free text"]]) {
+        const r = run([script, "--write", ...flags]);
+        expect(r.status, JSON.stringify(flags) + "\n" + r.stderr).toBe(2);
+        expect(r.stderr).toMatch(/--reason.*<ruling id>: <attribution>/);
+        expect(readFileSync(baselinePath, "utf8")).toBe(original);
+      }
+    });
   });
-  it("ratchet.mjs source writes _attribution when --write --reason (source pin, no real-baseline mutation)", () => {
-    const src = readFileSync(join(REPO, "scripts", "ratchet.mjs"), "utf8");
-    expect(src).toContain("_attribution");
-    expect(src).toContain("--reason");
-    expect(src).toContain("process.exit(2)");
+
+  it("writes exact attribution and keeps the note in the isolated baseline", () => {
+    withAttributionFixture((script, baselinePath, _original, root) => {
+      for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, "dist/bundle/bin.cjs"), 'console.log("fixture-version");');
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "x");
+      for (const reason of ["#83: bundle +7 B; drift +2 B", "d-1234abcd: bundle +7 B", "direct-1234abcdef01: notes: bundle +7 B"]) {
+        const r = run([script, "--write", "--reason", reason, "--json"]);
+        expect(r.status, reason + "\n" + r.stderr).toBe(0);
+        expect(JSON.parse(r.stdout)).toMatchObject({ ok: true });
+        expect(JSON.parse(readFileSync(baselinePath, "utf8"))).toMatchObject({ _attribution: reason, _note: "fixture note" });
+      }
+    });
   });
 });
 

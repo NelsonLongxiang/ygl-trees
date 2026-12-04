@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "eea89ba6833a63f02e0e6a0756d06291942f3be6c74fc10d97b5bb34d3f9dbf5",
+      "sha256": "235ecc0860543316e222ddaade499743407b45855c2013cfdc3174ba6ba3dc7f",
       "role": "gate"
     },
     {
@@ -1666,6 +1666,14 @@
       "reason": "G9 selects canonical GitHub master for new topic branches (#96)",
       "actor": "G9 ticket author",
       "at": "2026-12-03T05:22:52.879Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "eea89ba6833a63f02e0e6a0756d06291942f3be6c74fc10d97b5bb34d3f9dbf5",
+      "new_sha256": "235ecc0860543316e222ddaade499743407b45855c2013cfdc3174ba6ba3dc7f",
+      "reason": "#96 G6: require a ruling identifier and attribution before explicit baseline writes",
+      "actor": "工作台市场--开发席",
+      "at": "2026-12-04T07:38:16.493Z"
     }
   ],
   "kind": "engine",

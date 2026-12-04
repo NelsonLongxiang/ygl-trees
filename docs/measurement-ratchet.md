@@ -54,7 +54,7 @@
 | `web_dist_bytes` | `sum-file-sizes-recursive` | 目录递归求和 |
 | `cold_start_ms` | `warm2-min7-retry-once` | 预热 2 次、7 次取最小、超容差延迟 1.5s 复测一次 |
 
-方法变了必须重烘基线（`node scripts/ratchet.mjs --write`），否则就是拿旧尺子的读数卡新尺子：0.104.0 的冷启动基线曾烘于 median-of-5（余量仅 14ms），改成 min-of-7 后同一 commit 会「莫名其妙」回归。字段让这种错自己显形，而不是留给人去回忆。
+方法变了须经裁定重烘基线（`node scripts/ratchet.mjs --write --reason "<裁定号>: <增量归因>"`）。裁定号单列，用 `#<正整数>`、`d-<8–64 位十六进制编号>` 或 `direct-<8–64 位十六进制编号>`；格式不符返回 2，校验格式不代替核实裁定。若不重烘，就是拿旧尺子的读数卡新尺子：0.104.0 的冷启动基线曾烘于 median-of-5（余量仅 14ms），改成 min-of-7 后同一 commit 会「莫名其妙」回归。字段让这种错自己显形，而不是留给人去回忆。
 
 ## 四、一次真实的反面教材（本仓）
 
