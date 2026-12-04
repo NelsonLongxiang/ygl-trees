@@ -14,7 +14,7 @@
 | 试点席指定与承接记录 | 已由属主指定并由试点席承接 | [#333#issuecomment-7268223812](https://github.com/NelsonLongxiang/ygl-trees/issues/333#issuecomment-7268223812)、[#333#issuecomment-7268275546](https://github.com/NelsonLongxiang/ygl-trees/issues/333#issuecomment-7268275546) | 仅作前置引用 |
 | **源码级检索面核对（得分方向、查询截断、只读约束）** | 缺可执行的源码对照 | 本文 §2（响应 [#333#issuecomment-7374973664](https://github.com/NelsonLongxiang/ygl-trees/issues/333#issuecomment-7374973664)） | **本文补齐** |
 | **可执行校准方法与首片必附校准证据包** | `#334` §4 仅给方向，缺日志 schema、标注规程与取值门禁 | 本文 §3 | **本文补齐** |
-| **首片最小实现契约、版本矩阵模板与 7×7 验收对照** | 缺可直接用于首片 PR 验收的矩阵与检查表 | 本文 §4 | **本文补齐** |
+| **首片最小实现契约、版本矩阵模板与 10 项正向 + 7 条反向突变验收对照** | 缺可直接用于首片 PR 验收的矩阵与检查表 | 本文 §4 | **本文补齐** |
 | **试点准入清单、7 天运行/停机红线与采纳报告模板** | 缺开跑准入表、立即停机条件与标准化报告结构 | 本文 §5–§6 | **本文补齐** |
 
 ---
@@ -23,26 +23,30 @@
 
 在设计或执行任何校准之前，必须先核实主干 `origin/master@ff585c94` 上 `agent match` 与 `kb search` 的真实打分方向、分词截断与写入副作用——否则 `θ` 的比较方向、延迟预算与只读护栏都会在实现期静默失效。
 
-### 2.1 得分方向与字段语义（禁止裸阈值比较）
+### 2.1 得分方向与字段语义（禁止裸阈值比较，禁止从 CLI JSON 读分）
 
-核查 `packages/research/pipeline/src/reads.ts:388-440`（`Store.fts()`）与 `packages/core/database/src/search.ts:27-76`（`SqliteFts5Backend`）：
+核查 `packages/research/pipeline/src/reads.ts:386-440`（`Store.fts()`）与 `packages/core/database/src/search.ts:28-122`（`SearchBackend` 接口及两个后端实现）：
 
-| 字段 | 来源 | 数值方向 | 说明与校准注意 |
+- **唯一生产路径**：当前主干 `origin/master@ff585c94` 上，`SqliteFts5Backend` 与 `PgTsvectorBackend` 均未被 `search.ts` 之外引用；**生产检索（`skillMatch` / `kbSearch`）的唯一活路径是 `Store.fts()`**。
+- **`search.ts` 后端与 `Store.fts()` 的 `score` 尺度不兼容**：`search.ts:32` 虽统一标注「越小越相关」，但 `SqliteFts5Backend.score`（`search.ts:67`）是**累加 `bm25`**（对应 `Store.fts()` 的 `bm25` 字段而非 `-a.hits`），`PgTsvectorBackend.score`（`search.ts:116-117`）是 **`-Σts_rank_cd`**。**若通道 B 后续迁到 PG 路径，`θ` 必须重新校准**，严禁沿用 SQLite `Store.fts()` 的数值。
+- **必须进程内直读 `Store` 行对象**：CLI 的 `kb search --json` / `skill match --json` 会把 `score` 格式化为**字符串**（如 `"-3.00"`，fallback 行为 `"-"`）并丢弃 `bm25`、`matched`、`title_matched`；通道 B 必须在进程内读取 `Store` 返回的原始数值行，绝不可把 CLI JSON 当输入（否则 `θ` 比较会退化为字符串字典序比较）。
+
+| 字段（`Store.fts()` 进程内原始行） | 来源 | 数值方向 | 说明与校准注意 |
 |---|---|---|---|
-| `score` | `reads.ts:439`（`score: -a.hits`）与 `search.ts:31` | **越小（越负）越相关** | `-5` 优于 `-1`。若实现写成 `row.score >= θ`（正数门槛），会把排序彻底反转 |
-| `bm25` | `reads.ts:439`（累加 SQLite `bm25(table)`） | **越小（越负）越相关** | 多 token 命中时累加负值，跨表（`skills_fts` vs `kb_fts`）尺度不同，**不可混用同一裸 `bm25` 门槛** |
-| `matched` | `reads.ts:439`（`matched: a.hits`） | **越大越相关**（正整数） | 命中的去重查询 token 数 |
-| `title_matched` | `reads.ts:439`（`title_matched: a.boost`） | **越大越相关**（非负整数） | 命中的标题/技能名子串 token 数 |
-| `LIKE` fallback 行 | `reads.ts:183-189, 298-299` | **无 `score` / `bm25` / `matched` 字段（`undefined`）** | FTS 异常或零命中时触发。通道 B 须 **fail-closed 丢弃无得分字段的 fallback 行**，不得绕过 `θ` |
+| `score` | `reads.ts:440`（`score: -a.hits`） | **越小（越负）越相关**（负整数） | `-5` 优于 `-1`。若实现写成 `row.score >= θ`（正数门槛），会把排序彻底反转；注意与 `search.ts` 中 `bm25` / `-Σts_rank_cd` 尺度不同 |
+| `bm25` | `reads.ts:440`（累加 SQLite `bm25(table)`） | **越小（越负）越相关** | 多 token 命中时累加负值，跨表（`skills_fts` vs `kb_fts`）尺度不同，**不可混用同一裸 `bm25` 门槛** |
+| `matched` | `reads.ts:440`（`matched: a.hits`） | **越大越相关**（正整数） | 命中的去重查询 token 数 |
+| `title_matched` | `reads.ts:440`（`title_matched: a.boost`） | **越大越相关**（非负整数） | 命中的标题/技能名子串 token 数 |
+| `LIKE` fallback 行 | `reads.ts:185-189, 299-300` | **无 `score` / `bm25` / `matched` 字段（`undefined`）** | FTS 异常或零命中时触发。通道 B 须 **fail-closed 丢弃无得分字段的 fallback 行**，不得绕过 `θ` |
 
-**校准约束**：校准结论中的门槛 `θ` 必须显式绑定**字段名 + 比较方向 + 来源面（`skill` / `kb` 分设或明确归一化公式）**，禁止只写一个无量纲数字。
+**校准约束**：校准结论中的门槛 `θ` 必须显式绑定**后端实现（`Store.fts()` / 未来 PG 后端）+ 字段名 + 比较方向 + 来源面（`skill` / `kb` 分设或明确归一化公式）**，禁止只写一个无量纲数字。
 
 ### 2.2 查询截断与固定模板预过滤（守住 500 ms 预算）
 
-核查 `packages/core/text/src/text.ts:42-56`（`ngram()`）与 `packages/research/pipeline/src/reads.ts:400-427`：
+核查 `packages/core/text/src/text.ts:42-56`（`ngram()`）与 `packages/research/pipeline/src/reads.ts`（逐 token `MATCH ?` 循环在 **`reads.ts:386-397`**，逐 token boost `LIKE` 扫描在 **`reads.ts:400-428`**）：
 
 - 现有 `ngram(text)` 对中文连续段按 2-gram 展开、对英文按词切分，**没有输入字符上限，也没有去重 token 上限**。
-- `Store.fts()` 对每个去重 token 执行一次 `MATCH ?` 查询，若开启 `boostExpr` 再对每个 token 执行一次 `LIKE` 扫描——复杂度为 `O(|tokens|)`。一条数千字的用户长消息会产生上千个去重 token，在 `agent/pre-step` 中直接击穿 500 ms 预算。
+- `Store.fts()` 先对每个去重 token 执行一次 `MATCH ?` 查询（`reads.ts:386-397`），若开启 `boostExpr` 再对每个 token 执行一次 `LIKE` 扫描（`reads.ts:400-428`）——复杂度为 `O(|tokens|)`。一条数千字的用户长消息会产生上千个去重 token，在 `agent/pre-step` 中直接击穿 500 ms 预算。
 - **通道 B 前置处理规程**（在检索前同步完成，具体上限值随校准延迟测量定稿并写入常量）：
   1. **提取正文**：仅取当前轮第 1 步用户消息的纯文本块，忽略工具输出与系统块。
   2. **固定模板/寒暄预过滤**：匹配空白、极短寒暄、纯确认词或固定调度/心跳模板时，直接跳过检索（零 DB 查询、零注入）。
@@ -50,15 +54,15 @@
 
 ### 2.3 只读工作区硬约束（消除现有检索的写回副作用）
 
-核查 `packages/research/pipeline/src/reads.ts:194-197`（`skillMatch`）与 `reads.ts:272-277`（`kbSearch`）：
+核查 `packages/research/pipeline/src/reads.ts:195-198`（`skillMatch`，`UPDATE` 语句在 `L197`）与 `reads.ts:272-277`（`kbSearch`），以及 CLI 入口 `packages/ops/tools/src/agent-cmds.ts:376`：
 
-- 现行 `skillMatch()` 会在每次返回命中时执行 `UPDATE skills SET hits=hits+1 WHERE id IN (...)`。
-- 现行 `kbSearch()` 会在每次返回命中时执行 `UPDATE kb_notes SET reuse=reuse+1 WHERE id IN (...)`。
-- 若通道 B（或 shadow 采集模式）直接调用上述带写回的方法，会造成三重违约：
+- 现行 `skillMatch()` 会在每次返回命中时执行 `UPDATE skills SET hits=hits+1 WHERE id IN (...)`（`reads.ts:195-198`，CLI 的 `agent match` 与 `skill match` 均走此带写回路径）。
+- 现行 `kbSearch()` 会在每次返回命中时执行 `UPDATE kb_notes SET reuse=reuse+1 WHERE id IN (...)`（`reads.ts:272-277`）。
+- 若通道 B（或 shadow 采集模式）直接调用上述带写回的方法，或通过子进程调用 CLI `agent match` / `skill match` / `kb search`，会造成三重违约：
   1. 违反 `#333` / `#334`「只读工作区」约束，在只读库或只读权限下直接报错；
   2. 在每轮 `agent/pre-step` 引入 SQLite 写锁竞争，抬高延迟并影响并发写入；
   3. 将被动推送（甚至未注入的 shadow 候选）错误计入 `hits` / `reuse`，污染原有采纳统计。
-- **实现要求**：通道 B 与 shadow 采集必须复用同一只读查询逻辑，但以**零写回路径**执行（例如在只读连接或显式 `bumpCounters: false` 选项下跳过 `UPDATE`），并在单测中断言：对只读 SQLite 文件执行检索不抛错、且 `skills.hits` 与 `kb_notes.reuse` 计数逐行不变。
+- **实现要求**：通道 B 与 shadow 采集必须进程内复用同一只读查询逻辑，以**零写回路径**执行（例如在只读连接或显式 `bumpCounters: false` 选项下跳过 `UPDATE`，禁止直接调用 CLI `agent match` / `skill match` / `kb search`），并在单测中断言：对只读 SQLite 文件执行检索不抛错、且 `skills.hits` 与 `kb_notes.reuse` 计数逐行不变。
 
 ---
 
@@ -133,7 +137,7 @@
 
 ---
 
-## 4. 首片最小实现契约、版本矩阵与 7×7 验收对照
+## 4. 首片最小实现契约、版本矩阵与 10 项正向 + 7 条反向突变验收对照
 
 ### 4.1 首片范围边界（默认关闭、单工作区、零副作用）
 
