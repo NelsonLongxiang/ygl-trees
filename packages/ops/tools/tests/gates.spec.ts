@@ -341,7 +341,7 @@ process.exit(src.includes("a[a.length - 1]") ? 0 : 1);
       const testBroken = join(root, "test-broken.mjs");
       writeFileSync(testBroken, "process.exit(1);\n", "utf8");
 
-      // 1) KILLED + rebuild before mutant and after restore
+      // 1) KILLED + clean-tree pre-baseline rebuild, mutant rebuild, and post-restore rebuild
       const manifestKilled = join(root, "killed.json");
       writeFileSync(manifestKilled, JSON.stringify([{
         id: "fx-killed",
@@ -352,8 +352,7 @@ process.exit(src.includes("a[a.length - 1]") ? 0 : 1);
         rebuildCmd: ["$NODE", rebuildScript],
         testCmd: ["$NODE", testStrict],
       }]));
-      // Seed initial artifact so baseline passes.
-      expect(spawnSync(NODE, [rebuildScript], { cwd: root }).status).toBe(0);
+      // Do NOT pre-seed artifactAbs: rebuild:true must build before baseline on a clean tree.
       const rKilled = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestKilled, "--json"]);
       expect(rKilled.status, rKilled.stdout + rKilled.stderr).toBe(0);
       const jKilled = JSON.parse(rKilled.stdout);
@@ -361,7 +360,7 @@ process.exit(src.includes("a[a.length - 1]") ? 0 : 1);
       expect(jKilled.pins[0]).toMatchObject({ id: "fx-killed", status: "killed", baseline_rc: 0, mutant_rc: 1, restored: true });
       expect(readFileSync(targetAbs, "utf8")).toBe(original);
       expect(readFileSync(artifactAbs, "utf8")).toBe(original);
-      // Initial seed + mutant rebuild + post-restore rebuild = 3 lines
+      // Pre-baseline rebuild + mutant rebuild + post-restore rebuild = 3 lines
       expect(readFileSync(join(root, "rebuild.log"), "utf8").trim().split("\n")).toHaveLength(3);
 
       // 2) SURVIVED fails closed (rc1) and restores original file
@@ -417,4 +416,121 @@ process.exit(src.includes("a[a.length - 1]") ? 0 : 1);
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
+
+  it("treats signal-terminated baseline or mutant test runs as runner-error, never killed", (ctx) => {
+    if (process.platform === "win32") {
+      ctx.skip("POSIX SIGINT signal propagation semantics differ on Windows");
+      return;
+    }
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-signal-fixture-"));
+    try {
+      const targetRel = "src/rule.js";
+      const targetAbs = join(root, targetRel);
+      mkdirSync(join(root, "src"), { recursive: true });
+      const original = "export const pick = (a) => a[a.length - 1];\n";
+      writeFileSync(targetAbs, original, "utf8");
+
+      // Baseline exits 0; mutant run terminates itself via SIGINT (must NOT become KILLED).
+      const testSigMutant = join(root, "test-sig-mutant.mjs");
+      writeFileSync(testSigMutant, `import { readFileSync } from "node:fs";
+const src = readFileSync(${JSON.stringify(targetAbs)}, "utf8");
+if (src.includes("a[a.length - 1]")) process.exit(0);
+process.kill(process.pid, "SIGINT");
+`, "utf8");
+
+      const manifestSigMutant = join(root, "sig-mutant.json");
+      writeFileSync(manifestSigMutant, JSON.stringify([{
+        id: "fx-sig-mutant",
+        file: targetRel,
+        anchor: "a[a.length - 1]",
+        replacement: "a[0]",
+        testCmd: ["$NODE", testSigMutant],
+      }]));
+      const rMut = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestSigMutant, "--json"]);
+      expect(rMut.status, rMut.stdout + rMut.stderr).toBe(1);
+      const jMut = JSON.parse(rMut.stdout);
+      expect(jMut.ok).toBe(false);
+      expect(jMut.killed).toBe(0);
+      expect(jMut.pins[0]).toMatchObject({
+        id: "fx-sig-mutant",
+        status: "runner-error",
+        ok: false,
+        phase: "mutant",
+        signal: "SIGINT",
+        restored: true,
+      });
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+
+      // Baseline terminated via SIGINT must also be runner-error (not baseline-failed or killed).
+      const testSigBase = join(root, "test-sig-base.mjs");
+      writeFileSync(testSigBase, 'process.kill(process.pid, "SIGINT");\n', "utf8");
+      const manifestSigBase = join(root, "sig-base.json");
+      writeFileSync(manifestSigBase, JSON.stringify([{
+        id: "fx-sig-base",
+        file: targetRel,
+        anchor: "a[a.length - 1]",
+        replacement: "a[0]",
+        testCmd: ["$NODE", testSigBase],
+      }]));
+      const rBase = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestSigBase, "--json"]);
+      expect(rBase.status, rBase.stdout + rBase.stderr).toBe(1);
+      const jBase = JSON.parse(rBase.stdout);
+      expect(jBase.ok).toBe(false);
+      expect(jBase.pins[0]).toMatchObject({
+        id: "fx-sig-base",
+        status: "runner-error",
+        ok: false,
+        phase: "baseline",
+        signal: "SIGINT",
+      });
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("rejects all-skipped hollow Vitest baselines (rc=0, numPassedTests=0) as baseline-failed", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-hollow-baseline-"));
+    try {
+      const targetRel = "src/rule.js";
+      const targetAbs = join(root, targetRel);
+      mkdirSync(join(root, "src"), { recursive: true });
+      const original = "export const pick = (a) => a[a.length - 1];\n";
+      writeFileSync(targetAbs, original, "utf8");
+
+      const specRel = "hollow.spec.mjs";
+      writeFileSync(join(root, specRel), `import { describe, it, expect } from "vitest";
+describe.skip("all skipped like skipIf(!HAS_BIN)", () => {
+  it("never executes", () => { expect(true).toBe(true); });
+});
+`, "utf8");
+
+      const manifestHollow = join(root, "hollow.json");
+      writeFileSync(manifestHollow, JSON.stringify([{
+        id: "fx-hollow-baseline",
+        file: targetRel,
+        anchor: "a[a.length - 1]",
+        replacement: "a[0]",
+        testFile: specRel,
+      }]));
+      const r = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestHollow, "--json"]);
+      expect(r.status, r.stdout + r.stderr).toBe(1);
+      const j = JSON.parse(r.stdout);
+      expect(j.ok).toBe(false);
+      expect(j.killed).toBe(0);
+      expect(j.pins[0]).toMatchObject({
+        id: "fx-hollow-baseline",
+        status: "baseline-failed",
+        ok: false,
+        baseline_rc: 0,
+        num_passed: 0,
+      });
+      expect(String(j.pins[0].reason)).toMatch(/0 passed tests/);
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 60_000);
 });

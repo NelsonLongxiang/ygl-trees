@@ -160,7 +160,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "a84e3c5a7cfe5d8bab45dfad52b57de135eae8445d0109c80121fb9be1492384",
+      "sha256": "384c338183a49f5f8377c30bf2346a798fe08ba27429a7856d569a1ce523fdc1",
       "role": "gate"
     },
     {
@@ -1687,6 +1687,14 @@
       "reason": "initial registration (--add; #37 item 1 anchor)",
       "actor": "agy-neon",
       "at": "2026-12-04T20:17:11.972Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "a84e3c5a7cfe5d8bab45dfad52b57de135eae8445d0109c80121fb9be1492384",
+      "new_sha256": "384c338183a49f5f8377c30bf2346a798fe08ba27429a7856d569a1ce523fdc1",
+      "reason": "#96 PR#356 rework: signal-killed->runner-error, pre-baseline rebuild + Vitest numPassedTests>0 check, drop dead onSignal",
+      "actor": "longxiang",
+      "at": "2026-12-04T23:26:41.190Z"
     }
   ],
   "kind": "engine",

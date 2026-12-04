@@ -13,7 +13,8 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -94,27 +95,55 @@ function runCmd(cmd, args, cwd, timeout = 180_000) {
   const r = isWin && cmd === "pnpm"
     ? spawnSync("cmd", ["/c", "pnpm", ...args], { cwd, encoding: "utf8", timeout })
     : spawnSync(cmd, args, { cwd, encoding: "utf8", timeout });
+  const signal = r.signal ?? null;
+  const error = r.error
+    ? String(r.error.message || r.error)
+    : (signal ? `terminated by signal ${signal}` : null);
   return {
-    rc: r.error ? -1 : (r.status ?? -1),
-    signal: r.signal ?? null,
-    error: r.error ? String(r.error.message || r.error) : null,
+    rc: r.error || signal ? -1 : (r.status ?? -1),
+    signal,
+    error,
     output: (r.stdout || "") + (r.stderr || ""),
   };
 }
 
-function runPinTest(root, pin) {
+function resolveVitestEntry(root) {
+  const local = join(root, "node_modules", "vitest", "vitest.mjs");
+  if (existsSync(local)) return local;
+  const fallback = join(DEFAULT_ROOT, "node_modules", "vitest", "vitest.mjs");
+  if (existsSync(fallback)) return fallback;
+  return null;
+}
+
+function runPinTest(root, pin, opts = {}) {
   if (Array.isArray(pin.testCmd) && pin.testCmd.length > 0) {
     const [cmd, ...rest] = pin.testCmd;
     const bin = cmd === "$NODE" ? process.execPath : cmd;
     return runCmd(bin, rest, root);
   }
-  const vitestEntry = join(root, "node_modules", "vitest", "vitest.mjs");
-  if (!existsSync(vitestEntry)) {
-    return { rc: -1, signal: null, error: `vitest entrypoint missing at ${vitestEntry}`, output: "" };
+  const vitestEntry = resolveVitestEntry(root);
+  if (!vitestEntry) {
+    return { rc: -1, signal: null, error: `vitest entrypoint missing under ${root}`, output: "" };
   }
   const args = [vitestEntry, "run", pin.testFile];
   if (pin.testName) args.push("-t", pin.testName);
-  return runCmd(process.execPath, args, root);
+  if (!opts.collectVitestJson) {
+    return runCmd(process.execPath, args, root);
+  }
+  const tmpDir = mkdtempSync(join(tmpdir(), "ygl-g5-vitest-"));
+  const reportFile = join(tmpDir, "report.json");
+  try {
+    args.push("--reporter=json", `--outputFile=${reportFile}`);
+    const res = runCmd(process.execPath, args, root);
+    let vitestReport = null;
+    if (existsSync(reportFile)) {
+      try { vitestReport = JSON.parse(readFileSync(reportFile, "utf8")); }
+      catch { vitestReport = null; }
+    }
+    return { ...res, vitestReport };
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
 }
 
 function runPinRebuild(root, pin) {
@@ -229,104 +258,122 @@ function main() {
     process.exit(ok ? 0 : 1);
   }
 
-  let activeRestore = null;
-  const onSignal = (sig) => {
-    if (activeRestore) {
-      try { activeRestore(); } catch { /* best-effort restore */ }
-    }
-    console.error(`mutation-pins: interrupted by ${sig}, restored target file`);
-    process.exit(130);
-  };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
-
+  // Note: child commands run synchronously via spawnSync, so restoration relies on
+  // the per-pin try/finally block below with byte-for-byte sha256 verification.
   const results = [];
-  try {
-    for (let i = 0; i < pins.length; i += 1) {
-      const pin = pins[i];
-      const check = anchorChecks[i];
-      const t0 = Date.now();
-      if (!check.ok) {
-        results.push({ id: pin.id, issue: pin.issue || "", file: pin.file, status: "anchor-error", ok: false, reason: check.reason, ms: Date.now() - t0 });
+  for (let i = 0; i < pins.length; i += 1) {
+    const pin = pins[i];
+    const check = anchorChecks[i];
+    const t0 = Date.now();
+    if (!check.ok) {
+      results.push({ id: pin.id, issue: pin.issue || "", file: pin.file, status: "anchor-error", ok: false, reason: check.reason, ms: Date.now() - t0 });
+      continue;
+    }
+
+    // For rebuild pins, build the unmodified tree before running baseline so
+    // clean checkouts (without dist/bundle) never silently skip baseline tests.
+    if (pin.rebuild) {
+      const preBuild = runPinRebuild(opts.root, pin);
+      if (preBuild.signal || preBuild.error || preBuild.rc !== 0) {
+        results.push({
+          id: pin.id, issue: pin.issue || "", file: pin.file, status: "rebuild-failed", ok: false,
+          phase: "pre-baseline", rebuild_rc: preBuild.rc, signal: preBuild.signal, error: preBuild.error,
+          tail: tail(preBuild.output), ms: Date.now() - t0,
+        });
         continue;
       }
+    }
 
-      const baseline = runPinTest(opts.root, pin);
-      if (baseline.rc !== 0) {
+    const baseline = runPinTest(opts.root, pin, { collectVitestJson: true });
+    if (baseline.signal || baseline.error) {
+      results.push({
+        id: pin.id, issue: pin.issue || "", file: pin.file, status: "runner-error", ok: false,
+        phase: "baseline", baseline_rc: baseline.rc, signal: baseline.signal, error: baseline.error,
+        tail: tail(baseline.output), ms: Date.now() - t0,
+      });
+      continue;
+    }
+    if (baseline.rc !== 0) {
+      results.push({
+        id: pin.id, issue: pin.issue || "", file: pin.file, status: "baseline-failed", ok: false,
+        baseline_rc: baseline.rc, error: baseline.error, tail: tail(baseline.output), ms: Date.now() - t0,
+      });
+      continue;
+    }
+    if ("vitestReport" in baseline) {
+      const passed = baseline.vitestReport?.numPassedTests;
+      if (typeof passed !== "number" || passed <= 0) {
         results.push({
           id: pin.id, issue: pin.issue || "", file: pin.file, status: "baseline-failed", ok: false,
-          baseline_rc: baseline.rc, error: baseline.error, tail: tail(baseline.output), ms: Date.now() - t0,
+          baseline_rc: 0, num_passed: typeof passed === "number" ? passed : 0,
+          reason: "baseline executed 0 passed tests (all skipped or empty run)",
+          tail: tail(baseline.output), ms: Date.now() - t0,
         });
         continue;
       }
+    }
 
-      const originalBuf = readFileSync(check.fileAbs);
-      const originalSha = sha256(originalBuf);
-      const originalText = originalBuf.toString("utf8");
-      const mutatedText = originalText.replace(pin.anchor, () => pin.replacement);
-      let rebuilt = false;
-      const restoreNow = () => {
-        writeFileSync(check.fileAbs, originalBuf);
-      };
-      activeRestore = restoreNow;
-      let restoredOk = false;
-      let restoreError = null;
-      let outcome = null;
+    const originalBuf = readFileSync(check.fileAbs);
+    const originalSha = sha256(originalBuf);
+    const originalText = originalBuf.toString("utf8");
+    const mutatedText = originalText.replace(pin.anchor, () => pin.replacement);
+    let rebuilt = false;
+    const restoreNow = () => {
+      writeFileSync(check.fileAbs, originalBuf);
+    };
+    let restoredOk = false;
+    let restoreError = null;
+    let outcome = null;
 
-      try {
-        writeFileSync(check.fileAbs, mutatedText, "utf8");
-        if (pin.rebuild) {
-          const b = runPinRebuild(opts.root, pin);
-          rebuilt = true;
-          if (b.rc !== 0) {
-            outcome = { status: "rebuild-failed", ok: false, rebuild_rc: b.rc, error: b.error, tail: tail(b.output) };
-          }
-        }
-        if (!outcome) {
-          const mutRun = runPinTest(opts.root, pin);
-          if (mutRun.error) {
-            outcome = { status: "runner-error", ok: false, mutant_rc: mutRun.rc, error: mutRun.error, tail: tail(mutRun.output) };
-          } else if (mutRun.rc !== 0) {
-            outcome = { status: "killed", ok: true, baseline_rc: 0, mutant_rc: mutRun.rc };
-          } else {
-            outcome = { status: "survived", ok: false, baseline_rc: 0, mutant_rc: 0, tail: tail(mutRun.output) };
-          }
-        }
-      } finally {
-        try {
-          restoreNow();
-          activeRestore = null;
-          const afterSha = sha256(readFileSync(check.fileAbs));
-          restoredOk = afterSha === originalSha;
-          if (!restoredOk) restoreError = `restored sha256 mismatch (${afterSha} !== ${originalSha})`;
-          if (rebuilt) {
-            const rb = runPinRebuild(opts.root, pin);
-            if (rb.rc !== 0) {
-              restoredOk = false;
-              restoreError = `post-restore rebuild failed (rc=${rb.rc}): ${tail(rb.output, 200)}`;
-            }
-          }
-        } catch (e) {
-          restoredOk = false;
-          restoreError = String(e?.message || e);
+    try {
+      writeFileSync(check.fileAbs, mutatedText, "utf8");
+      if (pin.rebuild) {
+        const b = runPinRebuild(opts.root, pin);
+        rebuilt = true;
+        if (b.signal || b.error || b.rc !== 0) {
+          outcome = { status: "rebuild-failed", ok: false, phase: "mutant", rebuild_rc: b.rc, signal: b.signal, error: b.error, tail: tail(b.output) };
         }
       }
-
-      if (!restoredOk) {
-        results.push({
-          id: pin.id, issue: pin.issue || "", file: pin.file,
-          status: "restore-failed", ok: false, restored: false, error: restoreError, ms: Date.now() - t0,
-        });
-      } else {
-        results.push({
-          id: pin.id, issue: pin.issue || "", file: pin.file,
-          ...outcome, restored: true, ms: Date.now() - t0,
-        });
+      if (!outcome) {
+        const mutRun = runPinTest(opts.root, pin);
+        if (mutRun.signal || mutRun.error) {
+          outcome = { status: "runner-error", ok: false, phase: "mutant", mutant_rc: mutRun.rc, signal: mutRun.signal, error: mutRun.error, tail: tail(mutRun.output) };
+        } else if (mutRun.rc !== 0) {
+          outcome = { status: "killed", ok: true, baseline_rc: 0, mutant_rc: mutRun.rc };
+        } else {
+          outcome = { status: "survived", ok: false, baseline_rc: 0, mutant_rc: 0, tail: tail(mutRun.output) };
+        }
+      }
+    } finally {
+      try {
+        restoreNow();
+        const afterSha = sha256(readFileSync(check.fileAbs));
+        restoredOk = afterSha === originalSha;
+        if (!restoredOk) restoreError = `restored sha256 mismatch (${afterSha} !== ${originalSha})`;
+        if (rebuilt) {
+          const rb = runPinRebuild(opts.root, pin);
+          if (rb.signal || rb.error || rb.rc !== 0) {
+            restoredOk = false;
+            restoreError = `post-restore rebuild failed (rc=${rb.rc}${rb.signal ? `, signal=${rb.signal}` : ""}): ${tail(rb.output, 200)}`;
+          }
+        }
+      } catch (e) {
+        restoredOk = false;
+        restoreError = String(e?.message || e);
       }
     }
-  } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+
+    if (!restoredOk) {
+      results.push({
+        id: pin.id, issue: pin.issue || "", file: pin.file,
+        status: "restore-failed", ok: false, restored: false, error: restoreError, ms: Date.now() - t0,
+      });
+    } else {
+      results.push({
+        id: pin.id, issue: pin.issue || "", file: pin.file,
+        ...outcome, restored: true, ms: Date.now() - t0,
+      });
+    }
   }
 
   const ok = results.length > 0 && results.every((r) => r.ok && r.restored !== false);
