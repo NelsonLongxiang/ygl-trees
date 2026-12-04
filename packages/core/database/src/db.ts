@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha1, nowIso } from "../../text/src/text";
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /** #51: ONE SQLite driver for every write path. The wasm driver's Node VFS
  *  implements its own lock protocol that native SQLite (better-sqlite3, used
@@ -438,9 +438,11 @@ CREATE TABLE IF NOT EXISTS patrol_findings (
 );
 CREATE INDEX IF NOT EXISTS idx_patrol_findings_status ON patrol_findings(status);
 
--- ---------------------------------------------------------------- verifier registry (v13, #206)
--- docs/reviews/verifier-scale-plan.md: an instance is a binding row; identity_sha256 = sha256 of the JCS
--- form of {pack, version, target, rev, params} (owner/schedule are outside it). Runs are append-only.
+-- ---------------------------------------------------------------- verifier registry (v13, #206; v17, #205 S2)
+-- docs/reviews/verifier-scale-plan.md + docs/reviews/verifier-s2-lease-plan.md:
+-- an instance is a binding row; identity_sha256 = sha256 of the JCS form of {pack, version, target, rev, params}
+-- (owner/schedule are outside it). v17 adds instance incarnation/binding_rev, durable verifier_leases fencing rows,
+-- verifier_op_receipts for lost-ACK reconciliation, and S2 run acceptance metadata (existing runs stay historical).
 CREATE TABLE IF NOT EXISTS verifier_instances (
   id              TEXT PRIMARY KEY,
   identity_sha256 TEXT NOT NULL,
@@ -454,22 +456,57 @@ CREATE TABLE IF NOT EXISTS verifier_instances (
   note            TEXT NOT NULL DEFAULT '',
   created         TEXT NOT NULL,
   updated         TEXT NOT NULL,
+  incarnation     TEXT NOT NULL DEFAULT '',
+  binding_rev     INTEGER NOT NULL DEFAULT 1,
   UNIQUE(identity_sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state);
 CREATE TABLE IF NOT EXISTS verifier_runs (
-  id             TEXT PRIMARY KEY,
-  instance_id    TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
-  verdict        TEXT NOT NULL,
-  judged_at      TEXT NOT NULL,
-  target_sha     TEXT NOT NULL DEFAULT '',
-  payload_sha256 TEXT NOT NULL DEFAULT '',
-  archive_sha256 TEXT NOT NULL DEFAULT '',
-  executor       TEXT NOT NULL DEFAULT '',
-  engine_version TEXT NOT NULL DEFAULT '',
-  created        TEXT NOT NULL
+  id               TEXT PRIMARY KEY,
+  instance_id      TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
+  verdict          TEXT NOT NULL,
+  judged_at        TEXT NOT NULL,
+  target_sha       TEXT NOT NULL DEFAULT '',
+  payload_sha256   TEXT NOT NULL DEFAULT '',
+  archive_sha256   TEXT NOT NULL DEFAULT '',
+  executor         TEXT NOT NULL DEFAULT '',
+  engine_version   TEXT NOT NULL DEFAULT '',
+  created          TEXT NOT NULL,
+  mode             TEXT NOT NULL DEFAULT 'historical',
+  lease_generation BIGINT NOT NULL DEFAULT 0,
+  attempt_id       TEXT NOT NULL DEFAULT '',
+  op_id            TEXT NOT NULL DEFAULT '',
+  spec_id          TEXT NOT NULL DEFAULT '',
+  spec_version     INTEGER NOT NULL DEFAULT 0,
+  spec_sha256      TEXT NOT NULL DEFAULT '',
+  evidence_ref     TEXT NOT NULL DEFAULT '',
+  publish_state    TEXT NOT NULL DEFAULT 'ready',
+  tuple_sha256     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_verifier_runs_instance ON verifier_runs(instance_id, judged_at);
+CREATE TABLE IF NOT EXISTS verifier_leases (
+  instance_id     TEXT PRIMARY KEY REFERENCES verifier_instances(id) ON DELETE CASCADE,
+  generation      BIGINT NOT NULL DEFAULT 0,
+  holder          TEXT,
+  attempt_id      TEXT,
+  expires_at      TEXT,
+  claimed_at      TEXT,
+  claim_op_id     TEXT,
+  terminal_run_id TEXT,
+  updated         TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS verifier_op_receipts (
+  op_id          TEXT PRIMARY KEY,
+  instance_id    TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL,
+  actor          TEXT NOT NULL,
+  request_sha256 TEXT NOT NULL,
+  generation     BIGINT NOT NULL DEFAULT 0,
+  outcome        TEXT NOT NULL,
+  result_json    TEXT NOT NULL,
+  created        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance ON verifier_op_receipts(instance_id, created);
 
 
 CREATE INDEX IF NOT EXISTS idx_sources_project  ON sources(project_id);
@@ -833,6 +870,15 @@ export class DB {
         if (v < 14) this.addColumns("jobs", ["project_id", "owner"]);
         if (v < 15) for (const table of ["kb_notes", "skills"]) this.addColumns(table, ["scope"]);
         this.addColumns("claims", ["scope"]);
+        if (v < 17) {
+          this.addColumns("verifier_instances", ["incarnation"]);
+          this.addColumns("verifier_instances", ["binding_rev"], "INTEGER NOT NULL DEFAULT 1");
+          this.addColumns("verifier_runs", ["mode"], "TEXT NOT NULL DEFAULT 'historical'");
+          this.addColumns("verifier_runs", ["lease_generation"], "BIGINT NOT NULL DEFAULT 0");
+          this.addColumns("verifier_runs", ["attempt_id", "op_id", "spec_id", "spec_sha256", "evidence_ref", "tuple_sha256"]);
+          this.addColumns("verifier_runs", ["spec_version"], "INTEGER NOT NULL DEFAULT 0");
+          this.addColumns("verifier_runs", ["publish_state"], "TEXT NOT NULL DEFAULT 'ready'");
+        }
       }
       this.db.exec(SCHEMA_SQL);
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
@@ -840,7 +886,7 @@ export class DB {
       // applied version; replay-safe)
       this.db.run(
         `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
-        [SCHEMA_VERSION, nowIso(), 'v16: claims.scope (grant key) · v13: verifier_instances/verifier_runs (verifier registry, #206) · v12: patrol_checks/patrol_findings (boundary assertions + disposition queue, 0.93-T2) · v11: claims.channel (direct-ce9eaf7a) · v10: events.seq + ledger']
+        [SCHEMA_VERSION, nowIso(), 'v17: verifier_leases/verifier_op_receipts + S2 fencing columns (#205) · v16: claims.scope (grant key) · v13: verifier_instances/verifier_runs (verifier registry, #206) · v12: patrol_checks/patrol_findings (boundary assertions + disposition queue, 0.93-T2) · v11: claims.channel (direct-ce9eaf7a) · v10: events.seq + ledger']
       );
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text)");

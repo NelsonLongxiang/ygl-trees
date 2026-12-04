@@ -195,7 +195,12 @@ ${paint(C.bold, "verify", color)}      spec validator (M13): material → spec �
                                        unscoped ygl-v-* only for global packs, a project pack's scope must match its git target (#213)
   instance list [--owner] [--state] [--pack] [--scope <project|global>] | instance show <id> | instance retire <id> --reason <r>
   instance import-latest <latest.json> --owner <who>
-                                       bridge one legacy-repo run (ygl-verifier-latest/1) into the registry (#207)
+                                       bridge one legacy-repo run (ygl-verifier-latest/1) into the registry (SQLite only, #207)
+  lease claim <instance-id> --holder <id> --op-id <id> [--ttl <1..3600>] [--attempt-id <id>]
+                                       claim a central PG fencing lease with monotonic bigint generation (#205 S2; PG only)
+  lease renew <instance-id> --holder <id> --generation <n> --op-id <id> [--ttl <1..3600>]
+  lease release <instance-id> --holder <id> --generation <n> --op-id <id>
+  lease receipt <op-id> --holder <id>  read-only historical receipt lookup (authority:true|false, zero writes)
   archive <run-id|spec-id> [--snapshot <db>]         take-away archive; --snapshot feeds cross-impl runs
   archive verify <file>                              re-verify an archive's full hash chain
   self-check [--corpus <dir>] [--no-cases]           recursive gate: vectors → digest → shapes → cases → archives
@@ -561,14 +566,28 @@ export async function main(argv: string[]): Promise<number> {
   const PG_TECHTREE_READS = ["list", "show", "can", "ready", "path", "parents", "children", "ancestors", "descendants", "export", "cond"];
   const PG_TECHTREE_COND_WRITE = group === "node" && action === "cond" && ["add", "rm", "remove"].includes(args._[2] || "");
   const PG_TECHTREE = (group === "tree" && ["new", "list", "show", "use"].includes(action || "")) || (group === "node" && (action === undefined || [...PG_TECHTREE_READS, ...PG_TECHTREE_WRITES].includes(action)));
-  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
+  // #205 S2 (first slice): central PG verifier registry + lease fencing (S1 import-latest stays SQLite-only).
+  const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "retire"].includes(args._[2] || "");
+  const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt"].includes(args._[2] || "");
+  const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE;
+  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && action === "self-check";
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire | verify lease claim/renew/release/receipt`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
+      return 2;
+    }
+  }
+  // #175 / #205 S2: I/O-free verify preflight before PG/SQLite session & DB open.
+  if (group === "verify" && (action === "instance" || action === "lease")) {
+    const { preflightUsage } = await import("../../../packages/ops/tools/src/verify-cmds");
+    const usageProblem = preflightUsage(action, args._.slice(2), args);
+    if (usageProblem) { bad(ctx, usageProblem); return 2; }
+    if (!pgUrl && action === "lease") {
+      bad(ctx, "verify lease requires central PG (YGL_DB_URL) — SQLite does not grant S2 leases (#205 D1)");
       return 2;
     }
   }
@@ -613,7 +632,17 @@ export async function main(argv: string[]): Promise<number> {
         if (PG_TECHTREE) {
           await requirePgColumns(ds, { trees: ["id", "project_id", "name", "note", "created"], nodes: ["id", "tree_id", "key", "name", "kind", "tier", "cost", "cost_unit", "payload", "tags", "created", "ngram"], node_edges: ["id", "tree_id", "parent_id", "child_id", "rel", "mode", "required", "min_level", "weight", "note", "created"], node_state: ["tree_id", "node_id", "context", "status", "updated"], node_index: ["tree_id", "built_at", "dirty", "topo_order", "tiers", "in_degree"], node_closure: ["tree_id", "ancestor", "descendant", "depth"], node_conditions: ["id", "node_id", "name", "kind", "expr", "op", "value", "required", "effect", "weight", "note", "created"], events: eventColumns });
         }
-        if ((PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use"].includes(action || ""))) {
+        if (PG_VERIFY) {
+          await requirePgColumns(ds, {
+            verifier_instances: ["id", "identity_sha256", "kind", "pack", "pack_version", "binding", "owner", "schedule", "state", "note", "created", "updated", "incarnation", "binding_rev"],
+            verifier_leases: ["instance_id", "generation", "holder", "attempt_id", "expires_at", "claimed_at", "claim_op_id", "terminal_run_id", "updated"],
+            verifier_op_receipts: ["op_id", "instance_id", "kind", "actor", "request_sha256", "generation", "outcome", "result_json", "created"],
+            verifier_runs: ["id", "instance_id", "verdict", "judged_at", "mode", "lease_generation", "attempt_id", "op_id", "publish_state"],
+            events: eventColumns,
+          });
+        }
+        const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && ["create", "retire"].includes(args._[2] || "")) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || ""));
+        if (PG_VERIFY_WRITE || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use"].includes(action || ""))) {
           await bindPgWorkspace(ds, home, pgUrl, appVersion());
         } else {
           // Read commands do not create/update metadata or workspace files.
@@ -1129,7 +1158,8 @@ export function generateLlmsManifest(): string {
       ["verify collect archive <file.tgz> --out <snapshot.sqlite> [--max-entries N] [--max-bytes N] [--max-path N]", "read-only, deterministic tar/tgz observations → a new SQLite snapshot (archive_entries / archive_errors / archive_meta; contract 1.3, #80)"],
       ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who>", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213)"],
       ["verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r>", "registry reads with last run and scope; retire keeps the row readable"],
-      ["verify instance import-latest <latest.json> --owner <who>", "record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true) (#207)"],
+      ["verify instance import-latest <latest.json> --owner <who>", "record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true; SQLite only) (#207)"],
+      ["verify lease claim|renew|release|receipt <id> --holder <who> [--op-id <id>] [--generation <n>] [--ttl <1..3600>]", "central PG fencing leases with monotonic bigint generation and read-only lost-ACK receipt lookup (PG only, #205 S2)"],
     ]],
     ["patrol", "Boundary patrol (0.93)", [
       ["patrol add <name> --sql \"SELECT …\" [--severity S1|S2|S3]", "register assertion (violating rows)"],

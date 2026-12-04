@@ -142,9 +142,17 @@ export class VerifierInstance {
 
   @Column({ name: "updated", type: "text" })
   updated!: string;
+
+  /** v17 (#205 S2): immutable non-reusable instance incarnation token. */
+  @Column({ name: "incarnation", type: "text", default: "" })
+  incarnation!: string;
+
+  /** v17 (#205 S2): monotonic revision incremented on owner/binding authority updates. */
+  @Column({ name: "binding_rev", type: "integer", default: 1 })
+  bindingRev!: number;
 }
 
-/** v13 (#206): verifier run — evidence pointing at an engine report and archive (append-only). */
+/** v13 (#206) + v17 (#205 S2): verifier run — evidence pointing at an engine report and archive (append-only). */
 @Entity({ name: "verifier_runs" })
 export class VerifierRun {
   @PrimaryColumn({ name: "id", type: "text" })
@@ -176,7 +184,101 @@ export class VerifierRun {
 
   @Column({ name: "created", type: "text" })
   created!: string;
+
+  /** historical | leased */
+  @Column({ name: "mode", type: "text", default: "historical" })
+  mode!: string;
+
+  @Column({ name: "lease_generation", type: "bigint", default: 0 })
+  leaseGeneration!: string | number;
+
+  @Column({ name: "attempt_id", type: "text", default: "" })
+  attemptId!: string;
+
+  @Column({ name: "op_id", type: "text", default: "" })
+  opId!: string;
+
+  @Column({ name: "spec_id", type: "text", default: "" })
+  specId!: string;
+
+  @Column({ name: "spec_version", type: "integer", default: 0 })
+  specVersion!: number;
+
+  @Column({ name: "spec_sha256", type: "text", default: "" })
+  specSha256!: string;
+
+  @Column({ name: "evidence_ref", type: "text", default: "" })
+  evidenceRef!: string;
+
+  /** pending | ready | evidence_unavailable */
+  @Column({ name: "publish_state", type: "text", default: "ready" })
+  publishState!: string;
+
+  @Column({ name: "tuple_sha256", type: "text", default: "" })
+  tupleSha256!: string;
 }
 
-export const CORE_ENTITY_REGISTRATIONS = registerEntityOwner(CORE_ENTITY_MANIFEST, { Event, PatrolCheck, PatrolFinding, VerifierInstance, VerifierRun });
+/** v17 (#205 S2): durable per-instance fencing lease row (never deleted on release/retire). */
+@Entity({ name: "verifier_leases" })
+export class VerifierLease {
+  @PrimaryColumn({ name: "instance_id", type: "text" })
+  instanceId!: string;
+
+  @Column({ name: "generation", type: "bigint", default: 0 })
+  generation!: string | number;
+
+  @Column({ name: "holder", type: "text", nullable: true })
+  holder?: string | null;
+
+  @Column({ name: "attempt_id", type: "text", nullable: true })
+  attemptId?: string | null;
+
+  @Column({ name: "expires_at", type: "text", nullable: true })
+  expiresAt?: string | null;
+
+  @Column({ name: "claimed_at", type: "text", nullable: true })
+  claimedAt?: string | null;
+
+  @Column({ name: "claim_op_id", type: "text", nullable: true })
+  claimOpId?: string | null;
+
+  @Column({ name: "terminal_run_id", type: "text", nullable: true })
+  terminalRunId?: string | null;
+
+  @Column({ name: "updated", type: "text" })
+  updated!: string;
+}
+
+/** v17 (#205 S2): durable operation receipts for lost-ACK reconciliation and idempotency. */
+@Entity({ name: "verifier_op_receipts" })
+export class VerifierOpReceipt {
+  @PrimaryColumn({ name: "op_id", type: "text" })
+  opId!: string;
+
+  @Column({ name: "instance_id", type: "text" })
+  instanceId!: string;
+
+  @Column({ name: "kind", type: "text" })
+  kind!: string;
+
+  @Column({ name: "actor", type: "text" })
+  actor!: string;
+
+  @Column({ name: "request_sha256", type: "text" })
+  requestSha256!: string;
+
+  @Column({ name: "generation", type: "bigint", default: 0 })
+  generation!: string | number;
+
+  @Column({ name: "outcome", type: "text" })
+  outcome!: string;
+
+  @Column({ name: "result_json", type: "text" })
+  resultJson!: string;
+
+  @Column({ name: "created", type: "text" })
+  created!: string;
+}
+
+export const CORE_ENTITY_REGISTRATIONS = registerEntityOwner(CORE_ENTITY_MANIFEST, { Event, PatrolCheck, PatrolFinding, VerifierInstance, VerifierRun, VerifierLease, VerifierOpReceipt });
 export const CORE_ENTITIES = Object.freeze(CORE_ENTITY_REGISTRATIONS.map(registration => registration.target));

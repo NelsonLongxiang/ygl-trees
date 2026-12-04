@@ -15,6 +15,7 @@
  *  - full refresh: DELETE child-first, INSERT parent-first, both in FK
  *    declaration order derived from the source schema
  */
+import { randomBytes } from "node:crypto";
 import type { DB } from "../../../core/database/src/db";
 import { ngram } from "../../../core/text/src/text";
 import { exportableRows } from "./config";
@@ -25,7 +26,7 @@ export const MIRROR_TABLES = [
   "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
   "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
   "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings",
-  "verifier_instances", "verifier_runs",
+  "verifier_instances", "verifier_runs", "verifier_leases", "verifier_op_receipts",
 ];
 
 /** Base tables whose FTS ngram we recompute — input functions MUST mirror
@@ -40,6 +41,7 @@ const NGRAM_INPUT: Record<string, (r: any) => string> = {
 
 function pgType(sqliteType: string): string {
   const t = String(sqliteType || "").toUpperCase();
+  if (t.includes("BIGINT")) return "bigint";
   if (t.includes("INT")) return "integer";
   if (t.includes("REAL") || t.includes("DOUB") || t.includes("FLOA")) return "double precision";
   return "text";
@@ -112,6 +114,22 @@ export async function syncToPg(db: DB, url: string, only?: string[]): Promise<Sy
       const pk = pkCols.length ? `, PRIMARY KEY (${pkCols.map((c) => `"${c}"`).join(",")})` : "";
       await client.query(`CREATE TABLE IF NOT EXISTS "${t}" (${defs.join(", ")}${pk})`);
       if (t === "claims") await client.query("ALTER TABLE claims ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''");
+      if (t === "verifier_instances") {
+        await client.query("ALTER TABLE verifier_instances ADD COLUMN IF NOT EXISTS incarnation text NOT NULL DEFAULT ''");
+        await client.query("ALTER TABLE verifier_instances ADD COLUMN IF NOT EXISTS binding_rev integer NOT NULL DEFAULT 1");
+      }
+      if (t === "verifier_runs") {
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'historical'");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS lease_generation bigint NOT NULL DEFAULT 0");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS attempt_id text NOT NULL DEFAULT ''");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS op_id text NOT NULL DEFAULT ''");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS spec_id text NOT NULL DEFAULT ''");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS spec_version integer NOT NULL DEFAULT 0");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS spec_sha256 text NOT NULL DEFAULT ''");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS evidence_ref text NOT NULL DEFAULT ''");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS publish_state text NOT NULL DEFAULT 'ready'");
+        await client.query("ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS tuple_sha256 text NOT NULL DEFAULT ''");
+      }
       if (NGRAM_INPUT[t] && verNum >= 120000) {
         // Punctuation normalization BEFORE tsvector: slash/dot/colon-joined
         // latin runs (docker/mongo, bin/bash, hosts) parse as compound
@@ -299,17 +317,32 @@ CREATE TABLE patrol_findings (     -- v12/0.93-T2: disposition queue
   row_key text NOT NULL, detail text NOT NULL DEFAULT '', severity text NOT NULL DEFAULT 'S2',
   status text NOT NULL DEFAULT 'open', first_seen text NOT NULL, last_seen text NOT NULL,
   resolved text, note text NOT NULL DEFAULT '', UNIQUE(check_id, row_key));
-CREATE TABLE verifier_instances (  -- v13/#206
+CREATE TABLE verifier_instances (  -- v13/#206, v17/#205 S2
   id text PRIMARY KEY, identity_sha256 text NOT NULL, kind text NOT NULL DEFAULT 'pack',
   pack text NOT NULL, pack_version text NOT NULL, binding text NOT NULL, owner text NOT NULL,
   schedule text NOT NULL DEFAULT '', state text NOT NULL DEFAULT 'active', note text NOT NULL DEFAULT '',
-  created text NOT NULL, updated text NOT NULL, UNIQUE(identity_sha256));
-CREATE TABLE verifier_runs (       -- v13/#206
+  created text NOT NULL, updated text NOT NULL,
+  incarnation text NOT NULL DEFAULT '', binding_rev integer NOT NULL DEFAULT 1, UNIQUE(identity_sha256));
+CREATE TABLE verifier_runs (       -- v13/#206, v17/#205 S2
   id text PRIMARY KEY,
   instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
   verdict text NOT NULL, judged_at text NOT NULL, target_sha text NOT NULL DEFAULT '',
   payload_sha256 text NOT NULL DEFAULT '', archive_sha256 text NOT NULL DEFAULT '',
-  executor text NOT NULL DEFAULT '', engine_version text NOT NULL DEFAULT '', created text NOT NULL);
+  executor text NOT NULL DEFAULT '', engine_version text NOT NULL DEFAULT '', created text NOT NULL,
+  mode text NOT NULL DEFAULT 'historical', lease_generation bigint NOT NULL DEFAULT 0,
+  attempt_id text NOT NULL DEFAULT '', op_id text NOT NULL DEFAULT '',
+  spec_id text NOT NULL DEFAULT '', spec_version integer NOT NULL DEFAULT 0,
+  spec_sha256 text NOT NULL DEFAULT '', evidence_ref text NOT NULL DEFAULT '',
+  publish_state text NOT NULL DEFAULT 'ready', tuple_sha256 text NOT NULL DEFAULT '');
+CREATE TABLE verifier_leases (     -- v17/#205 S2: durable per-instance fencing row (never deleted)
+  instance_id text PRIMARY KEY REFERENCES verifier_instances(id) ON DELETE CASCADE,
+  generation bigint NOT NULL DEFAULT 0, holder text, attempt_id text, expires_at text,
+  claimed_at text, claim_op_id text, terminal_run_id text, updated text NOT NULL);
+CREATE TABLE verifier_op_receipts ( -- v17/#205 S2: durable operation receipts for lost-ACK reconciliation
+  op_id text PRIMARY KEY,
+  instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
+  kind text NOT NULL, actor text NOT NULL, request_sha256 text NOT NULL,
+  generation bigint NOT NULL DEFAULT 0, outcome text NOT NULL, result_json text NOT NULL, created text NOT NULL);
 `;
 
 const MIGRATE_INDEXES = `
@@ -335,6 +368,7 @@ CREATE INDEX IF NOT EXISTS idx_state_ctx        ON node_state(tree_id, context);
 CREATE INDEX IF NOT EXISTS idx_state_status     ON node_state(tree_id, context, status);
 CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state);  -- v13/#206
 CREATE INDEX IF NOT EXISTS idx_verifier_runs_instance ON verifier_runs(instance_id, judged_at);  -- v13/#206
+CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance ON verifier_op_receipts(instance_id, created);  -- v17/#205 S2
 `;
 
 export interface MigrateResult {
@@ -440,6 +474,27 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
         if (n !== rows) throw new Error(`count mismatch on ${t}: copied ${rows}, found ${n}`);
         result.push({ table: t, rows });
       }
+      // #205 S2 C9 migration boundary: SQLite history never carries live PG leases,
+      // legacy instances get a stable non-empty incarnation, generation high-water marks
+      // and op receipts are preserved, and registry authority identity is initialized once.
+      await client.query(
+        `UPDATE verifier_instances
+         SET incarnation = 'inc_' || substr(md5(id || ':' || identity_sha256 || ':' || created), 1, 24)
+         WHERE incarnation = ''`
+      );
+      await client.query(
+        `UPDATE verifier_leases
+         SET holder = NULL, attempt_id = NULL, expires_at = NULL, claimed_at = NULL, claim_op_id = NULL
+         WHERE holder IS NOT NULL OR expires_at IS NOT NULL OR attempt_id IS NOT NULL`
+      );
+      await client.query(
+        `INSERT INTO meta(key, value) VALUES('verifier.registry_id', $1) ON CONFLICT (key) DO NOTHING`,
+        [`reg_${randomBytes(12).toString("hex")}`]
+      );
+      await client.query(
+        `INSERT INTO meta(key, value) VALUES('verifier.registry_incarnation', $1) ON CONFLICT (key) DO NOTHING`,
+        [`rinc_${randomBytes(12).toString("hex")}`]
+      );
       // PG-A③: record the migrated schema generation (replaces the copied
       // 'sqlite' seed row set with the PG-side graduation record)
       const uvM = (db.get("PRAGMA user_version") as { user_version?: number })?.user_version ?? 0;
@@ -481,7 +536,7 @@ function preflightTypeCheck(db: DB): Array<{ table: string; column: string; rowi
   for (const t of tables) {
     const cols = db.all(`PRAGMA table_info(${t.name})`) as any[];
     for (const c of cols) {
-      if (c.type !== "INTEGER") continue;
+      if (c.type !== "INTEGER" && c.type !== "BIGINT") continue;
       // SQLite typeof() returns 'integer', 'real', 'text', 'blob', 'null'
       const bad = db.all(
         `SELECT rowid, ${c.name} AS v FROM ${t.name} WHERE typeof(${c.name}) NOT IN ('integer','null') LIMIT 5`
@@ -516,6 +571,26 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
   // v15 (#276): kb_notes/skills market grant scope — same empty-string legacy default.
   { version: 15, note: "v15: kb_notes/skills.scope (market grant scope, #276)", sql: `ALTER TABLE kb_notes ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''; ALTER TABLE skills ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
   { version: 16, note: "v16: claims.scope (grant key)", sql: `ALTER TABLE claims ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
+  {
+    version: 17,
+    note: "v17: verifier_leases/verifier_op_receipts + S2 fencing columns (#205)",
+    sql: [
+      `ALTER TABLE verifier_instances ADD COLUMN IF NOT EXISTS incarnation text NOT NULL DEFAULT '';`,
+      `ALTER TABLE verifier_instances ADD COLUMN IF NOT EXISTS binding_rev integer NOT NULL DEFAULT 1;`,
+      `UPDATE verifier_instances SET incarnation = 'inc_' || substr(md5(id || ':' || identity_sha256 || ':' || created), 1, 24) WHERE incarnation = '';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'historical';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS lease_generation bigint NOT NULL DEFAULT 0;`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS attempt_id text NOT NULL DEFAULT '';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS op_id text NOT NULL DEFAULT '';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS spec_id text NOT NULL DEFAULT '';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS spec_version integer NOT NULL DEFAULT 0;`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS spec_sha256 text NOT NULL DEFAULT '';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS evidence_ref text NOT NULL DEFAULT '';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS publish_state text NOT NULL DEFAULT 'ready';`,
+      `ALTER TABLE verifier_runs ADD COLUMN IF NOT EXISTS tuple_sha256 text NOT NULL DEFAULT '';`,
+      migrateTableDdl(["verifier_leases", "verifier_op_receipts"]),
+    ].join("\n"),
+  },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an
@@ -529,9 +604,23 @@ export function migrateTableDdl(tables: string[]): string {
   }).join("\n");
 }
 
+/** Index statements & names declared in MIGRATE_INDEXES up through `target` schema version. */
+function migrateIndexesForVersion(target?: number): { sql: string; names: string[] } {
+  const lines = MIGRATE_INDEXES.split("\n").map((l) => l.trim()).filter(Boolean);
+  const kept = target === undefined
+    ? lines
+    : lines.filter((l) => {
+        const vm = /--\s*v(\d+)\b/.exec(l);
+        return !vm || Number(vm[1]) <= target;
+      });
+  const sql = kept.join("\n");
+  const names = [...sql.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
+  return { sql, names };
+}
+
 /** Index names declared in MIGRATE_INDEXES, in order. */
 export function migrateIndexNames(): string[] {
-  return [...MIGRATE_INDEXES.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
+  return migrateIndexesForVersion().names;
 }
 
 export interface PgQuery { query(sql: string, params?: any[]): Promise<{ rows: any[] }> }
@@ -545,10 +634,10 @@ export async function pgSchemaVersion(client: PgQuery): Promise<number | null> {
   return v === null || v === undefined ? null : Number(v);
 }
 
-export async function missingPgIndexes(client: PgQuery): Promise<string[]> {
+export async function missingPgIndexes(client: PgQuery, names: string[] = migrateIndexNames()): Promise<string[]> {
   const r = await client.query("SELECT indexname FROM pg_indexes WHERE schemaname=current_schema()");
   const have = new Set(r.rows.map((x: any) => String(x.indexname)));
-  return migrateIndexNames().filter((n) => !have.has(n));
+  return names.filter((n) => !have.has(n));
 }
 
 export class PgUpgradeError extends Error {}
@@ -568,7 +657,8 @@ export async function upgradePgSchema(client: PgQuery, target: number, steps: Pg
     for (let v = from + 1; v <= target; v++) {
       if (!pending.some((s) => s.version === v)) throw new PgUpgradeError(`no PG upgrade step for v${v}; this engine cannot upgrade PG from v${from} to v${target}`);
     }
-    const before = await missingPgIndexes(client);
+    const targetIndexes = migrateIndexesForVersion(target);
+    const before = await missingPgIndexes(client, targetIndexes.names);
     for (const s of pending) {
       await client.query(s.sql);
       await client.query(
@@ -577,8 +667,8 @@ export async function upgradePgSchema(client: PgQuery, target: number, steps: Pg
         [s.version, new Date().toISOString(), `pg upgrade: ${s.note}`]
       );
     }
-    await client.query(MIGRATE_INDEXES);
-    const after = await missingPgIndexes(client);
+    if (targetIndexes.sql) await client.query(targetIndexes.sql);
+    const after = await missingPgIndexes(client, targetIndexes.names);
     if (after.length) throw new PgUpgradeError(`indexes still missing after upgrade: ${after.join(", ")}`);
     await client.query("COMMIT");
     const created = before.filter((n) => !after.includes(n));

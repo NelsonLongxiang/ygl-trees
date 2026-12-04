@@ -51,6 +51,8 @@ import { attachJobTarget, checkEligibility, GraduationError, graduationPath, job
 import type { SigningKeyTable } from "../../../verify/core/src/signature";
 import { fingerprintOfRawPublicKey, SIGNING_SCHEME } from "../../../verify/core/src/signature";
 import { INSTANCE_FLAGS, instancePreflight, runInstance } from "./verify-instance";
+import { LEASE_FLAGS, leasePreflight, runLease } from "./verify-lease";
+import { validateReportArtifact } from "./verify-report-validate";
 import { AsOfError, normalizeAsOf } from "./as-of";
 import { PRUNE_FLAGS, prunePreflight, runPruneCommand } from "./verify-prune";
 
@@ -1096,6 +1098,7 @@ const ACTION_FLAGS: Record<string, string[]> = {
   export: ["out", "portable"],
   import: [],
   instance: INSTANCE_FLAGS,
+  lease: LEASE_FLAGS,
   prune: PRUNE_FLAGS,
   archive: ["with", "out", "snapshot"],
   "self-check": ["corpus", "cases", "no-cases", "limit"],
@@ -1149,6 +1152,12 @@ export function preflightUsage(action: string, rest: string[], args: any): strin
     const unknown = Object.keys(args.flags ?? {}).filter((k) => !INSTANCE_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
     if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify instance: ${unknown.map((k) => `--${k}`).join(" ")}`;
     return instancePreflight(rest, args.flags ?? {});
+  }
+  if (action === "lease") {
+    // #205 S2: lease usage errors are rc=2 before any DB/PG access
+    const unknown = Object.keys(args.flags ?? {}).filter((k) => !LEASE_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
+    if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify lease: ${unknown.map((k) => `--${k}`).join(" ")}`;
+    return leasePreflight(rest, args.flags ?? {});
   }
   if (action === "prune") {
     // #222: a mistyped flag or pin must be refused before anything is read or deleted
@@ -1230,7 +1239,6 @@ export function run(env: Env, action: string, rest: string[], args: any): number
   const { ctx } = env;
   // #222: prune runs before paths() — a dry run must not even create the missing standard folders
   if (action === "prune") return runPruneCommand(env.ctx, env.home, rest, args.flags ?? {});
-  const p = paths(env);
   // 未知旗标是用法错误（rc=2）：静默吞掉会让 `--attachment` 这种拼写落成 files:[]，
   // 提交物缺附件却一路跑到 PASS 边缘——构造期静默比报错危险得多（验证席回灌 ①）。
   const allowed = new Set([...(ACTION_FLAGS[action] ?? []), ...GLOBAL_FLAGS]);
@@ -1239,12 +1247,12 @@ export function run(env: Env, action: string, rest: string[], args: any): number
     bad(ctx, `unknown flag${unknown.length > 1 ? "s" : ""} for verify ${action}: ${unknown.map((k) => `--${k}`).join(" ")}`);
     return 2;
   }
+  // #206 / #205 S2: registry & lease commands never touch $YGL_HOME/verify/* directories
+  if (action === "instance") return runInstance(env, rest, args);
+  if (action === "lease") return runLease(env, rest, args);
+  const p = paths(env);
 
   switch (action) {
-    case "instance":
-      // #206 (verifier scale S0): registry entry point — its own module, see verify-instance.ts
-      return runInstance(env, rest, args);
-
     case "tree": {
       const sub = rest[0];
       if (sub === "run") {
@@ -2155,82 +2163,18 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           bad(ctx, `report is not valid JSON: ${e?.message || e}`);
           return 1;
         }
-        const problems: string[] = [];
-        // 先验形状：整份报告缺 verifier/summary 时给"形状不对"，不要把 TypeError 当结论
-        if (!report || typeof report !== "object" || !report.verifier || !report.summary) {
-          problems.push("malformed report: missing verifier/summary — not a ygl-trees verify report");
-        }
-        const declared = report.payload_sha256 ?? "";
-        const actual = problems.length ? "" : payloadHash({ ...report, payload_sha256: undefined } as VerifyReport);
-        if (!declared) problems.push("payload tampered: report carries no payload_sha256");
-        else if (declared !== actual) problems.push("payload tampered: payload_sha256 does not match the file contents");
-        // 形状不对就别再往下摸字段：早退，给出可读结论（rc=1）
+        const validation = validateReportArtifact(report, {
+          registrationsDir: p.registrations,
+          binariesDir: p.binaries,
+          resolveKeyTable: () => expectKeyTable(args) ?? loadKeyTable(env, args),
+        });
+        const problems: string[] = [...validation.problems];
         if (problems.length) {
           if (ctx.json) emitJson(ctx, { imported: false, problems });
           else for (const pr of problems) out(ctx, paint(C.red, `  ✗ ${pr}`, ctx.color));
           return 1;
         }
-        // Reports supply artifact identifiers, never filesystem paths. Match the read-side ID boundary.
-        for (const [name, value] of [["run_id", report.run_id], ["spec_id", report.spec_id]] as const) {
-          if (value != null && (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value))) {
-            problems.push(`malformed report: ${name} must be a safe artifact id (1–128 ASCII letters, digits, _ or -)`);
-          }
-        }
-        const bin = report.verifier.binary_sha256;
-        if (bin != null && bin !== "" && (typeof bin !== "string" || !/^(?:sha256:)?[0-9a-fA-F]{64}$/.test(bin))) {
-          problems.push("malformed report: verifier.binary_sha256 must be a SHA-256 digest");
-        }
-        if (problems.length) {
-          if (ctx.json) emitJson(ctx, { imported: false, problems });
-          else for (const pr of problems) out(ctx, paint(C.red, `  ✗ ${pr}`, ctx.color));
-          return 1;
-        }
-        const regFile = join(p.registrations, `${bin ? binaryKey(bin) : "unsigned"}.json`);
-        if (bin) {
-          if (!existsSync(regFile)) problems.push(`unknown verifier: binary ${String(bin).slice(0, 16)}… has no build registration`);
-          else {
-            const reg = readJson<{ spec_version?: number; engine_version?: string; corpus_version?: string }>(regFile);
-            if (reg.spec_version !== undefined && report.verifier.spec_version !== undefined && reg.spec_version !== report.verifier.spec_version) problems.push(`version mismatch: report spec_version ${report.verifier.spec_version} ≠ registered ${reg.spec_version}`);
-            if (reg.engine_version !== undefined && reg.engine_version !== report.verifier.engine_version) problems.push(`version mismatch: report engine_version ${report.verifier.engine_version} ≠ registered ${reg.engine_version}`);
-            if (reg.corpus_version !== undefined && reg.corpus_version !== report.verifier.corpus_version) problems.push(`version mismatch: report corpus_version ${report.verifier.corpus_version} ≠ registered ${reg.corpus_version}`);
-            // 签验：签名封包必须验过（认表不认报文）；unsigned 旧二进制不拦。
-            const recorded = (reg as any).signature;
-            if (recorded?.signed && !recorded?.verified) problems.push(`binary signature was never verified: ${String(recorded.key_id ?? "").slice(0, 16)}…`);
-            const workspaceBin = join(p.binaries, `${binaryKey(bin)}.bin`);
-            if (existsSync(workspaceBin)) {
-              // r16 P2①：文件名之外再核内容身份——把 binaries/<sha>.bin 换成同 key 签名的另一封包，
-              // 文件名仍然对得上，但字节不是报告指名的那个构建。
-              try {
-                const probe = readSealedBinary(readFileSync(workspaceBin));
-                if (probe.binary_sha256 !== bin) problems.push(`binary identity mismatch: workspace copy is ${probe.binary_sha256.slice(0, 16)}… but the report names ${String(bin).slice(0, 16)}…`);
-              } catch (e: any) {
-                problems.push(`cannot read workspace binary: ${e?.message || e}`);
-              }
-            }
-            if (recorded?.signed) {
-              const table = expectKeyTable(args) ?? loadKeyTable(env, args);
-              const binPath = join(p.binaries, `${binaryKey(bin)}.bin`);
-              if (!existsSync(binPath)) problems.push("binary not found in the workspace: the signed build cannot be re-verified (re-register it)");
-              else {
-                try {
-                  const sealed = readSealedBinary(readFileSync(binPath));
-                  const verdict = verifySealSignature(sealed, table);
-                  if (!verdict.ok) problems.push(`binary signature does not verify: ${verdict.problems.join("; ")}`);
-                  if (report.verifier.public_key_fingerprint && sealed.footer.key_id && report.verifier.public_key_fingerprint !== sealed.footer.key_id) {
-                    problems.push("key mismatch: report public_key_fingerprint ≠ sealed binary key_id");
-                  }
-                } catch (e: any) {
-                  problems.push(`cannot re-verify signed binary: ${e?.message || e}`);
-                }
-              }
-            }
-          }
-        }
-        if (problems.length) {
-          if (ctx.json) emitJson(ctx, { imported: false, problems });
-          else for (const pr of problems) out(ctx, paint(C.red, `  ✗ ${pr}`, ctx.color));
-          return 1;
-        }
+        const bin = validation.binary_sha256;
         // 封包报告自带规范字节：注册过的二进制把内嵌 spec 落回 specs/，否则归档/导出
         // 会因为「spec 不在工作区」无解——报告 + 二进制是自描述包，工作区只是缓存。
         let specRestored: string | null = null;
