@@ -557,7 +557,8 @@ export async function main(argv: string[]): Promise<number> {
   // #176 W1-T2: + structure — node link/unlink/rm/move/index/validate.
   const PG_TECHTREE_WRITES = ["add", "link", "unlink", "rm", "move", "index", "validate", "unlock", "lock"];
   // #176 W1-T3: + state and queries — cond add/rm/list, unlock/lock, can/ready/path, parents/children/ancestors/descendants.
-  const PG_TECHTREE_READS = ["list", "show", "can", "ready", "path", "parents", "children", "ancestors", "descendants", "cond"];
+  // #176 W1-T4a: + export (one read-only snapshot of the tree definition; import stays refused).
+  const PG_TECHTREE_READS = ["list", "show", "can", "ready", "path", "parents", "children", "ancestors", "descendants", "export", "cond"];
   const PG_TECHTREE_COND_WRITE = group === "node" && action === "cond" && ["add", "rm", "remove"].includes(args._[2] || "");
   const PG_TECHTREE = (group === "tree" && ["new", "list", "show", "use"].includes(action || "")) || (group === "node" && (action === undefined || [...PG_TECHTREE_READS, ...PG_TECHTREE_WRITES].includes(action)));
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
@@ -566,7 +567,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants (no --eval, no cond --due) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -577,7 +578,7 @@ export async function main(argv: string[]): Promise<number> {
       checkPgWorkspace(home, pgUrl, PG_BUSINESS ? dbPath(home) : undefined);
     }
   } catch { bad(ctx, "workspace backend binding conflicts with configured target; use the bound PG target or a separate YGL_HOME (no SQLite fallback)"); return 2; }
-  return runWorkspaceInvocation(ctx, pgUrl ? { dialect: "postgres", url: pgUrl } : { dialect: "sqlite", file }, async ({ ctx, invocation, orm, detachControl }) => {
+  return runWorkspaceInvocation(ctx, pgUrl ? { dialect: "postgres", url: pgUrl } : { dialect: "sqlite", file }, async ({ ctx, invocation, orm, detachControl, stagePublication }) => {
   if (pgUrl && PG_BUSINESS) {
     if (group === "project" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped"); return 2; }
     if (group === "tree" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG tree use does not support --global; selection is session-scoped"); return 2; }
@@ -801,7 +802,7 @@ export async function main(argv: string[]): Promise<number> {
   const asyncStore = pgUrl ? new AsyncResearchStore(pgUrl) : new AsyncResearchStore(db);
   invocation.own({ name: "native-store", close: () => asyncStore.close() });
   const env: any = {
-    ctx, orm, invocation, detachControl,
+    ctx, orm, invocation, detachControl, stagePublication,
     cordis: app,     // Cordis Context (long-running services)
     db,              // DB instance (from ctx.database or fallback)
     store,           // Store (from ctx.research or fallback) — legacy sync face
