@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
+          # meta-tooling --audit --against-git walks the full history: a depth-1
+          # clone hides every chain-first anchor (same rule as the G8 tag clone).
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -38,10 +41,12 @@ jobs:
             git show -s --format='head=%H%ntree=%T' HEAD
             sha256sum pnpm-lock.yaml
             printf 'runner_os=%s runner_arch=%s image_version=%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${ImageVersion:-unknown}"
+            printf 'is_shallow=%s commits=%s\n' "$(git rev-parse --is-shallow-repository)" "$(git rev-list --count HEAD)"
             node -e 'console.log(JSON.stringify({node:process.version,abi:process.versions.modules,osRelease:require("node:os").release()}))'
             corepack pnpm --version
           } | tee tmp/issue-298-evidence/identity.log
           test "$(corepack pnpm --version)" = 9.15.9
+          test "$(git rev-parse --is-shallow-repository)" = false
       - name: Install locked dependencies
         timeout-minutes: 10
         run: |
