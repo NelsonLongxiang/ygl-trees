@@ -50,6 +50,17 @@ describe("#176 W5b PG upgrade track", () => {
     expect(c.log.at(-1)).toBe("COMMIT");
   });
 
+  it("candidate v16 to v17 creates historical command receipts without enabling PG execution", async () => {
+    const c = fakeClient({ version: 16 });
+    const r = await upgradePgSchema(c, 17);
+    expect(r.steps).toEqual([17]);
+    const step = PG_UPGRADES.find(s => s.version === 17)!;
+    expect(step.sql).toContain("CREATE TABLE IF NOT EXISTS command_receipts");
+    expect(step.sql).toContain("PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)");
+    expect(c.log).toContain("CREATE TABLE IF NOT");
+    expect(c.log.at(-1)).toBe("COMMIT");
+  });
+
   it("MIGRATE_INDEXES names are unique and include the W5a events index", () => {
     const names = migrateIndexNames();
     expect(names.length).toBeGreaterThan(15);

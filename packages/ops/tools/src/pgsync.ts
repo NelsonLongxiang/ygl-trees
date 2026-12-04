@@ -21,6 +21,7 @@ import { exportableRows } from "./config";
 
 /** Mirror targets, FK-dependency-safe order (same list as `db export`). */
 export const MIRROR_TABLES = [
+  "command_receipts", // #297: historical success receipts only; no PG write capability is enabled.
   "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
   "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
   "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
@@ -156,6 +157,12 @@ export async function syncToPg(db: DB, url: string, only?: string[]): Promise<Sy
 // (no dual-backend writes by design; see docs/pg-compat.md).
 
 const MIGRATE_DDL = `
+CREATE TABLE command_receipts (
+  workspace_id text NOT NULL, database_incarnation text NOT NULL, backend text NOT NULL,
+  project_id text NOT NULL, namespace text NOT NULL, operation text NOT NULL, request_key text NOT NULL,
+  intent_schema_id text NOT NULL, intent_sha256 text NOT NULL, canonical_intent text NOT NULL,
+  result_json text NOT NULL, committed_at text NOT NULL, contract_id text NOT NULL, receipt_id text NOT NULL UNIQUE,
+  PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key));
 CREATE SEQUENCE IF NOT EXISTS events_seq;  -- v10/PG-A④: backing sequence for events.seq (PG-native writes)
 CREATE TABLE meta (key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE config (
@@ -516,6 +523,8 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
   // v15 (#276): kb_notes/skills market grant scope — same empty-string legacy default.
   { version: 15, note: "v15: kb_notes/skills.scope (market grant scope, #276)", sql: `ALTER TABLE kb_notes ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''; ALTER TABLE skills ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
   { version: 16, note: "v16: claims.scope (grant key)", sql: `ALTER TABLE claims ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';` },
+  // Candidate-local v17 only: coordinator must reconcile S2 numbering before integration. Historical receipt DDL enables no PG writes.
+  { version: 17, note: "v17: command_receipts (#297 historical success receipts)", sql: migrateTableDdl(["command_receipts"]) },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an

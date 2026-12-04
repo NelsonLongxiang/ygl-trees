@@ -11,5 +11,6 @@ export const RESEARCH_ENTITY_MANIFEST: EntityManifest = Object.freeze({
     Object.freeze({ key: "Evidence", table: "evidence" }),
     Object.freeze({ key: "Claim", table: "claims" }),
     Object.freeze({ key: "ClaimEvidence", table: "claim_evidence" }),
+    Object.freeze({ key: "CommandReceipt", table: "command_receipts" }),
   ]),
 });
