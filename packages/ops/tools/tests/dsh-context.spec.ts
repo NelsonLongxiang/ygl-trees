@@ -47,16 +47,75 @@ describe("B1 context preparation (synthetic capability only)", () => {
     expect(await createB1Context(port, { enabled: true, theta: -2, topK: 2 })(step)).toEqual(first);
   });
 
-  it("silently ignores lookup errors, aborts and late results", async () => {
+  it.each([undefined, NaN, "-3.00", -3.25])("rejects non-integer raw scores (%s)", async score => {
+    const row = { ...hit, score } as B1Hit;
+    const run = createB1Context({ workspace, lookup: async () => [row] }, { enabled: true });
+    expect(await run(step)).toBeUndefined();
+  });
+
+  it.each(["", "note with spaces", "note\nline", "n".repeat(65)])("rejects malformed source ids (%j)", async id => {
+    const run = createB1Context({ workspace, lookup: async () => [{ ...hit, id }] }, { enabled: true });
+    expect(await run(step)).toBeUndefined();
+  });
+
+  it.each([" \u0001[A2A 示例", "\t[系统 示例", " \u0001你必须 示例"])("rejects reserved title prefixes after cleanup (%j)", async title => {
+    const run = createB1Context({ workspace, lookup: async () => [{ ...hit, title }] }, { enabled: true });
+    expect(await run(step)).toBeUndefined();
+  });
+
+  it("actively aborts a hung lookup at 500 ms and never returns its late result", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined, resolve!: (hits: B1Hit[]) => void;
+      const lookup = vi.fn((_query: string, options: { signal: AbortSignal }) => {
+        signal = options.signal;
+        return new Promise<B1Hit[]>(done => { resolve = done; });
+      });
+      const run = createB1Context({ workspace, lookup }, { enabled: true });
+      const result = run(step);
+      let settled = false;
+      void result.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(signal?.aborted).toBe(false);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      expect(settled).toBe(true);
+      expect(await result).toBeUndefined();
+      resolve([hit]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await result).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a superseded lookup before admitting the next turn", async () => {
+    let firstSignal: AbortSignal | undefined, resolve!: (hits: B1Hit[]) => void;
+    const lookup = (query: string, options: { signal: AbortSignal }) => {
+      if (query !== step.text) return Promise.resolve([{ ...hit, id: "note-2" }]);
+      firstSignal = options.signal;
+      return new Promise<B1Hit[]>(done => { resolve = done; });
+    };
+    const run = createB1Context({ workspace, lookup }, { enabled: true });
+    const first = run(step);
+    await Promise.resolve();
+    expect(firstSignal?.aborted).toBe(false);
+    const second = run({ ...step, turn: 2, text: "another example query" });
+    expect(firstSignal?.aborted).toBe(true);
+    resolve([hit]);
+    expect(await first).toBeUndefined();
+    expect((await second)?.text).toContain("[kb:note-2]");
+  });
+
+  it("silently ignores lookup errors and caller cancellation", async () => {
     const config = { enabled: true };
     const fail = createB1Context({ workspace, lookup: async () => { throw new Error("fixture failure"); } }, config);
     expect(await fail(step)).toBeUndefined();
     const controller = new AbortController();
-    const lookup = vi.fn(async () => new Promise<B1Hit[]>(resolve => setTimeout(() => resolve([hit]), 550)));
-    const run = createB1Context({ workspace, lookup }, config);
-    expect(await run(step)).toBeUndefined();
-    const abandoned = run({ ...step, turn: 2, signal: controller.signal });
+    const run = createB1Context({ workspace, lookup: async () => [hit] }, config);
+    const result = run({ ...step, signal: controller.signal });
     controller.abort();
-    expect(await abandoned).toBeUndefined();
+    expect(await result).toBeUndefined();
   });
 });
