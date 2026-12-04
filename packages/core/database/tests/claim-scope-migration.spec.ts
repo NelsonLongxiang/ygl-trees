@@ -21,14 +21,14 @@ describe("claims.scope schema16 migration", () => {
     } finally { native.close(); }
     const db = new DB(file, { managed: true });
     try {
-      expect(SCHEMA_VERSION).toBe(16); expect(db.get("PRAGMA user_version")).toEqual({ user_version: 16 });
+      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16); expect(db.get("PRAGMA user_version")).toEqual({ user_version: SCHEMA_VERSION });
       expect(db.all("PRAGMA table_info(claims)").find((c: any) => c.name === "scope")).toMatchObject({ type: "TEXT", notnull: 1, dflt_value: "''" });
       const { scope, ...claim } = db.get("SELECT * FROM claims WHERE id='c'") as any;
       expect(scope).toBe(""); expect({ claims: [claim], events: db.all("SELECT * FROM events") }).toEqual(before);
       expect(() => db.run("UPDATE claims SET scope=NULL WHERE id='c'")).toThrow(/NOT NULL/);
     } finally { db.closeStrict(); }
     const reopened = new DB(file, { managed: true });
-    try { expect(reopened.get("SELECT scope FROM claims WHERE id='c'")).toEqual({ scope: "" }); expect(reopened.get("PRAGMA user_version")).toEqual({ user_version: 16 }); }
+    try { expect(reopened.get("SELECT scope FROM claims WHERE id='c'")).toEqual({ scope: "" }); expect(reopened.get("PRAGMA user_version")).toEqual({ user_version: SCHEMA_VERSION }); }
     finally { reopened.closeStrict(); }
   });
 });
