@@ -196,7 +196,7 @@ describe("#96 G1/G7/G8 script surfaces", () => {
       if (r.error && r.error.code === "ENOENT") { ctx.skip(`bash not resolvable (${BASH}) — shebang check skipped with reason (#98)`); return; }
       expect(r.status, f).toBe(0);
     }
-    for (const f of ["scripts/post-release-check.mjs", "scripts/merge-check.mjs", "scripts/commit-claims.mjs"]) {
+    for (const f of ["scripts/post-release-check.mjs", "scripts/merge-check.mjs", "scripts/commit-claims.mjs", "scripts/mutation-pins.mjs"]) {
       const r = run(["--check", join(REPO, f)]);
       expect(r.status, f).toBe(0);
     }
@@ -284,5 +284,137 @@ describe("#98 二次复核（macOS）", () => {
     const testIdx = t.indexOf("pnpm test");
     const metaIdx = t.indexOf("verify meta");
     expect(metaIdx).toBeGreaterThan(testIdx);
+  });
+});
+
+describe("#96 G5 mutation-pins runner", () => {
+  it("lists all 3 registered pins and verifies unique anchors on the real repo without modifying files", () => {
+    const listed = run(["scripts/mutation-pins.mjs", "--list", "--json"]);
+    expect(listed.status, listed.stderr).toBe(0);
+    const listJson = JSON.parse(listed.stdout);
+    expect(listJson.gate).toBe("G5");
+    expect(listJson.pins.map((p: any) => p.id)).toEqual([
+      "pin-1-92-meta-rereg",
+      "pin-2-93-pg-stats",
+      "pin-3-91-last-flag",
+    ]);
+
+    const anchors = run(["scripts/mutation-pins.mjs", "--check-anchors", "--json"]);
+    expect(anchors.status, anchors.stdout + anchors.stderr).toBe(0);
+    const anchorJson = JSON.parse(anchors.stdout);
+    expect(anchorJson.ok).toBe(true);
+    expect(anchorJson.checks).toHaveLength(3);
+    for (const c of anchorJson.checks) expect(c.ok).toBe(true);
+  });
+
+  it("rejects unknown flags and unknown pin ids with rc2", () => {
+    expect(run(["scripts/mutation-pins.mjs", "--bogus"]).status).toBe(2);
+    expect(run(["scripts/mutation-pins.mjs", "--pin", "pin-does-not-exist"]).status).toBe(2);
+  });
+
+  it("enforces killed/survived/baseline-failed/anchor-error/path-escape and byte-for-byte restore + rebuild in an isolated fixture", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-mutation-fixture-"));
+    try {
+      const targetRel = "src/rule.js";
+      const targetAbs = join(root, targetRel);
+      mkdirSync(join(root, "src"), { recursive: true });
+      const original = "export const pick = (a) => a[a.length - 1];\nexport const dup = 1;\nexport const dup2 = 1;\n";
+      writeFileSync(targetAbs, original, "utf8");
+
+      const artifactAbs = join(root, "dist.txt");
+      const rebuildScript = join(root, "rebuild.mjs");
+      writeFileSync(rebuildScript, `import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(artifactAbs)}, readFileSync(${JSON.stringify(targetAbs)}, "utf8"));
+appendFileSync(${JSON.stringify(join(root, "rebuild.log"))}, "rebuilt\\n");
+`, "utf8");
+
+      const testStrict = join(root, "test-strict.mjs");
+      writeFileSync(testStrict, `import { readFileSync } from "node:fs";
+const src = readFileSync(${JSON.stringify(artifactAbs)}, "utf8");
+process.exit(src.includes("a[a.length - 1]") ? 0 : 1);
+`, "utf8");
+
+      const testWeak = join(root, "test-weak.mjs");
+      writeFileSync(testWeak, "process.exit(0);\n", "utf8");
+
+      const testBroken = join(root, "test-broken.mjs");
+      writeFileSync(testBroken, "process.exit(1);\n", "utf8");
+
+      // 1) KILLED + rebuild before mutant and after restore
+      const manifestKilled = join(root, "killed.json");
+      writeFileSync(manifestKilled, JSON.stringify([{
+        id: "fx-killed",
+        file: targetRel,
+        anchor: "a[a.length - 1]",
+        replacement: "a[0]",
+        rebuild: true,
+        rebuildCmd: ["$NODE", rebuildScript],
+        testCmd: ["$NODE", testStrict],
+      }]));
+      // Seed initial artifact so baseline passes.
+      expect(spawnSync(NODE, [rebuildScript], { cwd: root }).status).toBe(0);
+      const rKilled = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestKilled, "--json"]);
+      expect(rKilled.status, rKilled.stdout + rKilled.stderr).toBe(0);
+      const jKilled = JSON.parse(rKilled.stdout);
+      expect(jKilled).toMatchObject({ gate: "G5", ok: true, killed: 1, total: 1 });
+      expect(jKilled.pins[0]).toMatchObject({ id: "fx-killed", status: "killed", baseline_rc: 0, mutant_rc: 1, restored: true });
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+      expect(readFileSync(artifactAbs, "utf8")).toBe(original);
+      // Initial seed + mutant rebuild + post-restore rebuild = 3 lines
+      expect(readFileSync(join(root, "rebuild.log"), "utf8").trim().split("\n")).toHaveLength(3);
+
+      // 2) SURVIVED fails closed (rc1) and restores original file
+      const manifestSurvived = join(root, "survived.json");
+      writeFileSync(manifestSurvived, JSON.stringify([{
+        id: "fx-survived",
+        file: targetRel,
+        anchor: "a[a.length - 1]",
+        replacement: "a[0]",
+        testCmd: ["$NODE", testWeak],
+      }]));
+      const rSurvived = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestSurvived, "--json"]);
+      expect(rSurvived.status).toBe(1);
+      const jSurvived = JSON.parse(rSurvived.stdout);
+      expect(jSurvived.ok).toBe(false);
+      expect(jSurvived.pins[0]).toMatchObject({ id: "fx-survived", status: "survived", baseline_rc: 0, mutant_rc: 0, restored: true });
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+
+      // 3) BASELINE-FAILED fails closed (rc1) without mutating
+      const manifestBaselineFail = join(root, "baseline-fail.json");
+      writeFileSync(manifestBaselineFail, JSON.stringify([{
+        id: "fx-baseline-fail",
+        file: targetRel,
+        anchor: "a[a.length - 1]",
+        replacement: "a[0]",
+        testCmd: ["$NODE", testBroken],
+      }]));
+      const rBase = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestBaselineFail, "--json"]);
+      expect(rBase.status).toBe(1);
+      expect(JSON.parse(rBase.stdout).pins[0]).toMatchObject({ id: "fx-baseline-fail", status: "baseline-failed", baseline_rc: 1 });
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+
+      // 4) Missing anchor, ambiguous anchor, no-op mutant, and path escape all fail closed
+      const manifestBad = join(root, "bad-anchors.json");
+      writeFileSync(manifestBad, JSON.stringify([
+        { id: "fx-missing", file: targetRel, anchor: "NOT_PRESENT", replacement: "x", testCmd: ["$NODE", testWeak] },
+        { id: "fx-ambiguous", file: targetRel, anchor: "= 1;", replacement: "= 2;", testCmd: ["$NODE", testWeak] },
+        { id: "fx-noop", file: targetRel, anchor: "a[a.length - 1]", replacement: "a[a.length - 1]", testCmd: ["$NODE", testWeak] },
+        { id: "fx-escape", file: "../outside.js", anchor: "a", replacement: "b", testCmd: ["$NODE", testWeak] },
+      ]));
+      const rBad = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestBad, "--check-anchors", "--json"]);
+      expect(rBad.status).toBe(1);
+      const jBad = JSON.parse(rBad.stdout);
+      expect(jBad.ok).toBe(false);
+      expect(jBad.checks.map((c: any) => c.reason)).toEqual([
+        "anchor not found",
+        "anchor ambiguous (2 hits)",
+        "replacement equals anchor (no-op mutant)",
+        "file path escapes root",
+      ]);
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 });

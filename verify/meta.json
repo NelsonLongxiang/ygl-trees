@@ -159,6 +159,11 @@
       "role": "gate"
     },
     {
+      "path": "scripts/mutation-pins.mjs",
+      "sha256": "a84e3c5a7cfe5d8bab45dfad52b57de135eae8445d0109c80121fb9be1492384",
+      "role": "gate"
+    },
+    {
       "path": "scripts/offline-gate.sh",
       "sha256": "3e63ff9ffca30ba55768cdc146abd25509492e85c8fcf40caec3d694b8f97808",
       "role": "gate"
@@ -1674,6 +1679,14 @@
       "reason": "#96 G6: require a ruling identifier and attribution before explicit baseline writes",
       "actor": "工作台市场--开发席",
       "at": "2026-12-04T07:38:16.493Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "a84e3c5a7cfe5d8bab45dfad52b57de135eae8445d0109c80121fb9be1492384",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "agy-neon",
+      "at": "2026-12-04T20:17:11.972Z"
     }
   ],
   "kind": "engine",

@@ -1,0 +1,346 @@
+#!/usr/bin/env node
+/**
+ * G5 关键断言变异校验运行器（roadmap/#96 条目 4，对照 docs/reviews/mutation-pins.md）。
+ *
+ * 纪律：每条已登记钉测必须同时证明两件事——
+ *   1. 基线（未变异）定向测试绿（rc=0）；
+ *   2. 仅命中唯一锚点写入变异体后，同一测试必红（rc≠0，KILLED）；
+ *   3. 无论通过/失败/异常，finally 内按原字节恢复并核 sha256，不留脏工作树。
+ *
+ * 用法：
+ *   node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json]
+ *                                  [--root <repo>] [--manifest <pins.json>]
+ */
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const DEFAULT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: decodes %XX / 8.3 paths
+const isWin = process.platform === "win32";
+
+/** Built-in G5 pin registry matching docs/reviews/mutation-pins.md (pins 1-3). */
+export const DEFAULT_PINS = [
+  {
+    id: "pin-1-92-meta-rereg",
+    issue: "#92",
+    summary: "meta-tooling silent-rehash rejects post-hoc reregistration backfill",
+    file: "scripts/meta-tooling.mjs",
+    anchor: "if (!chainedOn(ledgerAt(atCommit), from, to) && !inBaseline(from, to)) {",
+    replacement: "if (!chainedOn(rr, from, to) && !inBaseline(from, to)) {",
+    testFile: "packages/ops/tools/tests/meta-audit.spec.ts",
+    testName: "#92: 事后补登的 reregistration 不被接受",
+    rebuild: false,
+  },
+  {
+    id: "pin-2-93-pg-stats",
+    issue: "#93",
+    summary: "dual-backend-matrix PG leg keeps pg-stats step bound to pgUrl",
+    file: "scripts/dual-backend-matrix.mjs",
+    anchor: '["pg-stats", ["node", "dist/bundle/bin.cjs", "db", "stats", "--json"], { timeoutMs: 30_000, env: { YGL_HOME: pgHome, YGL_DB_URL: pgUrl } }],',
+    replacement: "/* G5 pin-2 mutant: pg-stats step removed */",
+    testFile: "packages/ops/tools/tests/b7-cli-pg-boot.spec.ts",
+    testName: "matrix PG leg steps include pg-stats",
+    rebuild: false,
+  },
+  {
+    id: "pin-3-91-last-flag",
+    issue: "#91",
+    summary: "lastFlagOf keeps last-wins semantics for repeated MULTI_FLAGS",
+    file: "packages/core/database/src/types.ts",
+    anchor: 'return Array.isArray(v) ? String(v[v.length - 1] ?? "") : String(v ?? "");',
+    replacement: 'return Array.isArray(v) ? String(v[0] ?? "") : String(v ?? "");',
+    testFile: "packages/research/pipeline/tests/batch-jsonl.spec.ts",
+    testName: "#91: repeated --db keeps last-wins",
+    rebuild: true,
+  },
+];
+
+const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--root", "--manifest"]);
+
+function usage(msg) {
+  if (msg) console.error(`mutation-pins: ${msg}`);
+  console.error("usage: node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--root <dir>] [--manifest <file>]");
+  process.exit(2);
+}
+
+function sha256(buf) {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+function insideRoot(root, rel) {
+  if (typeof rel !== "string" || !rel || isAbsolute(rel)) return null;
+  const abs = resolve(root, rel);
+  const back = relative(root, abs);
+  if (!back || back.startsWith("..") || isAbsolute(back)) return null;
+  return abs;
+}
+
+function countOccurrences(haystack, needle) {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = 0;
+  while (true) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx < 0) break;
+    count += 1;
+    pos = idx + needle.length;
+  }
+  return count;
+}
+
+function runCmd(cmd, args, cwd, timeout = 180_000) {
+  const r = isWin && cmd === "pnpm"
+    ? spawnSync("cmd", ["/c", "pnpm", ...args], { cwd, encoding: "utf8", timeout })
+    : spawnSync(cmd, args, { cwd, encoding: "utf8", timeout });
+  return {
+    rc: r.error ? -1 : (r.status ?? -1),
+    signal: r.signal ?? null,
+    error: r.error ? String(r.error.message || r.error) : null,
+    output: (r.stdout || "") + (r.stderr || ""),
+  };
+}
+
+function runPinTest(root, pin) {
+  if (Array.isArray(pin.testCmd) && pin.testCmd.length > 0) {
+    const [cmd, ...rest] = pin.testCmd;
+    const bin = cmd === "$NODE" ? process.execPath : cmd;
+    return runCmd(bin, rest, root);
+  }
+  const vitestEntry = join(root, "node_modules", "vitest", "vitest.mjs");
+  if (!existsSync(vitestEntry)) {
+    return { rc: -1, signal: null, error: `vitest entrypoint missing at ${vitestEntry}`, output: "" };
+  }
+  const args = [vitestEntry, "run", pin.testFile];
+  if (pin.testName) args.push("-t", pin.testName);
+  return runCmd(process.execPath, args, root);
+}
+
+function runPinRebuild(root, pin) {
+  if (Array.isArray(pin.rebuildCmd) && pin.rebuildCmd.length > 0) {
+    const [cmd, ...rest] = pin.rebuildCmd;
+    const bin = cmd === "$NODE" ? process.execPath : cmd;
+    return runCmd(bin, rest, root);
+  }
+  return runCmd("pnpm", ["build:bundle:only"], root);
+}
+
+function tail(text, max = 400) {
+  const s = String(text || "").trim();
+  return s.length > max ? "…" + s.slice(-max) : s;
+}
+
+function parseCli(argv) {
+  let root = DEFAULT_ROOT;
+  let manifestPath = null;
+  let listOnly = false;
+  let checkAnchorsOnly = false;
+  let asJson = false;
+  const selectedIds = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (!a.startsWith("--")) usage(`unexpected positional argument: ${a}`);
+    if (!KNOWN_FLAGS.has(a)) usage(`unknown flag: ${a}`);
+    if (a === "--list") listOnly = true;
+    else if (a === "--check-anchors") checkAnchorsOnly = true;
+    else if (a === "--json") asJson = true;
+    else if (a === "--root") {
+      const v = argv[++i];
+      if (!v || v.startsWith("--")) usage("--root requires a path");
+      root = resolve(v);
+    } else if (a === "--manifest") {
+      const v = argv[++i];
+      if (!v || v.startsWith("--")) usage("--manifest requires a JSON file path");
+      manifestPath = resolve(v);
+    } else if (a === "--pin") {
+      const v = argv[++i];
+      if (!v || v.startsWith("--")) usage("--pin requires one or more pin ids");
+      for (const id of v.split(",").map((s) => s.trim()).filter(Boolean)) selectedIds.push(id);
+    }
+  }
+  return { root, manifestPath, listOnly, checkAnchorsOnly, asJson, selectedIds };
+}
+
+function loadPins(manifestPath) {
+  if (!manifestPath) return DEFAULT_PINS;
+  let raw;
+  try { raw = JSON.parse(readFileSync(manifestPath, "utf8")); }
+  catch (e) { usage(`failed to read manifest ${manifestPath}: ${e.message}`); }
+  const pins = Array.isArray(raw) ? raw : raw?.pins;
+  if (!Array.isArray(pins) || pins.length === 0) usage("manifest must be a non-empty pin array or { pins: [...] }");
+  for (const p of pins) {
+    if (!p || typeof p.id !== "string" || !p.id || typeof p.file !== "string" || typeof p.anchor !== "string" || typeof p.replacement !== "string") {
+      usage("each pin requires string id, file, anchor, replacement");
+    }
+    if (typeof p.testFile !== "string" && !Array.isArray(p.testCmd)) {
+      usage(`pin ${p.id} requires testFile or testCmd`);
+    }
+  }
+  return pins;
+}
+
+function main() {
+  const opts = parseCli(process.argv.slice(2));
+  const allPins = loadPins(opts.manifestPath);
+  const byId = new Map(allPins.map((p) => [p.id, p]));
+  let pins = allPins;
+  if (opts.selectedIds.length > 0) {
+    for (const id of opts.selectedIds) {
+      if (!byId.has(id)) usage(`unknown pin id: ${id} (available: ${[...byId.keys()].join(", ")})`);
+    }
+    pins = [...new Set(opts.selectedIds)].map((id) => byId.get(id));
+  }
+
+  if (opts.listOnly) {
+    const rows = pins.map(({ id, issue, file, testFile, testName, rebuild, summary }) => ({
+      id, issue: issue || "", file, testFile: testFile || null, testName: testName || null, rebuild: Boolean(rebuild), summary: summary || "",
+    }));
+    if (opts.asJson) console.log(JSON.stringify({ gate: "G5", mode: "list", pins: rows }, null, 2));
+    else for (const r of rows) console.log(`  ${r.id} (${r.issue || "-"})  ${r.file}  →  ${r.testFile || "<custom>"}`);
+    process.exit(0);
+  }
+
+  // Validate target paths & anchor uniqueness up front.
+  const anchorChecks = pins.map((pin) => {
+    const fileAbs = insideRoot(opts.root, pin.file);
+    if (!fileAbs) return { id: pin.id, file: pin.file, ok: false, reason: "file path escapes root" };
+    if (!existsSync(fileAbs)) return { id: pin.id, file: pin.file, ok: false, reason: "target file missing" };
+    if (pin.testFile) {
+      const testAbs = insideRoot(opts.root, pin.testFile);
+      if (!testAbs) return { id: pin.id, file: pin.file, ok: false, reason: "testFile path escapes root" };
+      if (!existsSync(testAbs)) return { id: pin.id, file: pin.file, ok: false, reason: `testFile missing: ${pin.testFile}` };
+    }
+    const content = readFileSync(fileAbs, "utf8");
+    const hits = countOccurrences(content, pin.anchor);
+    if (hits !== 1) return { id: pin.id, file: pin.file, ok: false, hits, reason: hits === 0 ? "anchor not found" : `anchor ambiguous (${hits} hits)` };
+    if (pin.anchor === pin.replacement) return { id: pin.id, file: pin.file, ok: false, hits, reason: "replacement equals anchor (no-op mutant)" };
+    return { id: pin.id, file: pin.file, ok: true, hits: 1, fileAbs };
+  });
+
+  if (opts.checkAnchorsOnly) {
+    const ok = anchorChecks.every((c) => c.ok);
+    const report = { gate: "G5", mode: "check-anchors", ok, checks: anchorChecks.map(({ fileAbs: _ignore, ...rest }) => rest), at: new Date().toISOString() };
+    if (opts.asJson) console.log(JSON.stringify(report, null, 2));
+    else {
+      for (const c of report.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.id}  ${c.file}${c.ok ? "" : ` — ${c.reason}`}`);
+      console.log(`mutation-pins: anchor check ${ok ? "OK" : "FAIL"} (${report.checks.length} pin(s)) (G5)`);
+    }
+    process.exit(ok ? 0 : 1);
+  }
+
+  let activeRestore = null;
+  const onSignal = (sig) => {
+    if (activeRestore) {
+      try { activeRestore(); } catch { /* best-effort restore */ }
+    }
+    console.error(`mutation-pins: interrupted by ${sig}, restored target file`);
+    process.exit(130);
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  const results = [];
+  try {
+    for (let i = 0; i < pins.length; i += 1) {
+      const pin = pins[i];
+      const check = anchorChecks[i];
+      const t0 = Date.now();
+      if (!check.ok) {
+        results.push({ id: pin.id, issue: pin.issue || "", file: pin.file, status: "anchor-error", ok: false, reason: check.reason, ms: Date.now() - t0 });
+        continue;
+      }
+
+      const baseline = runPinTest(opts.root, pin);
+      if (baseline.rc !== 0) {
+        results.push({
+          id: pin.id, issue: pin.issue || "", file: pin.file, status: "baseline-failed", ok: false,
+          baseline_rc: baseline.rc, error: baseline.error, tail: tail(baseline.output), ms: Date.now() - t0,
+        });
+        continue;
+      }
+
+      const originalBuf = readFileSync(check.fileAbs);
+      const originalSha = sha256(originalBuf);
+      const originalText = originalBuf.toString("utf8");
+      const mutatedText = originalText.replace(pin.anchor, () => pin.replacement);
+      let rebuilt = false;
+      const restoreNow = () => {
+        writeFileSync(check.fileAbs, originalBuf);
+      };
+      activeRestore = restoreNow;
+      let restoredOk = false;
+      let restoreError = null;
+      let outcome = null;
+
+      try {
+        writeFileSync(check.fileAbs, mutatedText, "utf8");
+        if (pin.rebuild) {
+          const b = runPinRebuild(opts.root, pin);
+          rebuilt = true;
+          if (b.rc !== 0) {
+            outcome = { status: "rebuild-failed", ok: false, rebuild_rc: b.rc, error: b.error, tail: tail(b.output) };
+          }
+        }
+        if (!outcome) {
+          const mutRun = runPinTest(opts.root, pin);
+          if (mutRun.error) {
+            outcome = { status: "runner-error", ok: false, mutant_rc: mutRun.rc, error: mutRun.error, tail: tail(mutRun.output) };
+          } else if (mutRun.rc !== 0) {
+            outcome = { status: "killed", ok: true, baseline_rc: 0, mutant_rc: mutRun.rc };
+          } else {
+            outcome = { status: "survived", ok: false, baseline_rc: 0, mutant_rc: 0, tail: tail(mutRun.output) };
+          }
+        }
+      } finally {
+        try {
+          restoreNow();
+          activeRestore = null;
+          const afterSha = sha256(readFileSync(check.fileAbs));
+          restoredOk = afterSha === originalSha;
+          if (!restoredOk) restoreError = `restored sha256 mismatch (${afterSha} !== ${originalSha})`;
+          if (rebuilt) {
+            const rb = runPinRebuild(opts.root, pin);
+            if (rb.rc !== 0) {
+              restoredOk = false;
+              restoreError = `post-restore rebuild failed (rc=${rb.rc}): ${tail(rb.output, 200)}`;
+            }
+          }
+        } catch (e) {
+          restoredOk = false;
+          restoreError = String(e?.message || e);
+        }
+      }
+
+      if (!restoredOk) {
+        results.push({
+          id: pin.id, issue: pin.issue || "", file: pin.file,
+          status: "restore-failed", ok: false, restored: false, error: restoreError, ms: Date.now() - t0,
+        });
+      } else {
+        results.push({
+          id: pin.id, issue: pin.issue || "", file: pin.file,
+          ...outcome, restored: true, ms: Date.now() - t0,
+        });
+      }
+    }
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
+
+  const ok = results.length > 0 && results.every((r) => r.ok && r.restored !== false);
+  const report = { gate: "G5", mode: "run", ok, killed: results.filter((r) => r.status === "killed").length, total: results.length, pins: results, at: new Date().toISOString() };
+  if (opts.asJson) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    for (const r of results) {
+      const mark = r.ok ? "✓" : "✗";
+      console.log(`  ${mark} ${r.id} (${r.issue || "-"})  [${r.status}]  ${r.ms}ms${r.reason ? ` — ${r.reason}` : r.error ? ` — ${r.error}` : ""}`);
+    }
+    console.log(`mutation-pins: ${report.killed}/${report.total} KILLED — ${ok ? "PASS" : "FAIL"} (G5)`);
+  }
+  process.exit(ok ? 0 : 1);
+}
+
+main();
