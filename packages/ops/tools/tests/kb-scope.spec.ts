@@ -1,7 +1,7 @@
 /** Scope is a grant key, not a project name or an implicit public permission. */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 // Remove a fixed scratch parent once it is empty. Another spec may still be using it (ENOTEMPTY) or have removed it
 // already (ENOENT); any other error is a real cleanup failure and surfaces.
 function removeIfEmpty(dir: string): void {
@@ -15,7 +15,8 @@ import { SCHEMA_VERSION } from "../../../core/database/src/db";
 import { buildTools } from "../src/mcp";
 
 const ROOT = resolve(__dirname, "../../../..");
-const BIN = join(ROOT, "dist/apps/cli/src/bin.js");
+const BUNDLE_BIN = join(ROOT, "dist/bundle/bin.cjs");
+const BIN = existsSync(BUNDLE_BIN) ? BUNDLE_BIN : join(ROOT, "dist/apps/cli/src/bin.js");
 const SCRATCH = join(ROOT, "tmp", "276-scope", "tests");
 let home: string;
 const envFor = (workspace = home) => ({ ...process.env, YGL_HOME: workspace, YGL_DB_URL: "", YGL_PG_URL: "", YGL_PROJECT: "", YGL_SESSION: "scope-test", YGL_NO_UPDATE_CHECK: "1", YGL_EVAL_OFFLINE: "1" });
