@@ -155,7 +155,7 @@
     },
     {
       "path": "scripts/meta-tooling.mjs",
-      "sha256": "b46e842635a2a931a099731d62c00c8b7926e9ee8e7c33c22901542ff2350f8b",
+      "sha256": "11b42a5111d5d31f4b7195f361778120eecd7a10cbfb666cb91b7aa53e0d68fe",
       "role": "gate"
     },
     {
@@ -1703,6 +1703,14 @@
       "reason": "#96 PR#356 r3: restore SIGINT/SIGTERM process-group recovery with async spawn and record vitest_entry",
       "actor": "t",
       "at": "2026-12-05T08:15:48.964Z"
+    },
+    {
+      "path": "scripts/meta-tooling.mjs",
+      "old_sha256": "b46e842635a2a931a099731d62c00c8b7926e9ee8e7c33c22901542ff2350f8b",
+      "new_sha256": "11b42a5111d5d31f4b7195f361778120eecd7a10cbfb666cb91b7aa53e0d68fe",
+      "reason": "#142: first-anchor rule accepts a chain from 00000000 that reaches the first git commit blob (squash-merged PRs registered across PR iterations)",
+      "actor": "longxiang",
+      "at": "2026-12-05T11:33:45.036Z"
     }
   ],
   "kind": "engine",

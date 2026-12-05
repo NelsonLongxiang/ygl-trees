@@ -406,6 +406,43 @@ describe.skipIf(!readFileSync(SCRIPT, "utf8").includes("--audit"))("#37 meta-too
     }
   }, 300_000);
 
+  it("#88: squash-merged tool (PR-iteration chain Z→a→final) → rc0; broken chain → rc1", () => {
+    // squash 合入：PR 迭代期逐轮登记 Z→a、a→final，git 里首提交 blob = final。
+    const squashRepo = () => {
+      const { root, git } = mkNewToolRepo();
+      const idx = JSON.parse(readFileSync(join(root, "verify", "meta.json"), "utf8"));
+      const z = "0".repeat(64);
+      const iter = require("node:crypto").createHash("sha256").update("pr-iteration").digest("hex");
+      const final = shaOf(root, "scripts/new.mjs");
+      idx.reregistrations = (idx.reregistrations as any[]).filter((e) => e.path !== "scripts/new.mjs");
+      idx.reregistrations.push({ path: "scripts/new.mjs", old_sha256: z, new_sha256: iter, reason: "initial registration (--add; #37 item 1 anchor)", actor: "t", at: "2026-10-25T00:00:00.000Z" });
+      idx.reregistrations.push({ path: "scripts/new.mjs", old_sha256: iter, new_sha256: final, reason: "PR rework", actor: "t", at: "2026-10-25T00:30:00.000Z" });
+      writeFileSync(join(root, "verify", "meta.json"), JSON.stringify(idx, null, 2));
+      git("add -A"); git("commit -q -m squash-chain");
+      return { root, git, idx, iter };
+    };
+    // ① 链 Z→a→final 连通到首提交 blob：rc0
+    {
+      const { root } = squashRepo();
+      const r = auditAgainstGit(root);
+      expect(r.status, (r.stdout || "") + (r.stderr || "")).toBe(0);
+      expect((r.stdout || "") + (r.stderr || "")).toMatch(/git-consistent/);
+      wipe(root);
+    }
+    // ② 中间记录被删（只剩 Z→a）：链到不了首提交 blob → rc1
+    {
+      const { root, git, idx, iter } = squashRepo();
+      idx.reregistrations = (idx.reregistrations as any[]).filter((e) => !(e.path === "scripts/new.mjs" && e.old_sha256 === iter));
+      (idx.tooling as any[]).find((t) => t.path === "scripts/new.mjs").sha256 = iter;
+      writeFileSync(join(root, "verify", "meta.json"), JSON.stringify(idx, null, 2));
+      git("add -A"); git("commit -q -m drop-middle");
+      const r = auditAgainstGit(root);
+      expect(r.status, (r.stdout || "") + (r.stderr || "")).toBe(1);
+      expect((r.stdout || "") + (r.stderr || "")).toMatch(/post-genesis tool must root/);
+      wipe(root);
+    }
+  }, 300_000);
+
   it("#88: --add without resolvable actor → rc2; post-cutoff 'unknown' actor → audit rc1", () => {
     // ① --add 无 --actor 且断掉 git config → rc2（不得写 'unknown'）
     {
