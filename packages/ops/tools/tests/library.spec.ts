@@ -1,7 +1,7 @@
 /** #275 library: market experience library read-only feed (CLI + MCP parity). */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 // Remove a fixed scratch parent once it is empty. Another spec may still be using it (ENOTEMPTY) or have removed it
 // already (ENOENT); any other error is a real cleanup failure and surfaces.
 function removeIfEmpty(dir: string): void {
@@ -16,7 +16,8 @@ import { join, resolve } from "node:path";
 
 const ROOT = resolve(__dirname, "../../../..");
 function mkdirSyncUnderTmp(): void { home = mkdtempSync(join(tmpdir(), "y275mcp-")); }
-const BIN = join(ROOT, "dist/apps/cli/src/bin.js");
+const BUNDLE_BIN = join(ROOT, "dist/bundle/bin.cjs");
+const BIN = existsSync(BUNDLE_BIN) ? BUNDLE_BIN : join(ROOT, "dist/apps/cli/src/bin.js");
 let home = "";
 const environment = { ...process.env, YGL_HOME: "", YGL_DB_URL: "", YGL_PG_URL: "", YGL_NO_UPDATE_CHECK: "1", YGL_EVAL_OFFLINE: "1" };
 
