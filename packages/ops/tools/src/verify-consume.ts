@@ -246,6 +246,10 @@ export function evaluateVerificationConsumption(
     for (const foldErr of verifyReportFold(r)) {
       invalidReasons.push(foldErr);
     }
+    if (!Array.isArray(r.vu)) {
+      unknownReasons.push("missing-report-vu");
+      unverifiedNotes.push("report-vu-absent");
+    }
   }
 
   // ADR #310 D3 step 6: archive integrity MUST be checked before trusting any field from archiveVerify.
@@ -330,15 +334,6 @@ export function evaluateVerificationConsumption(
           `trace-material-id-mismatch:expected=${expected.materialId},actual=${trace.material_id}`,
         );
       }
-      if (expected.materialsSha256) {
-        const expMat = normalizeBareHex(expected.materialsSha256);
-        const actMat = normalizeBareHex(input.spec?.materials_sha256 ?? trace.materials_sha256);
-        if (!expMat || !actMat) {
-          unknownReasons.push("missing-materials-sha256");
-        } else if (expMat !== actMat) {
-          mismatchReasons.push("materials-sha256-mismatch");
-        }
-      }
       if (input.spec) {
         if (input.spec.spec_id && input.spec.spec_id !== expected.specId) {
           mismatchReasons.push(`spec-id-mismatch:expected=${expected.specId},actual=${input.spec.spec_id}`);
@@ -346,6 +341,16 @@ export function evaluateVerificationConsumption(
         if (input.spec.spec_version !== undefined && input.spec.spec_version !== expected.specVersion) {
           mismatchReasons.push(`spec-version-mismatch:expected=${expected.specVersion},actual=${input.spec.spec_version}`);
         }
+      }
+    }
+
+    if (expected.targetKind === "material-only" || expected.materialsSha256 !== undefined) {
+      const expMat = normalizeBareHex(expected.materialsSha256);
+      const actMat = normalizeBareHex(input.spec?.materials_sha256 ?? trace?.materials_sha256);
+      if (!expMat || !actMat) {
+        unknownReasons.push("missing-materials-sha256");
+      } else if (expMat !== actMat) {
+        mismatchReasons.push("materials-sha256-mismatch");
       }
     }
 

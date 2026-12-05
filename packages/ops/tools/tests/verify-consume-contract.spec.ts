@@ -33,7 +33,6 @@ import {
 
 const REPO = resolve(__dirname, "../../../..");
 const BIN = join(REPO, "dist/bundle/bin.cjs");
-const HAS_BIN = existsSync(BIN);
 const AS_OF = "2026-12-05T00:00:00.000Z";
 
 function sha256File(path: string): string {
@@ -74,7 +73,7 @@ interface RealRunArtifacts {
   receipt: TrustedRunReceipt;
 }
 
-describe.skipIf(!HAS_BIN)("#310 verification consumption binding contract (real CLI E2E, A01–A14)", () => {
+describe("#310 verification consumption binding contract (real CLI E2E, A01–A14)", () => {
   let workDir = "";
   let home = "";
   let cliVersion = "";
@@ -139,6 +138,7 @@ describe.skipIf(!HAS_BIN)("#310 verification consumption binding contract (real 
   }
 
   beforeAll(() => {
+    if (!existsSync(BIN)) throw new Error("dist/bundle/bin.cjs missing — run pnpm build first");
     workDir = mkdtempSync(join(tmpdir(), "ygl-310-consume-"));
     home = join(workDir, "home");
 
@@ -722,5 +722,379 @@ describe.skipIf(!HAS_BIN)("#310 verification consumption binding contract (real 
     // Task remains todo and node remains locked (never auto-unlocked)
     expect(tasksAfter.json[0]?.status).toBe("todo");
     expect(nodeAfter.json?.unlocked).not.toBe(true);
+  });
+
+  function passBase() {
+    return {
+      expected: expectedForS1(),
+      report: r1.report,
+      reportRc: r1.reportRc,
+      trace: traceV1,
+      spec: specV1,
+      archiveVerify: r1.archiveVerify,
+      trustedReceipt: r1.receipt,
+    };
+  }
+
+  /** Re-hashes a modified report's payload_sha256 and updates the paired receipt capture so only the single mutated field is under test. */
+  function withRehashedReport(mutatedReport: VerifyReport) {
+    const recomputed = payloadHash({ ...mutatedReport, payload_sha256: undefined } as VerifyReport);
+    return {
+      ...passBase(),
+      report: { ...mutatedReport, payload_sha256: recomputed },
+      trustedReceipt: { ...r1.receipt, report_payload_sha256: recomputed },
+    };
+  }
+
+  it("D1 material-only requires materialsSha256 on both expected and observed sides (never MATCHED_PASS on IDs alone)", () => {
+    // Missing expected.materialsSha256 on material-only -> UNKNOWN (even when report omits data_source)
+    const noDataSourceReport = { ...r1.report, data_source: undefined } as unknown as VerifyReport;
+    const baseMatOnly = withRehashedReport(noDataSourceReport);
+    const missingExpMat = evaluateVerificationConsumption({
+      ...baseMatOnly,
+      expected: {
+        targetKind: "material-only",
+        materialId,
+        specId,
+        specVersion,
+        allowedEngineVersions: [cliVersion],
+      },
+    });
+    expect(missingExpMat.verdict).toBe("UNKNOWN");
+    expect(missingExpMat.canAdvance).toBe(false);
+    expect(missingExpMat.reasons).toContain("missing-materials-sha256");
+
+    // Expected materialsSha256 present, observed spec & trace missing materials_sha256 -> UNKNOWN
+    const missingObsMat = evaluateVerificationConsumption({
+      ...baseMatOnly,
+      spec: { ...specV1, materials_sha256: undefined },
+      trace: { ...traceV1, materials_sha256: undefined },
+      expected: {
+        targetKind: "material-only",
+        materialId,
+        materialsSha256,
+        specId,
+        specVersion,
+        allowedEngineVersions: [cliVersion],
+      },
+    });
+    expect(missingObsMat.verdict).toBe("UNKNOWN");
+    expect(missingObsMat.canAdvance).toBe(false);
+    expect(missingObsMat.reasons).toContain("missing-materials-sha256");
+
+    // Matching expected + observed materialsSha256 -> MATCHED_PASS (with frozen-object-scope-only note)
+    const okMatOnly = evaluateVerificationConsumption({
+      ...baseMatOnly,
+      expected: {
+        targetKind: "material-only",
+        materialId,
+        materialsSha256,
+        specId,
+        specVersion,
+        allowedEngineVersions: [cliVersion],
+      },
+    });
+    expect(okMatOnly.verdict, JSON.stringify(okMatOnly.reasons)).toBe("MATCHED_PASS");
+    expect(okMatOnly.canAdvance).toBe(true);
+    expect(okMatOnly.provenance.unverified).toContain("frozen-object-scope-only");
+  });
+
+  it("single-variable pins: exact trace (M14/M15/M16), engine allowlist (M12), spec/report/materials identity (M18–M24, M52/M53)", () => {
+    // M14: missing trace
+    const d14 = evaluateVerificationConsumption({ ...passBase(), trace: null });
+    expect(d14.verdict).toBe("UNKNOWN");
+    expect(d14.reasons).toContain("missing-exact-trace");
+
+    // M15: trace.spec_id mismatch
+    const d15 = evaluateVerificationConsumption({ ...passBase(), trace: { ...traceV1, spec_id: "spec_wrong" } });
+    expect(d15.verdict).toBe("MISMATCH");
+    expect(d15.reasons.some((x) => x.startsWith("trace-spec-id-mismatch:"))).toBe(true);
+
+    // M16: trace.spec_version mismatch
+    const d16 = evaluateVerificationConsumption({ ...passBase(), trace: { ...traceV1, spec_version: 99 } });
+    expect(d16.verdict).toBe("MISMATCH");
+    expect(d16.reasons.some((x) => x.startsWith("trace-spec-version-mismatch:"))).toBe(true);
+
+    // missing trace.material_id
+    const dMatMissing = evaluateVerificationConsumption({ ...passBase(), trace: { ...traceV1, material_id: undefined } });
+    expect(dMatMissing.verdict).toBe("UNKNOWN");
+    expect(dMatMissing.reasons).toContain("missing-trace-material-id");
+
+    // M12: engine allowlist rejection
+    const d12 = evaluateVerificationConsumption({
+      ...passBase(),
+      expected: { ...expectedForS1(), allowedEngineVersions: ["0.0.0-other"] },
+    });
+    expect(d12.verdict).toBe("UNKNOWN");
+    expect(d12.reasons.some((x) => x.startsWith("unsupported-engine-version:"))).toBe(true);
+
+    // M18: materials_sha256 mismatch
+    const d18 = evaluateVerificationConsumption({
+      ...passBase(),
+      spec: { ...specV1, materials_sha256: "0".repeat(64) },
+    });
+    expect(d18.verdict).toBe("MISMATCH");
+    expect(d18.reasons).toContain("materials-sha256-mismatch");
+
+    // M19: spec.spec_id mismatch
+    const d19 = evaluateVerificationConsumption({ ...passBase(), spec: { ...specV1, spec_id: "spec_wrong" } });
+    expect(d19.verdict).toBe("MISMATCH");
+    expect(d19.reasons.some((x) => x.startsWith("spec-id-mismatch:"))).toBe(true);
+
+    // M20: spec.spec_version mismatch
+    const d20 = evaluateVerificationConsumption({ ...passBase(), spec: { ...specV1, spec_version: 99 } });
+    expect(d20.verdict).toBe("MISMATCH");
+    expect(d20.reasons.some((x) => x.startsWith("spec-version-mismatch:"))).toBe(true);
+
+    // M21: report.spec_id mismatch (single variable with rehashed payload)
+    const d21 = evaluateVerificationConsumption(withRehashedReport({ ...r1.report, spec_id: "spec_wrong" }));
+    expect(d21.verdict).toBe("MISMATCH");
+    expect(d21.reasons.some((x) => x.startsWith("report-spec-id-mismatch:"))).toBe(true);
+
+    // M52: report.spec_id missing
+    const d52 = evaluateVerificationConsumption(withRehashedReport({ ...r1.report, spec_id: "" }));
+    expect(d52.verdict).toBe("UNKNOWN");
+    expect(d52.reasons).toContain("missing-report-spec-id");
+
+    // M22: report.verifier.spec_version mismatch
+    const d22 = evaluateVerificationConsumption(
+      withRehashedReport({ ...r1.report, verifier: { ...r1.report.verifier, spec_version: 99 } }),
+    );
+    expect(d22.verdict).toBe("MISMATCH");
+    expect(d22.reasons.some((x) => x.startsWith("report-spec-version-mismatch:"))).toBe(true);
+
+    // M24: sqlite-snapshot missing expected.dataSourceSha256
+    const d24 = evaluateVerificationConsumption({
+      ...passBase(),
+      expected: { ...expectedForS1(), dataSourceSha256: undefined },
+    });
+    expect(d24.verdict).toBe("UNKNOWN");
+    expect(d24.reasons).toContain("missing-expected-data-source-sha256");
+
+    // M53: report missing data_source.sha256
+    const d53 = evaluateVerificationConsumption(
+      withRehashedReport({ ...r1.report, data_source: undefined } as unknown as VerifyReport),
+    );
+    expect(d53.verdict).toBe("UNKNOWN");
+    expect(d53.reasons).toContain("missing-report-data-source-sha256");
+  });
+
+  it("single-variable pins: receipt pairing, zip/manifest domains, and archive verify (M7, M28–M30, M32, M34, M37, M39/M40, M54–M56)", () => {
+    // M7: missing archiveVerify
+    const d7 = evaluateVerificationConsumption({ ...passBase(), archiveVerify: null });
+    expect(d7.verdict).toBe("UNKNOWN");
+    expect(d7.reasons).toContain("missing-archive-verify");
+
+    // M28: receipt.run_id mismatch
+    const d28 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, run_id: "run_other" },
+    });
+    expect(d28.verdict).toBe("MISMATCH");
+    expect(d28.reasons.some((x) => x.startsWith("receipt-run-id-mismatch:"))).toBe(true);
+
+    // M54: missing receipt.run_id
+    const d54 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, run_id: "" },
+    });
+    expect(d54.verdict).toBe("UNKNOWN");
+    expect(d54.reasons).toContain("missing-receipt-run-id");
+
+    // M29: receipt.spec_id mismatch
+    const d29 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, spec_id: "spec_other" },
+    });
+    expect(d29.verdict).toBe("MISMATCH");
+    expect(d29.reasons.some((x) => x.startsWith("receipt-spec-id-mismatch:"))).toBe(true);
+
+    // M30: receipt.spec_version mismatch
+    const d30 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, spec_version: 99 },
+    });
+    expect(d30.verdict).toBe("MISMATCH");
+    expect(d30.reasons.some((x) => x.startsWith("receipt-spec-version-mismatch:"))).toBe(true);
+
+    // M32: invalid receipt payload_sha256 format
+    const d32 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, report_payload_sha256: "bad-format" },
+    });
+    expect(d32.verdict).toBe("INVALID");
+    expect(d32.reasons).toContain("invalid-receipt-payload-sha256-format");
+
+    // M34: missing receipt archive_sha256
+    const d34 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, archive_sha256: "" },
+    });
+    expect(d34.verdict).toBe("UNKNOWN");
+    expect(d34.reasons).toContain("missing-receipt-archive-sha256");
+
+    // M55: invalid receipt archive_sha256 format
+    const d55 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, archive_sha256: "not-prefixed" },
+    });
+    expect(d55.verdict).toBe("INVALID");
+    expect(d55.reasons).toContain("invalid-receipt-archive-sha256-format");
+
+    // M37: archiveVerify missing archive_sha256
+    const d37 = evaluateVerificationConsumption({
+      ...passBase(),
+      archiveVerify: { ...r1.archiveVerify, archive_sha256: null },
+    });
+    expect(d37.verdict).toBe("UNKNOWN");
+    expect(d37.reasons).toContain("missing-verified-archive-sha256");
+
+    // M39: zip_sha256 mismatch
+    const d39 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, observed_zip_sha256: "f".repeat(64) },
+    });
+    expect(d39.verdict).toBe("MISMATCH");
+    expect(d39.reasons).toContain("zip-sha256-mismatch");
+
+    // M40: missing observed_zip_sha256 when zip_sha256 is set
+    const d40 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, observed_zip_sha256: undefined },
+    });
+    expect(d40.verdict).toBe("UNKNOWN");
+    expect(d40.reasons).toContain("missing-observed-zip-sha256");
+
+    // M56: invalid zip_sha256 format
+    const d56 = evaluateVerificationConsumption({
+      ...passBase(),
+      trustedReceipt: { ...r1.receipt, zip_sha256: "not-hex" },
+    });
+    expect(d56.verdict).toBe("INVALID");
+    expect(d56.reasons).toContain("invalid-receipt-zip-sha256-format");
+  });
+
+  it("single-variable pins: signature/key policy (M25/M26/M26b), TOCTOU (M43–M45), process errors (M48/M49/M51), folding & precedence (M3/M57/M58/P4)", () => {
+    const signedReport = {
+      ...r1.report,
+      verifier: {
+        ...r1.report.verifier,
+        signature: "ed25519:synthetic-sig",
+        public_key_fingerprint: "sha256:" + "a".repeat(64),
+      },
+    };
+    const signedBase = {
+      ...withRehashedReport(signedReport),
+      expected: { ...expectedForS1(), requireSigned: true },
+      signatureVerified: true,
+      keyRevokedOrMissing: false,
+    };
+    expect(evaluateVerificationConsumption(signedBase).verdict).toBe("MATCHED_PASS");
+
+    // M25: key revoked or missing
+    const d25 = evaluateVerificationConsumption({ ...signedBase, keyRevokedOrMissing: true });
+    expect(d25.verdict).toBe("UNKNOWN");
+    expect(d25.reasons).toContain("signing-key-missing-or-revoked");
+
+    // M26: signatureVerified=false despite signature fields present
+    const d26 = evaluateVerificationConsumption({ ...signedBase, signatureVerified: false });
+    expect(d26.verdict).toBe("UNKNOWN");
+    expect(d26.reasons).toContain("report-signature-unverified");
+
+    // M26b: missing signature or public_key_fingerprint even when signatureVerified=true
+    const d26NoSig = evaluateVerificationConsumption({
+      ...withRehashedReport({ ...signedReport, verifier: { ...signedReport.verifier, signature: undefined } }),
+      expected: { ...expectedForS1(), requireSigned: true },
+      signatureVerified: true,
+    });
+    expect(d26NoSig.verdict).toBe("UNKNOWN");
+    expect(d26NoSig.reasons).toContain("report-signature-unverified");
+    const d26NoFp = evaluateVerificationConsumption({
+      ...withRehashedReport({ ...signedReport, verifier: { ...signedReport.verifier, public_key_fingerprint: undefined } }),
+      expected: { ...expectedForS1(), requireSigned: true },
+      signatureVerified: true,
+    });
+    expect(d26NoFp.verdict).toBe("UNKNOWN");
+    expect(d26NoFp.reasons).toContain("report-signature-unverified");
+
+    // M43: TOCTOU materialId / specId / specVersion changed
+    for (const patch of [
+      { materialId: "mat_changed" },
+      { specId: "spec_changed" },
+      { specVersion: 99 },
+    ]) {
+      const d43 = evaluateVerificationConsumption({
+        ...passBase(),
+        recheckedExpected: { ...expectedForS1(), ...patch },
+      });
+      expect(d43.verdict).toBe("MISMATCH");
+      expect(d43.reasons).toContain("toctou-expected-target-changed");
+    }
+
+    // M44: TOCTOU archive zip bytes changed
+    const d44 = evaluateVerificationConsumption({ ...passBase(), recheckedObservedZipSha256: "e".repeat(64) });
+    expect(d44.verdict).toBe("MISMATCH");
+    expect(d44.reasons).toContain("toctou-archive-bytes-changed");
+
+    // M45: TOCTOU zip recheck incomplete
+    const d45 = evaluateVerificationConsumption({ ...passBase(), recheckedObservedZipSha256: "" });
+    expect(d45.verdict).toBe("UNKNOWN");
+    expect(d45.reasons).toContain("toctou-zip-recheck-incomplete");
+
+    // M48: reportRc != 0
+    const d48 = evaluateVerificationConsumption({ ...passBase(), reportRc: 1 });
+    expect(d48.verdict).toBe("INVALID");
+    expect(d48.reasons).toContain("report-command-failed:rc=1");
+
+    // M49: archiveVerify.rc != 0
+    const d49 = evaluateVerificationConsumption({
+      ...passBase(),
+      archiveVerify: { ...r1.archiveVerify, rc: 1 },
+    });
+    expect(d49.verdict).toBe("INVALID");
+    expect(d49.reasons.some((x) => x.startsWith("archive-verify-failed:"))).toBe(true);
+
+    // M51: report missing payload_sha256
+    const d51 = evaluateVerificationConsumption({
+      ...passBase(),
+      report: { ...r1.report, payload_sha256: undefined } as unknown as VerifyReport,
+    });
+    expect(d51.verdict).toBe("UNKNOWN");
+    expect(d51.reasons).toContain("missing-report-payload-sha256");
+
+    // M3: VU count mismatch vs summary (rehashed payload)
+    const d3 = evaluateVerificationConsumption(
+      withRehashedReport({ ...r1.report, vu: [] }),
+    );
+    expect(d3.verdict).toBe("INVALID");
+    expect(d3.reasons).toContain("report-vu-summary-count-mismatch");
+
+    // M57: malformed report.summary (negative count, rehashed payload)
+    const d57 = evaluateVerificationConsumption(
+      withRehashedReport({ ...r1.report, summary: { ...r1.report.summary, pass: -1 } }),
+    );
+    expect(d57.verdict).toBe("INVALID");
+    expect(d57.reasons).toContain("malformed-report-summary");
+
+    // P4: missing report.vu array -> UNKNOWN (fail closed)
+    const dP4 = evaluateVerificationConsumption(
+      withRehashedReport({ ...r1.report, vu: undefined } as unknown as VerifyReport),
+    );
+    expect(dP4.verdict).toBe("UNKNOWN");
+    expect(dP4.reasons).toContain("missing-report-vu");
+
+    // M58: NOT_PASS takes precedence over MISMATCH
+    const d58 = evaluateVerificationConsumption({
+      expected: { ...expectedForS1(), dataSourceSha256: sFailSha256, specVersion: 99 },
+      report: rFail.report,
+      reportRc: rFail.reportRc,
+      trace: traceV1,
+      spec: specV1,
+      archiveVerify: rFail.archiveVerify,
+      trustedReceipt: rFail.receipt,
+    });
+    expect(d58.verdict).toBe("NOT_PASS");
+    expect(d58.reasons).toContain("report-overall-not-pass:FAIL");
+    expect(d58.reasons.some((x) => x.includes("spec-version-mismatch"))).toBe(true);
   });
 });
