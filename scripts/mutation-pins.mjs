@@ -11,7 +11,7 @@
  *   node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json]
  *                                  [--root <repo>] [--manifest <pins.json>]
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,7 +91,10 @@ function countOccurrences(haystack, needle) {
   return count;
 }
 
-function runCmd(cmd, args, cwd, timeout = 180_000) {
+let activeChild = null;
+let interruptedSignal = null;
+
+function runCmdSync(cmd, args, cwd, timeout = 180_000) {
   const r = isWin && cmd === "pnpm"
     ? spawnSync("cmd", ["/c", "pnpm", ...args], { cwd, encoding: "utf8", timeout })
     : spawnSync(cmd, args, { cwd, encoding: "utf8", timeout });
@@ -107,6 +110,46 @@ function runCmd(cmd, args, cwd, timeout = 180_000) {
   };
 }
 
+function runCmd(cmd, args, cwd, timeout = 180_000) {
+  return new Promise((resolveRun) => {
+    const child = isWin && cmd === "pnpm"
+      ? spawn("cmd", ["/c", "pnpm", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    activeChild = child;
+    let output = "";
+    let timedOut = false;
+    let settled = false;
+    const done = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      resolveRun(res);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill("SIGKILL"); } catch {}
+    }, timeout);
+    if (child.stdout) child.stdout.on("data", (d) => { output += d.toString("utf8"); });
+    if (child.stderr) child.stderr.on("data", (d) => { output += d.toString("utf8"); });
+    child.on("error", (err) => {
+      done({ rc: -1, signal: null, error: String(err?.message || err), output });
+    });
+    child.on("close", (code, sig) => {
+      const signal = sig ?? null;
+      const error = timedOut
+        ? `command timed out after ${timeout}ms`
+        : (signal ? `terminated by signal ${signal}` : null);
+      done({
+        rc: timedOut || signal ? -1 : (code ?? -1),
+        signal,
+        error,
+        output,
+      });
+    });
+  });
+}
+
 function resolveVitestEntry(root) {
   const local = join(root, "node_modules", "vitest", "vitest.mjs");
   if (existsSync(local)) return local;
@@ -115,7 +158,7 @@ function resolveVitestEntry(root) {
   return null;
 }
 
-function runPinTest(root, pin, opts = {}) {
+async function runPinTest(root, pin, opts = {}) {
   if (Array.isArray(pin.testCmd) && pin.testCmd.length > 0) {
     const [cmd, ...rest] = pin.testCmd;
     const bin = cmd === "$NODE" ? process.execPath : cmd;
@@ -123,24 +166,25 @@ function runPinTest(root, pin, opts = {}) {
   }
   const vitestEntry = resolveVitestEntry(root);
   if (!vitestEntry) {
-    return { rc: -1, signal: null, error: `vitest entrypoint missing under ${root}`, output: "" };
+    return { rc: -1, signal: null, error: `vitest entrypoint missing under ${root}`, output: "", vitestEntry: null };
   }
   const args = [vitestEntry, "run", pin.testFile];
   if (pin.testName) args.push("-t", pin.testName);
   if (!opts.collectVitestJson) {
-    return runCmd(process.execPath, args, root);
+    const res = await runCmd(process.execPath, args, root);
+    return { ...res, vitestEntry };
   }
   const tmpDir = mkdtempSync(join(tmpdir(), "ygl-g5-vitest-"));
   const reportFile = join(tmpDir, "report.json");
   try {
     args.push("--reporter=json", `--outputFile=${reportFile}`);
-    const res = runCmd(process.execPath, args, root);
+    const res = await runCmd(process.execPath, args, root);
     let vitestReport = null;
     if (existsSync(reportFile)) {
       try { vitestReport = JSON.parse(readFileSync(reportFile, "utf8")); }
       catch { vitestReport = null; }
     }
-    return { ...res, vitestReport };
+    return { ...res, vitestEntry, vitestReport };
   } finally {
     rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
@@ -153,6 +197,15 @@ function runPinRebuild(root, pin) {
     return runCmd(bin, rest, root);
   }
   return runCmd("pnpm", ["build:bundle:only"], root);
+}
+
+function runPinRebuildSync(root, pin) {
+  if (Array.isArray(pin.rebuildCmd) && pin.rebuildCmd.length > 0) {
+    const [cmd, ...rest] = pin.rebuildCmd;
+    const bin = cmd === "$NODE" ? process.execPath : cmd;
+    return runCmdSync(bin, rest, root);
+  }
+  return runCmdSync("pnpm", ["build:bundle:only"], root);
 }
 
 function tail(text, max = 400) {
@@ -209,7 +262,7 @@ function loadPins(manifestPath) {
   return pins;
 }
 
-function main() {
+async function main() {
   const opts = parseCli(process.argv.slice(2));
   const allPins = loadPins(opts.manifestPath);
   const byId = new Map(allPins.map((p) => [p.id, p]));
@@ -258,10 +311,34 @@ function main() {
     process.exit(ok ? 0 : 1);
   }
 
-  // Note: child commands run synchronously via spawnSync, so restoration relies on
-  // the per-pin try/finally block below with byte-for-byte sha256 verification.
+  // Child commands run asynchronously via spawn so SIGINT/SIGTERM handlers fire
+  // immediately (including Ctrl-C sent to the whole process group). The handler
+  // forwards the signal to the active child and lets the per-pin finally block
+  // restore original bytes, verify sha256, rebuild if needed, emit runner-error,
+  // and exit with 130 (SIGINT) / 143 (SIGTERM).
+  let activeMutation = null;
+  const onSignal = (sig) => {
+    if (!interruptedSignal) interruptedSignal = sig;
+    if (activeChild) {
+      try { activeChild.kill(sig); } catch {}
+    }
+  };
+  const onExitFallback = () => {
+    if (activeMutation && !activeMutation.restored) {
+      try {
+        writeFileSync(activeMutation.fileAbs, activeMutation.originalBuf);
+        activeMutation.restored = true;
+      } catch {}
+    }
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("exit", onExitFallback);
+
+  const vitestEntry = resolveVitestEntry(opts.root);
   const results = [];
   for (let i = 0; i < pins.length; i += 1) {
+    if (interruptedSignal) break;
     const pin = pins[i];
     const check = anchorChecks[i];
     const t0 = Date.now();
@@ -273,7 +350,15 @@ function main() {
     // For rebuild pins, build the unmodified tree before running baseline so
     // clean checkouts (without dist/bundle) never silently skip baseline tests.
     if (pin.rebuild) {
-      const preBuild = runPinRebuild(opts.root, pin);
+      const preBuild = await runPinRebuild(opts.root, pin);
+      if (interruptedSignal) {
+        results.push({
+          id: pin.id, issue: pin.issue || "", file: pin.file, status: "runner-error", ok: false,
+          phase: "pre-baseline", signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}`,
+          restored: true, ms: Date.now() - t0,
+        });
+        break;
+      }
       if (preBuild.signal || preBuild.error || preBuild.rc !== 0) {
         results.push({
           id: pin.id, issue: pin.issue || "", file: pin.file, status: "rebuild-failed", ok: false,
@@ -284,10 +369,19 @@ function main() {
       }
     }
 
-    const baseline = runPinTest(opts.root, pin, { collectVitestJson: true });
+    const baseline = await runPinTest(opts.root, pin, { collectVitestJson: true });
+    const pinVitestField = baseline.vitestEntry ? { vitest_entry: baseline.vitestEntry } : {};
+    if (interruptedSignal) {
+      results.push({
+        id: pin.id, issue: pin.issue || "", file: pin.file, ...pinVitestField, status: "runner-error", ok: false,
+        phase: "baseline", signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}`,
+        restored: true, ms: Date.now() - t0,
+      });
+      break;
+    }
     if (baseline.signal || baseline.error) {
       results.push({
-        id: pin.id, issue: pin.issue || "", file: pin.file, status: "runner-error", ok: false,
+        id: pin.id, issue: pin.issue || "", file: pin.file, ...pinVitestField, status: "runner-error", ok: false,
         phase: "baseline", baseline_rc: baseline.rc, signal: baseline.signal, error: baseline.error,
         tail: tail(baseline.output), ms: Date.now() - t0,
       });
@@ -295,7 +389,7 @@ function main() {
     }
     if (baseline.rc !== 0) {
       results.push({
-        id: pin.id, issue: pin.issue || "", file: pin.file, status: "baseline-failed", ok: false,
+        id: pin.id, issue: pin.issue || "", file: pin.file, ...pinVitestField, status: "baseline-failed", ok: false,
         baseline_rc: baseline.rc, error: baseline.error, tail: tail(baseline.output), ms: Date.now() - t0,
       });
       continue;
@@ -304,7 +398,7 @@ function main() {
       const passed = baseline.vitestReport?.numPassedTests;
       if (typeof passed !== "number" || passed <= 0) {
         results.push({
-          id: pin.id, issue: pin.issue || "", file: pin.file, status: "baseline-failed", ok: false,
+          id: pin.id, issue: pin.issue || "", file: pin.file, ...pinVitestField, status: "baseline-failed", ok: false,
           baseline_rc: 0, num_passed: typeof passed === "number" ? passed : 0,
           reason: "baseline executed 0 passed tests (all skipped or empty run)",
           tail: tail(baseline.output), ms: Date.now() - t0,
@@ -318,40 +412,48 @@ function main() {
     const originalText = originalBuf.toString("utf8");
     const mutatedText = originalText.replace(pin.anchor, () => pin.replacement);
     let rebuilt = false;
-    const restoreNow = () => {
-      writeFileSync(check.fileAbs, originalBuf);
-    };
     let restoredOk = false;
     let restoreError = null;
     let outcome = null;
+    const mutationState = { fileAbs: check.fileAbs, originalBuf, restored: false };
 
     try {
+      activeMutation = mutationState;
       writeFileSync(check.fileAbs, mutatedText, "utf8");
       if (pin.rebuild) {
-        const b = runPinRebuild(opts.root, pin);
         rebuilt = true;
-        if (b.signal || b.error || b.rc !== 0) {
+        const b = await runPinRebuild(opts.root, pin);
+        if (interruptedSignal) {
+          outcome = { status: "runner-error", ok: false, phase: "mutant-rebuild", signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}`, tail: tail(b.output) };
+        } else if (b.signal || b.error || b.rc !== 0) {
           outcome = { status: "rebuild-failed", ok: false, phase: "mutant", rebuild_rc: b.rc, signal: b.signal, error: b.error, tail: tail(b.output) };
         }
       }
-      if (!outcome) {
-        const mutRun = runPinTest(opts.root, pin);
-        if (mutRun.signal || mutRun.error) {
+      if (!outcome && !interruptedSignal) {
+        const mutRun = await runPinTest(opts.root, pin);
+        if (interruptedSignal) {
+          outcome = { status: "runner-error", ok: false, phase: "mutant", mutant_rc: mutRun.rc, signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}`, tail: tail(mutRun.output) };
+        } else if (mutRun.signal || mutRun.error) {
           outcome = { status: "runner-error", ok: false, phase: "mutant", mutant_rc: mutRun.rc, signal: mutRun.signal, error: mutRun.error, tail: tail(mutRun.output) };
         } else if (mutRun.rc !== 0) {
           outcome = { status: "killed", ok: true, baseline_rc: 0, mutant_rc: mutRun.rc };
         } else {
           outcome = { status: "survived", ok: false, baseline_rc: 0, mutant_rc: 0, tail: tail(mutRun.output) };
         }
+      } else if (!outcome && interruptedSignal) {
+        outcome = { status: "runner-error", ok: false, phase: "mutant", signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}` };
       }
     } finally {
       try {
-        restoreNow();
+        writeFileSync(check.fileAbs, originalBuf);
+        mutationState.restored = true;
         const afterSha = sha256(readFileSync(check.fileAbs));
         restoredOk = afterSha === originalSha;
         if (!restoredOk) restoreError = `restored sha256 mismatch (${afterSha} !== ${originalSha})`;
         if (rebuilt) {
-          const rb = runPinRebuild(opts.root, pin);
+          // Use sync rebuild during restore so an in-flight SIGINT/SIGTERM does not
+          // leave dist/bundle built from the mutated source.
+          const rb = runPinRebuildSync(opts.root, pin);
           if (rb.signal || rb.error || rb.rc !== 0) {
             restoredOk = false;
             restoreError = `post-restore rebuild failed (rc=${rb.rc}${rb.signal ? `, signal=${rb.signal}` : ""}): ${tail(rb.output, 200)}`;
@@ -360,24 +462,41 @@ function main() {
       } catch (e) {
         restoredOk = false;
         restoreError = String(e?.message || e);
+      } finally {
+        if (activeMutation === mutationState) activeMutation = null;
       }
     }
 
     if (!restoredOk) {
       results.push({
-        id: pin.id, issue: pin.issue || "", file: pin.file,
+        id: pin.id, issue: pin.issue || "", file: pin.file, ...pinVitestField,
         status: "restore-failed", ok: false, restored: false, error: restoreError, ms: Date.now() - t0,
       });
     } else {
       results.push({
-        id: pin.id, issue: pin.issue || "", file: pin.file,
+        id: pin.id, issue: pin.issue || "", file: pin.file, ...pinVitestField,
         ...outcome, restored: true, ms: Date.now() - t0,
       });
     }
+    if (interruptedSignal) break;
   }
 
-  const ok = results.length > 0 && results.every((r) => r.ok && r.restored !== false);
-  const report = { gate: "G5", mode: "run", ok, killed: results.filter((r) => r.status === "killed").length, total: results.length, pins: results, at: new Date().toISOString() };
+  process.off("SIGINT", onSignal);
+  process.off("SIGTERM", onSignal);
+  process.off("exit", onExitFallback);
+
+  const ok = !interruptedSignal && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
+  const report = {
+    gate: "G5",
+    mode: "run",
+    ok,
+    killed: results.filter((r) => r.status === "killed").length,
+    total: results.length,
+    ...(vitestEntry ? { vitest_entry: vitestEntry } : {}),
+    ...(interruptedSignal ? { interrupted_signal: interruptedSignal } : {}),
+    pins: results,
+    at: new Date().toISOString(),
+  };
   if (opts.asJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -387,7 +506,13 @@ function main() {
     }
     console.log(`mutation-pins: ${report.killed}/${report.total} KILLED — ${ok ? "PASS" : "FAIL"} (G5)`);
   }
+  if (interruptedSignal) {
+    process.exit(interruptedSignal === "SIGINT" ? 130 : 143);
+  }
   process.exit(ok ? 0 : 1);
 }
 
-main();
+main().catch((err) => {
+  console.error(`mutation-pins: fatal error: ${String(err?.stack || err)}`);
+  process.exit(1);
+});

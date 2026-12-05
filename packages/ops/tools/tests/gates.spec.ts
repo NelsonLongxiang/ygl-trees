@@ -6,7 +6,7 @@
  * G1/G7/G8：脚本在场 + bash -n 语法钉（内容语义由发布流程实跑）。
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawnSync, execSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execSync, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
@@ -520,12 +520,15 @@ describe.skip("all skipped like skipIf(!HAS_BIN)", () => {
       const j = JSON.parse(r.stdout);
       expect(j.ok).toBe(false);
       expect(j.killed).toBe(0);
+      expect(typeof j.vitest_entry).toBe("string");
+      expect(j.vitest_entry).toMatch(/vitest\.mjs$/);
       expect(j.pins[0]).toMatchObject({
         id: "fx-hollow-baseline",
         status: "baseline-failed",
         ok: false,
         baseline_rc: 0,
         num_passed: 0,
+        vitest_entry: j.vitest_entry,
       });
       expect(String(j.pins[0].reason)).toMatch(/0 passed tests/);
       expect(readFileSync(targetAbs, "utf8")).toBe(original);
@@ -533,4 +536,97 @@ describe.skip("all skipped like skipIf(!HAS_BIN)", () => {
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 60_000);
+
+  it("restores mutated source and rebuilt artifact and reports runner-error (rc130) when process group receives SIGINT (Ctrl-C)", async (ctx) => {
+    if (process.platform === "win32") {
+      ctx.skip("POSIX process-group SIGINT semantics differ on Windows");
+      return;
+    }
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-pgid-sigint-"));
+    try {
+      const targetRel = "src/rule.js";
+      const targetAbs = join(root, targetRel);
+      const artifactAbs = join(root, "dist.txt");
+      const markerAbs = join(root, "mutant-running.flag");
+      mkdirSync(join(root, "src"), { recursive: true });
+      const original = "export const value = 'ORIGINAL';\n";
+      writeFileSync(targetAbs, original, "utf8");
+
+      const rebuildScript = join(root, "rebuild.mjs");
+      writeFileSync(rebuildScript, `import { readFileSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(artifactAbs)}, readFileSync(${JSON.stringify(targetAbs)}, "utf8"));
+`, "utf8");
+
+      // Baseline exits 0 quickly; mutant run writes marker file and sleeps 5s so we can SIGINT the process group mid-flight.
+      const slowTest = join(root, "test-slow.mjs");
+      writeFileSync(slowTest, `import { readFileSync, writeFileSync } from "node:fs";
+const src = readFileSync(${JSON.stringify(artifactAbs)}, "utf8");
+if (src.includes("ORIGINAL")) process.exit(0);
+writeFileSync(${JSON.stringify(markerAbs)}, "running", "utf8");
+setTimeout(() => process.exit(1), 5000);
+`, "utf8");
+
+      const manifest = join(root, "pgid-sigint.json");
+      writeFileSync(manifest, JSON.stringify([{
+        id: "fx-pgid-sigint",
+        file: targetRel,
+        anchor: "ORIGINAL",
+        replacement: "MUTANT",
+        rebuild: true,
+        rebuildCmd: ["$NODE", rebuildScript],
+        testCmd: ["$NODE", slowTest],
+      }]));
+
+      // Spawn in its own process group (detached: true) to mirror terminal Ctrl-C (kill -INT -<pgid>).
+      const child = spawn(NODE, [join(REPO, "scripts/mutation-pins.mjs"), "--root", root, "--manifest", manifest, "--json"], {
+        cwd: REPO,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout?.on("data", (d) => { stdout += d.toString("utf8"); });
+      child.stderr?.on("data", (d) => { stderr += d.toString("utf8"); });
+
+      // Wait until the mutant test is actively running (so targetAbs & artifactAbs are both mutated).
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        try {
+          if (readFileSync(markerAbs, "utf8") === "running") break;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      expect(readFileSync(targetAbs, "utf8")).toContain("MUTANT");
+      expect(readFileSync(artifactAbs, "utf8")).toContain("MUTANT");
+
+      // Send SIGINT to the entire process group (-child.pid), just like Ctrl-C in a foreground terminal.
+      process.kill(-child.pid!, "SIGINT");
+
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) => {
+        child.on("close", (code, signal) => resolveExit({ code, signal }));
+      });
+      expect(exit.signal, stdout + stderr).toBeNull();
+      expect(exit.code, stdout + stderr).toBe(130);
+      expect(readFileSync(targetAbs, "utf8")).toBe(original);
+      expect(readFileSync(artifactAbs, "utf8")).toBe(original);
+
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({
+        gate: "G5",
+        ok: false,
+        killed: 0,
+        interrupted_signal: "SIGINT",
+      });
+      expect(report.pins[0]).toMatchObject({
+        id: "fx-pgid-sigint",
+        status: "runner-error",
+        ok: false,
+        signal: "SIGINT",
+        restored: true,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 30_000);
 });

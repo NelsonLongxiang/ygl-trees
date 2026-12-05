@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll, afterAll, vi } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 import * as http from "node:http";
@@ -9,6 +9,8 @@ import { serveMcpHttp } from "../src/mcp.js";
 // 无副作用；READ_ROUTES 全表扫——新加的项目域读路由若漏透传，本文件变红。
 
 const ROOT = process.cwd();
+const BUNDLE_BIN = join(ROOT, "dist/bundle/bin.cjs");
+const BIN = existsSync(BUNDLE_BIN) ? BUNDLE_BIN : join(ROOT, "dist/apps/cli/src/bin.js");
 let home = "";
 let server: http.Server | null = null;
 let port = 0;
@@ -18,7 +20,7 @@ const environment: Record<string, string> = {};
 
 function boot(args: string[], session: string) {
   const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
-  const r = spawnSync(process.execPath, [join(ROOT, "dist/apps/cli/src/bin.js"), ...args], {
+  const r = spawnSync(process.execPath, [BIN, ...args], {
     env: { ...environment, YGL_SESSION: session },
     encoding: "utf8",
   });
@@ -57,7 +59,7 @@ describe("#260 read routes pass explicit project through", () => {
   beforeAll(async () => {
     mkdirSync(join(ROOT, "tmp"), { recursive: true });
     home = mkdtempSync(join(ROOT, "tmp/mcp-260-"));
-    oldEnv = process.env; oldArgv = process.argv[1]; process.argv[1] = join(ROOT, "dist/apps/cli/src/bin.js");
+    oldEnv = process.env; oldArgv = process.argv[1]; process.argv[1] = BIN;
     environment.YGL_HOME = home; environment.YGL_DB_URL = ""; environment.YGL_NO_UPDATE_CHECK = "1";
     process.env = environment as any;
     boot(["db", "init"], "s-setup");

@@ -160,7 +160,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "384c338183a49f5f8377c30bf2346a798fe08ba27429a7856d569a1ce523fdc1",
+      "sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
       "role": "gate"
     },
     {
@@ -1695,6 +1695,14 @@
       "reason": "#96 PR#356 rework: signal-killed->runner-error, pre-baseline rebuild + Vitest numPassedTests>0 check, drop dead onSignal",
       "actor": "longxiang",
       "at": "2026-12-04T23:26:41.190Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "384c338183a49f5f8377c30bf2346a798fe08ba27429a7856d569a1ce523fdc1",
+      "new_sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "reason": "#96 PR#356 r3: restore SIGINT/SIGTERM process-group recovery with async spawn and record vitest_entry",
+      "actor": "t",
+      "at": "2026-12-05T08:15:48.964Z"
     }
   ],
   "kind": "engine",
