@@ -97,16 +97,41 @@ describe.skipIf(!readFileSync(SCRIPT, "utf8").includes("--audit"))("#37 meta-too
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }, 180_000);
 
-  it("#37 item 4: --reregister without actor and no git user.name → rc2", () => {
-    // 用临时 HOME 断掉 git config，验证 actor 缺失被拒
-    const r = spawnSync(process.execPath, [SCRIPT, "--reregister", "scripts/meta-tooling.mjs", "--reason", "probe"], {
-      encoding: "utf8",
-      env: { ...process.env, YGL_META_ROOT: REPO, HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/nonexistent" },
-      timeout: 30_000,
-    });
-    // 无漂移时先报 "nothing to re-register"（rc2）；有漂移时应报 actor 缺失（rc2）
-    expect(r.status).toBe(2);
-    expect((r.stdout || "") + (r.stderr || "")).toMatch(/actor|no drift|nothing to re-register/);
+  it("#37 item 4: --reregister without actor and no git user.name → rc2 (temp repo; the real verify/meta.json is never written)", () => {
+    // 在临时目录里造「登记文件有漂移」的确定场景，并断开全部 git 配置：缺 actor 必须被拒，且账本不被写入。
+    // （曾对真仓 REPO 运行：仓内有 user.name 且文件有漂移时，会真的往 verify/meta.json 写一条 probe 登记。）
+    const { mkdirSync } = require("node:fs") as typeof import("node:fs");
+    const root = mkdtempSync(join(tmpdir(), "ygl-item4-"));
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    mkdirSync(join(root, "verify"), { recursive: true });
+    const sha = (txt: string) => require("node:crypto").createHash("sha256").update(txt).digest("hex");
+    const path = "scripts/m.mjs";
+    writeFileSync(join(root, path), "edited" + String.fromCharCode(10));
+    const metaPath = join(root, "verify", "meta.json");
+    writeFileSync(metaPath, JSON.stringify({
+      meta_index_version: 2, orchestration: [],
+      tooling: [{ path, role: "gate", sha256: sha("registered" + String.fromCharCode(10)) }],
+      reregistrations: [],
+    }, null, 2));
+    const before = readFileSync(metaPath, "utf8");
+    const noGit = {
+      ...process.env, YGL_META_ROOT: root, HOME: "/nonexistent",
+      GIT_CONFIG_GLOBAL: "/nonexistent", GIT_CONFIG_SYSTEM: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CEILING_DIRECTORIES: resolve(root, ".."),
+    };
+    const realBefore = readFileSync(join(REPO, "verify", "meta.json"), "utf8");
+    // ① 有漂移、无 --actor、无 git 身份 → rc2 点名 actor，账本原样
+    const r = spawnSync(process.execPath, [SCRIPT, "--reregister", path, "--reason", "probe"], { encoding: "utf8", env: noGit, timeout: 30_000 });
+    expect(r.status, (r.stdout || "") + (r.stderr || "")).toBe(2);
+    expect((r.stdout || "") + (r.stderr || "")).toMatch(/actor/);
+    expect(readFileSync(metaPath, "utf8")).toBe(before);
+    // ② 同一场景带 --actor → rc0，登记只写进临时仓的账本（对照：写入确实发生在 YGL_META_ROOT）
+    const r2 = spawnSync(process.execPath, [SCRIPT, "--reregister", path, "--reason", "probe", "--actor", "t"], { encoding: "utf8", env: noGit, timeout: 30_000 });
+    expect(r2.status, (r2.stdout || "") + (r2.stderr || "")).toBe(0);
+    expect(JSON.parse(readFileSync(metaPath, "utf8")).reregistrations).toHaveLength(1);
+    // 真仓账本未被碰
+    expect(readFileSync(join(REPO, "verify", "meta.json"), "utf8")).toBe(realBefore);
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }, 60_000);
 
   it("#37 dead-code regression: --against-git actually executes (unrecorded transition → rc1)", () => {
