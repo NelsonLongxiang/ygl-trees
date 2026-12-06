@@ -1,14 +1,14 @@
 /**
- * #205 S4 (Slice 3) real-PostgreSQL acceptance suite:
- *  - `verify pack register|list|show|retire` over Central PG (bundled CLI, Schema v19 `verifier_packs`)
+ * #205 S4 (Slice 3–4) real-PostgreSQL acceptance suite:
+ *  - `verify pack register|list|show|resolve|retire` over Central PG (bundled CLI, Schema v19 `verifier_packs`)
  *  - `verify instance create --require-registered-pack` over Central PG (live `--keys` trust check,
- *    digest/engine pins, retired pack/key refusal, and unified #366 D3 owner active quota)
+ *    digest/engine/spec pins, retired pack/key refusal, and unified #366 D3 owner active quota)
  *  - Zero SQLite residue, zero password leakage, DB-free `verify pack discover` isolation
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { pgTargetHash } from "../../../core/database/src/pg-workspace";
@@ -273,6 +273,101 @@ describe.skipIf(!adminUrl)("#205 S4 central PG verifier pack registry & bound in
     ], 2);
     expect(afterRet.json.reason).toBe("retired");
 
+    expect(existsSync(join(home, "workspace.db"))).toBe(false);
+    expect(existsSync(join(home, "verify"))).toBe(false);
+  }, 60000);
+
+  it("Central PG CLI E2E: verify pack resolve & bound instance --expect-spec pinning", async () => {
+    const url = await seedMigratedPg("resolve");
+    const subRoot = join(root, "resolve-suite");
+    const home = join(subRoot, "home");
+    mkdirSync(home, { recursive: true });
+
+    const goodKey = makeKeyTable(61);
+    const retiredKey = makeKeyTable(61, "2026-12-06T00:00:00Z");
+    const keysFile = join(subRoot, "keys.json");
+    const retiredKeysFile = join(subRoot, "keys-retired.json");
+    writeFileSync(keysFile, JSON.stringify(goodKey.table, null, 2));
+    writeFileSync(retiredKeysFile, JSON.stringify(retiredKey.table, null, 2));
+
+    const mainSpec = '{"pg_spec":"main-v1"}';
+    const auditSpec = '{"pg_spec":"audit-v1"}';
+    const mainSha = sha256(mainSpec);
+    const auditSha = sha256(auditSpec);
+    const multiDir = join(subRoot, "multi-pack");
+    mkdirSync(join(multiDir, "specs"), { recursive: true });
+    writeFileSync(join(multiDir, "specs", "audit.json"), auditSpec);
+    const { manifestSha } = writePackDir(
+      multiDir,
+      mainSpec,
+      {
+        specs: [
+          { name: "main", spec_id: "spec_pg_main", spec_version: 1, sha256: mainSha, file: "specs/main.json" },
+          { name: "audit", spec_id: "spec_pg_audit", spec_version: 1, sha256: auditSha, file: "specs/audit.json" },
+        ],
+        nodes: [
+          { id: "root", spec: "main" },
+          { id: "audit", spec: "audit", after: ["root"] },
+        ],
+      },
+      goodKey.seed
+    );
+    cli(url, home, ["verify", "pack", "register", multiDir, "--keys", keysFile], 0);
+
+    const projDir = join(subRoot, "proj-pack");
+    writePackDir(projDir, '{"pg_proj":1}', { pack: "@pg-app/ygl-v-gate", version: "1.0.0" }, goodKey.seed);
+    cli(url, home, ["verify", "pack", "register", projDir, "--keys", keysFile], 0);
+
+    // 1. Signed resolve with full manifest verification + repeatable --expect-spec -> rc=0
+    const resOk = cli(url, home, [
+      "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+      "--keys", keysFile,
+      "--manifest", multiDir,
+      "--target", "git:org/any-pg-repo",
+      "--expect-manifest", manifestSha,
+      "--expect-engine", "0.130.0",
+      "--expect-spec", `main=${mainSha}`,
+      "--expect-spec", `audit=${auditSha}`,
+    ], 0);
+    expect(resOk.json.ok).toBe(true);
+    expect(resOk.json.checks.manifest_verified).toBe(true);
+    expect(resOk.json.checks.expected_specs).toEqual(["audit", "main"]);
+
+    // 2. Tampered manifest, retired key, mismatched spec sha, cross-project target, unregistered pack
+    const tampered = join(subRoot, "tampered.json");
+    writeFileSync(tampered, JSON.stringify({ ...JSON.parse(readFileSync(join(multiDir, "pack.json"), "utf8")), engine: "9.9.9" }));
+    expect(cli(url, home, ["verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0", "--keys", keysFile, "--manifest", tampered], 2).json.reason).toBe("digest_mismatch");
+    expect(cli(url, home, ["verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0", "--keys", retiredKeysFile], 2).json.reason).toBe("untrusted");
+    expect(cli(url, home, ["verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0", "--keys", keysFile, "--expect-spec", `audit=${"f".repeat(64)}`], 2).json.reason).toBe("digest_mismatch");
+    expect(cli(url, home, ["verify", "pack", "resolve", "@pg-app/ygl-v-gate@1.0.0", "--keys", keysFile, "--target", "git:org/other-app"], 2).json.reason).toBe("cross_project");
+    expect(cli(url, home, ["verify", "pack", "resolve", "@pg-app/ygl-v-missing@1.0.0", "--keys", keysFile], 1).json.reason).toBe("not_registered");
+
+    // 3. Bound instance create with --expect-spec on Central PG: mismatch refuses (rc=2, zero writes), match succeeds
+    const badInst = cli(url, home, [
+      "verify", "instance", "create",
+      "--pack", "ygl-v-core-aggregate@1.0.0",
+      "--target", "git:org/pg-bound-spec",
+      "--owner", "alice",
+      "--require-registered-pack",
+      "--keys", keysFile,
+      "--expect-spec", `main=${mainSha}`,
+      "--expect-spec", `audit=${"0".repeat(64)}`,
+    ], 2);
+    expect(badInst.json.reason).toBe("digest_mismatch");
+    expect(cli(url, home, ["verify", "instance", "list"], 0).json).toHaveLength(0);
+
+    const okInst = cli(url, home, [
+      "verify", "instance", "create",
+      "--pack", "ygl-v-core-aggregate@1.0.0",
+      "--target", "git:org/pg-bound-spec",
+      "--owner", "alice",
+      "--require-registered-pack",
+      "--keys", keysFile,
+      "--expect-spec", `main=${mainSha}`,
+      "--expect-spec", `audit=${auditSha}`,
+    ], 0);
+    expect(okInst.json.pack_manifest_sha256).toBe(manifestSha);
+    expect(cli(url, home, ["verify", "instance", "list"], 0).json).toHaveLength(1);
     expect(existsSync(join(home, "workspace.db"))).toBe(false);
     expect(existsSync(join(home, "verify"))).toBe(false);
   }, 60000);

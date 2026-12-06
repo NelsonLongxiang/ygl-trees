@@ -190,7 +190,7 @@ ${paint(C.bold, "verify", color)}      spec validator (M13): material → spec �
   export <spec-id> --portable [--out <f>]  self-contained frozen bundle; content-hash checked on import
   import <file.yglverify.json>        restore spec_id/spec_version/as_of; repeat → rc0 duplicate:true, conflicting bytes → rc1
   report import <report.json>          import a sealed-run report (payload/binary/version checks)
-  instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--rev <r>] [--param k=v]... [--schedule manual|on-push|every:<N>m] [--draft] [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] | --allow-unsigned]
+  instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--rev <r>] [--param k=v]... [--schedule manual|on-push|every:<N>m] [--draft] [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]... | --allow-unsigned]
                                        register a verifier instance (registry row, content-addressed id; same binding → rc0 duplicate:true);
                                        unscoped ygl-v-* only for global packs, a project pack's scope must match its git target (#213); --require-registered-pack validates pack & live keys atomically (#205 S4)
   instance list [--owner] [--state] [--pack] [--scope <project|global>] | instance show <id> | instance retire <id> --reason <r>
@@ -198,7 +198,7 @@ ${paint(C.bold, "verify", color)}      spec validator (M13): material → spec �
                                        bridge one legacy-repo run (ygl-verifier-latest/1, SQLite only, #207)
   pack lint|inspect|discover [<path>] [--dir <dir>]... [--keys <file>] [--require-signed] [--target <kind:ref>] [--scope <s>] [--tag <axis=val>]...
                                        read-only pure-data pack linter, Ed25519 signature check & discovery (DB-free, #205 S4)
-  pack register <path> --keys <file> [--allow-unsigned] [--note <text>] | pack list [--scope] [--state] [--signature-status] [--tag <axis=val>]... | pack show <name@ver> | pack retire <name@ver> --reason <r>
+  pack register <path> --keys <file> [--allow-unsigned] [--note <text>] | pack list [--scope] [--state] [--signature-status] [--tag <axis=val>]... | pack show <name@ver> | pack resolve <name@ver> --keys <file> [--manifest <path>] [--target <kind:ref>] [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]... | pack retire <name@ver> --reason <r>
                                        immutable pack registry on SQLite & central PG (Schema v19, #205 S4)
   lease claim|renew|release <id> --holder <h> --op-id <op> [--generation <n>] [--ttl <1..3600>]
                                        central PG fencing leases (#205 S2; PG only)
@@ -577,7 +577,7 @@ export async function main(argv: string[]): Promise<number> {
   const PACK_READONLY_SUBS = ["lint", "inspect", "discover"];
   const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "retire", "state", "patrol", "retention"].includes(args._[2] || "");
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
-  const PG_VERIFY_PACK = group === "verify" && action === "pack" && ["register", "list", "show", "retire"].includes(args._[2] || "");
+  const PG_VERIFY_PACK = group === "verify" && action === "pack" && ["register", "list", "show", "resolve", "retire"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK;
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
@@ -585,7 +585,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import (no --eval, no cond --due, no search/timeline) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import (no --eval, no cond --due, no search/timeline) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -1165,14 +1165,14 @@ export function generateLlmsManifest(): string {
       ["verify list --unarchived", "runs that exist but were never archived"],
       ["verify prune [--repo <verifier-repo>]… [--keep-last N] [--keep-flips N] [--keep-runs-in <file|dir>]… [--min-age-minutes M] [--apply]", "retention for reports/archives/snapshots: keeps recent, verdict flips, first of each version, pinned and young runs; --repo cleans verifier repos (pins from work/results + ledger, newest self-check history per case); dry run unless --apply (#222)"],
       ["verify pack lint|inspect|discover [<path>] [--dir <dir>]… [--keys <file>] [--require-signed] [--target <kind:ref>] [--scope <s>] [--tag <axis=val>]…", "read-only pure-data ygl-verifier-pack/1 linter, spec digest & Ed25519 signature verifier, and pack discovery (DB-free, #205 S4)"],
-      ["verify pack register <path> --keys <file> [--allow-unsigned] [--note <text>] | list [--scope <s>] [--state active|retired] [--signature-status unsigned|verified] [--tag <axis=val>]… | show <name@ver> | retire <name@ver> --reason <r>", "immutable pack registry on SQLite & central PG with Ed25519 verification (#205 S4)"],
+      ["verify pack register <path> --keys <file> [--allow-unsigned] [--note <text>] | list [--scope <s>] [--state active|retired] [--signature-status unsigned|verified] [--tag <axis=val>]… | show <name@ver> | resolve <name@ver> --keys <file> [--manifest <path>] [--target <kind:ref>] [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]… [--allow-unsigned] | retire <name@ver> --reason <r>", "immutable pack registry & fail-closed resolution on SQLite & central PG with Ed25519 + spec-pin verification (#205 S4)"],
       ["verify self-check", "recursive gate: canonical vectors → corpus digest → shapes → corpus cases → archives"],
       ["verify example [--checker <type>]", "corpus-derived candidates for the seven checker types (null ops included)"],
       ["verify meta [<repo>]", "verifier-repo admission rules R1-R3 (charter §4.1; rc mirrors verdict)"],
       ["verify probe --matrix [--target <sealed>] [--only <probe>]", "16-probe union as review evidence (charter §4.3; offline RFC8032 seeds)"],
       ["verify lint-candidates <file> [--text <material>] [--reviews <file>]", "shape + clause-coverage + review-pairing check without consuming spec_version"],
       ["verify collect archive <file.tgz> --out <snapshot.sqlite> [--max-entries N] [--max-bytes N] [--max-path N]", "read-only, deterministic tar/tgz observations → a new SQLite snapshot (archive_entries / archive_errors / archive_meta; contract 1.3, #80)"],
-      ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] | --allow-unsigned]", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213); --require-registered-pack enforces registered pack, live key trust & owner active quota atomically (#205 S4)"],
+      ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]… | --allow-unsigned]", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213); --require-registered-pack enforces registered pack, live key trust, spec pins & owner active quota atomically (#205 S4)"],
       ["verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r>", "registry reads with last run and scope; retire keeps the row readable"],
       ["verify instance state <id> --to <state> --reason <r> [--owner <who>] | patrol [--apply] | retention [--persist|--apply --plan-sha <sha>]", "S3 lifecycle transitions, owner active quota enforcement, and persisted keep-set reclamation (#205 S3)"],
       ["verify instance import-latest <latest.json> --owner <who>", "record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true; SQLite only) (#207)"],

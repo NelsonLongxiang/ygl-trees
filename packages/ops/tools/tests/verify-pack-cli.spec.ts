@@ -9,7 +9,7 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   fingerprintOfRawPublicKey,
@@ -127,9 +127,12 @@ describe("#205 S4 Slice 3 preflight (I/O-free rc=2)", () => {
     expect(instancePreflight(["create"], { ...baseInst, "allow-unsigned": true })).toMatch(/only applies with --require-registered-pack/);
     expect(instancePreflight(["create"], { ...baseInst, "expect-manifest": "a".repeat(64) })).toMatch(/only applies with --require-registered-pack/);
     expect(instancePreflight(["create"], { ...baseInst, "expect-engine": "0.130.0" })).toMatch(/only applies with --require-registered-pack/);
+    expect(instancePreflight(["create"], { ...baseInst, "expect-spec": `main=${"a".repeat(64)}` })).toMatch(/only applies with --require-registered-pack/);
     expect(instancePreflight(["create"], { ...baseInst, "require-registered-pack": "yes", keys: "k.json" })).toMatch(/takes no value/);
     expect(instancePreflight(["create"], { ...baseInst, "require-registered-pack": true, keys: "k.json", "expect-manifest": "bad" })).toMatch(/64 hex/);
     expect(instancePreflight(["create"], { ...baseInst, "require-registered-pack": true, keys: "k.json", "expect-engine": "1.2" })).toMatch(/MAJOR\.MINOR\.PATCH/);
+    expect(instancePreflight(["create"], { ...baseInst, "require-registered-pack": true, keys: "k.json", "expect-spec": `main=${"a".repeat(64)}` })).toBeNull();
+    expect(instancePreflight(["create"], { ...baseInst, "require-registered-pack": true, keys: "k.json", "expect-spec": "main=bad" })).toMatch(/64 hex/);
   });
 
   it.skipIf(!existsSync(BIN))("refuses missing --keys on pack register & bound instance create with rc=2 BEFORE DB open", () => {
@@ -504,6 +507,305 @@ describe("#205 S4 Slice 3 bundled CLI E2E (SQLite): pack registry & bound instan
       ]);
       expect(compat.status).toBe(0);
       expect(JSON.parse(compat.stdout).pack).toBe("ygl-v-pr-gate");
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
+describe("#205 S4 Slice 4 bundled CLI E2E (SQLite): verify pack resolve & --expect-spec pinning", () => {
+  it.skipIf(!existsSync(BIN))("refuses verify pack resolve / --expect-spec preflight errors with rc=2 BEFORE DB open", () => {
+    mkdirSync(join(ROOT, "tmp"), { recursive: true });
+    const empty = mkdtempSync(join(ROOT, "tmp/s4-cli-res-pre-"));
+    try {
+      const r1 = runCli(empty, ["verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0", "--json"]);
+      expect(r1.status).toBe(2);
+      expect(JSON.parse(r1.stdout).error).toMatch(/requires --keys/);
+      expect(readdirSync(empty)).toEqual([]);
+
+      const r2 = runCli(empty, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", "k.json",
+        "--expect-spec", "main=not-a-sha",
+        "--json",
+      ]);
+      expect(r2.status).toBe(2);
+      expect(JSON.parse(r2.stdout).error).toMatch(/64 hex/);
+      expect(readdirSync(empty)).toEqual([]);
+
+      const r3 = runCli(empty, [
+        "verify", "instance", "create",
+        "--pack", "ygl-v-core-aggregate@1.0.0",
+        "--target", "git:org/repo",
+        "--owner", "alice",
+        "--expect-spec", `main=${"a".repeat(64)}`,
+        "--json",
+      ]);
+      expect(r3.status).toBe(2);
+      expect(JSON.parse(r3.stdout).error).toMatch(/only applies with --require-registered-pack/);
+      expect(readdirSync(empty)).toEqual([]);
+    } finally {
+      rmSync(empty, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it.skipIf(!existsSync(BIN))("resolves signed/unsigned packs with manifest re-verification, key trust, scope, and --expect-spec pins", () => {
+    mkdirSync(join(ROOT, "tmp"), { recursive: true });
+    const dir = mkdtempSync(join(ROOT, "tmp/s4-cli-res-"));
+    const home = join(dir, "home");
+    try {
+      expect(runCli(home, ["db", "init", "--json"]).status).toBe(0);
+
+      const goodKey = makeKeyTable(51);
+      const retiredKey = makeKeyTable(51, "2026-12-06T00:00:00Z");
+      const otherKey = makeKeyTable(52);
+      const keysFile = join(dir, "keys.json");
+      const retiredKeysFile = join(dir, "keys-retired.json");
+      const otherKeysFile = join(dir, "keys-other.json");
+      writeFileSync(keysFile, JSON.stringify(goodKey.table, null, 2));
+      writeFileSync(retiredKeysFile, JSON.stringify(retiredKey.table, null, 2));
+      writeFileSync(otherKeysFile, JSON.stringify(otherKey.table, null, 2));
+
+      // Multi-spec signed global pack
+      const mainSpec = '{"rule":"main-v1"}';
+      const secSpec = '{"rule":"sec-v1"}';
+      const mainSha = sha256(mainSpec);
+      const secSha = sha256(secSpec);
+      const globalDir = join(dir, "global-multi");
+      mkdirSync(join(globalDir, "specs"), { recursive: true });
+      writeFileSync(join(globalDir, "specs", "sec.json"), secSpec);
+      const { manifestSha: globalManifestSha } = writePackDir(
+        globalDir,
+        mainSpec,
+        {
+          specs: [
+            { name: "main", spec_id: "spec_main_1", spec_version: 1, sha256: mainSha, file: "specs/main.json" },
+            { name: "sec", spec_id: "spec_sec_1", spec_version: 2, sha256: secSha, file: "specs/sec.json" },
+          ],
+          nodes: [
+            { id: "root", spec: "main" },
+            { id: "sec", spec: "sec", after: ["root"] },
+          ],
+        },
+        goodKey.seed
+      );
+      expect(runCli(home, ["verify", "pack", "register", globalDir, "--keys", keysFile, "--json"]).status).toBe(0);
+
+      // Signed project pack
+      const projDir = join(dir, "proj-signed");
+      writePackDir(projDir, '{"p":1}', { pack: "@demo-repo/ygl-v-gate", version: "1.0.0" }, goodKey.seed);
+      expect(runCli(home, ["verify", "pack", "register", projDir, "--keys", keysFile, "--json"]).status).toBe(0);
+
+      // Unsigned local pack
+      const unsignedDir = join(dir, "local-unsigned");
+      const { manifestSha: unsignedManifestSha } = writePackDir(unsignedDir, '{"u":1}', {
+        pack: "@local-app/ygl-v-dev",
+        version: "1.0.0",
+      });
+      expect(runCli(home, ["verify", "pack", "register", unsignedDir, "--allow-unsigned", "--json"]).status).toBe(0);
+
+      // 1. Signed resolve happy path with full manifest Ed25519 re-verification + all pins
+      const resOk = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--manifest", globalDir,
+        "--target", "git:org/any-repo",
+        "--expect-manifest", globalManifestSha,
+        "--expect-engine", "0.130.0",
+        "--expect-spec", `main=${mainSha}`,
+        "--expect-spec", `sec=${secSha}`,
+        "--json",
+      ]);
+      expect(resOk.status).toBe(0);
+      const okPayload = JSON.parse(resOk.stdout);
+      expect(okPayload.ok).toBe(true);
+      expect(okPayload.pack.manifest_sha256).toBe(globalManifestSha);
+      expect(okPayload.checks).toEqual({
+        require_signed: true,
+        key_table: true,
+        manifest_verified: true,
+        target: "git:org/any-repo",
+        expected_manifest: true,
+        expected_engine: true,
+        expected_specs: ["main", "sec"],
+      });
+
+      // Human output mode succeeds and mentions resolved + manifest verified
+      const resHuman = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--manifest", join(globalDir, "pack.json"),
+        "--expect-spec", `main=${mainSha}`,
+      ]);
+      expect(resHuman.status).toBe(0);
+      expect(resHuman.stdout).toMatch(/verifier pack resolved: ygl-v-core-aggregate@1\.0\.0/);
+      expect(resHuman.stdout).toMatch(/\[manifest verified\]/);
+
+      // 2. Tampered local --manifest rejected (rc=2, digest_mismatch)
+      const tamperedManifest = join(dir, "tampered-pack.json");
+      const origDoc = { ...JSON.parse(readFileSync(join(globalDir, "pack.json"), "utf8")), engine: "9.9.9" };
+      writeFileSync(tamperedManifest, JSON.stringify(origDoc, null, 2));
+      const resTampered = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--manifest", tamperedManifest,
+        "--json",
+      ]);
+      expect(resTampered.status).toBe(2);
+      expect(JSON.parse(resTampered.stdout).reason).toBe("digest_mismatch");
+
+      // 3. Retired / untrusted signing key rejected (rc=2, untrusted)
+      const resRetiredKey = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", retiredKeysFile,
+        "--manifest", globalDir,
+        "--json",
+      ]);
+      expect(resRetiredKey.status).toBe(2);
+      expect(JSON.parse(resRetiredKey.stdout).reason).toBe("untrusted");
+
+      const resOtherKey = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", otherKeysFile,
+        "--json",
+      ]);
+      expect(resOtherKey.status).toBe(2);
+      expect(JSON.parse(resOtherKey.stdout).reason).toBe("untrusted");
+
+      // 4. Mismatched --expect-manifest, --expect-engine, and --expect-spec (bad sha & unknown spec) -> rc=2 digest_mismatch
+      const resBadManifestPin = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--expect-manifest", "0".repeat(64),
+        "--json",
+      ]);
+      expect(resBadManifestPin.status).toBe(2);
+      expect(JSON.parse(resBadManifestPin.stdout).reason).toBe("digest_mismatch");
+
+      const resBadEnginePin = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--expect-engine", "0.129.0",
+        "--json",
+      ]);
+      expect(resBadEnginePin.status).toBe(2);
+      expect(JSON.parse(resBadEnginePin.stdout).reason).toBe("digest_mismatch");
+
+      const resBadSpecSha = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--expect-spec", `main=${mainSha}`,
+        "--expect-spec", `sec=${"f".repeat(64)}`,
+        "--json",
+      ]);
+      expect(resBadSpecSha.status).toBe(2);
+      expect(JSON.parse(resBadSpecSha.stdout).reason).toBe("digest_mismatch");
+
+      const resUnknownSpec = runCli(home, [
+        "verify", "pack", "resolve", "ygl-v-core-aggregate@1.0.0",
+        "--keys", keysFile,
+        "--expect-spec", `nonexistent=${mainSha}`,
+        "--json",
+      ]);
+      expect(resUnknownSpec.status).toBe(2);
+      expect(JSON.parse(resUnknownSpec.stdout).reason).toBe("digest_mismatch");
+
+      // 5. Project pack cross-project target rejected (rc=2, cross_project); matching repo passes
+      const resProjOk = runCli(home, [
+        "verify", "pack", "resolve", "@demo-repo/ygl-v-gate@1.0.0",
+        "--keys", keysFile,
+        "--target", "git:org/demo-repo",
+        "--json",
+      ]);
+      expect(resProjOk.status).toBe(0);
+
+      const resProjCross = runCli(home, [
+        "verify", "pack", "resolve", "@demo-repo/ygl-v-gate@1.0.0",
+        "--keys", keysFile,
+        "--target", "git:org/other-repo",
+        "--json",
+      ]);
+      expect(resProjCross.status).toBe(2);
+      expect(JSON.parse(resProjCross.stdout).reason).toBe("cross_project");
+
+      // 6. Unsigned pack: refused under --keys (rc=2, unsigned), accepted under --allow-unsigned + matching --manifest,
+      //    and STILL refused on tampered --manifest under --allow-unsigned (rc=2, digest_mismatch)!
+      const resUnsignedDenied = runCli(home, [
+        "verify", "pack", "resolve", "@local-app/ygl-v-dev@1.0.0",
+        "--keys", keysFile,
+        "--json",
+      ]);
+      expect(resUnsignedDenied.status).toBe(2);
+      expect(JSON.parse(resUnsignedDenied.stdout).reason).toBe("unsigned");
+
+      const resUnsignedOk = runCli(home, [
+        "verify", "pack", "resolve", "@local-app/ygl-v-dev@1.0.0",
+        "--allow-unsigned",
+        "--manifest", unsignedDir,
+        "--expect-manifest", unsignedManifestSha,
+        "--json",
+      ]);
+      expect(resUnsignedOk.status).toBe(0);
+      expect(JSON.parse(resUnsignedOk.stdout).checks.manifest_verified).toBe(true);
+
+      const resUnsignedTampered = runCli(home, [
+        "verify", "pack", "resolve", "@local-app/ygl-v-dev@1.0.0",
+        "--allow-unsigned",
+        "--manifest", tamperedManifest,
+        "--json",
+      ]);
+      expect(resUnsignedTampered.status).toBe(2);
+      expect(JSON.parse(resUnsignedTampered.stdout).reason).toBe("digest_mismatch");
+
+      // 7. Unregistered pack -> rc=1 not_registered; retired pack -> rc=2 retired
+      const resMiss = runCli(home, [
+        "verify", "pack", "resolve", "@demo-repo/ygl-v-missing@1.0.0",
+        "--keys", keysFile,
+        "--json",
+      ]);
+      expect(resMiss.status).toBe(1);
+      expect(JSON.parse(resMiss.stdout).reason).toBe("not_registered");
+
+      expect(runCli(home, ["verify", "pack", "retire", "@demo-repo/ygl-v-gate@1.0.0", "--reason", "eol", "--json"]).status).toBe(0);
+      const resRetired = runCli(home, [
+        "verify", "pack", "resolve", "@demo-repo/ygl-v-gate@1.0.0",
+        "--keys", keysFile,
+        "--json",
+      ]);
+      expect(resRetired.status).toBe(2);
+      expect(JSON.parse(resRetired.stdout).reason).toBe("retired");
+
+      // 8. verify instance create --require-registered-pack --expect-spec: mismatch refuses with rc=2 & zero DB writes; match succeeds
+      const instBadSpec = runCli(home, [
+        "verify", "instance", "create",
+        "--pack", "ygl-v-core-aggregate@1.0.0",
+        "--target", "git:org/repo-s4",
+        "--owner", "alice",
+        "--require-registered-pack",
+        "--keys", keysFile,
+        "--expect-spec", `main=${mainSha}`,
+        "--expect-spec", `sec=${"e".repeat(64)}`,
+        "--json",
+      ]);
+      expect(instBadSpec.status).toBe(2);
+      expect(JSON.parse(instBadSpec.stdout).reason).toBe("digest_mismatch");
+      expect(JSON.parse(runCli(home, ["verify", "instance", "list", "--json"]).stdout)).toHaveLength(0);
+
+      const instOkSpec = runCli(home, [
+        "verify", "instance", "create",
+        "--pack", "ygl-v-core-aggregate@1.0.0",
+        "--target", "git:org/repo-s4",
+        "--owner", "alice",
+        "--require-registered-pack",
+        "--keys", keysFile,
+        "--expect-spec", `main=${mainSha}`,
+        "--expect-spec", `sec=${secSha}`,
+        "--json",
+      ]);
+      expect(instOkSpec.status).toBe(0);
+      const created = JSON.parse(instOkSpec.stdout);
+      expect(created.pack_manifest_sha256).toBe(globalManifestSha);
+      expect(JSON.parse(runCli(home, ["verify", "instance", "list", "--json"]).stdout)).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
