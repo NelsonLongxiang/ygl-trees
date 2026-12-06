@@ -200,7 +200,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "235ecc0860543316e222ddaade499743407b45855c2013cfdc3174ba6ba3dc7f",
+      "sha256": "d14cf882424cb36cb56b31ef885b9724bc655206a7eaed54e81ed72d097b1d28",
       "role": "gate"
     },
     {
@@ -1732,6 +1732,22 @@
       "reason": "PR #378 rework: preventive scope, --warn-only pre-install, 259 usable MAX_PATH, full .pnpm scan",
       "actor": "longxiang",
       "at": "2026-12-06T19:42:08.919Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "235ecc0860543316e222ddaade499743407b45855c2013cfdc3174ba6ba3dc7f",
+      "new_sha256": "41d127d5fb80b1d9b832c16007bb2db10343dd924d60c41263ac16708aa55cda",
+      "reason": "#385: per-platform cold_start_ms baseline (by_platform + --platform) in ratchet.mjs",
+      "actor": "longxiang",
+      "at": "2026-12-06T20:37:02.663Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "41d127d5fb80b1d9b832c16007bb2db10343dd924d60c41263ac16708aa55cda",
+      "new_sha256": "d14cf882424cb36cb56b31ef885b9724bc655206a7eaed54e81ed72d097b1d28",
+      "reason": "#386 rework: refuse --write with foreign --platform (rc=2), merge master@df05989, clarify linux provenance",
+      "actor": "longxiang",
+      "at": "2026-12-06T22:13:15.958Z"
     }
   ],
   "kind": "engine",
