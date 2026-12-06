@@ -8,18 +8,40 @@
  * #178：每一步的**完整** stdout/stderr 落盘（不再只留末尾 150 字符），失败时保留工作目录
  * 与全部日志并把路径打进记录——G8 在 Windows 发版机失败过两次且失败行被截断，无法定根因。
  *
- * 用法：node scripts/post-release-check.mjs <version>   # 例 0.116.0
+ * 用法：node scripts/post-release-check.mjs <version> [--record <path>]   # 例 0.116.0
  */
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { join, resolve } from "node:path";
-import { openLog } from "./lib/run-log.mjs";
+import { dirname, join, resolve } from "node:path";
+import { hashFileSha256, needsCmdShim, openLog, sanitizeG8Env } from "./lib/run-log.mjs";
 
-const version = process.argv[2];
+const argv = process.argv.slice(2);
+let version = "";
+let recordPath = null;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === "--record") {
+    const val = argv[i + 1];
+    if (recordPath !== null || !val || val.startsWith("-")) {
+      console.error("usage: node scripts/post-release-check.mjs <version> [--record <path>]");
+      process.exit(2);
+    }
+    recordPath = resolve(val);
+    i++;
+  } else if (a.startsWith("-")) {
+    console.error(`post-release-check: unknown flag ${a}`);
+    process.exit(2);
+  } else if (!version) {
+    version = a;
+  } else {
+    console.error("usage: node scripts/post-release-check.mjs <version> [--record <path>]");
+    process.exit(2);
+  }
+}
 if (!version) {
-  console.error("usage: node scripts/post-release-check.mjs <version>");
+  console.error("usage: node scripts/post-release-check.mjs <version> [--record <path>]");
   process.exit(2);
 }
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: pathname keeps %7E1 (8.3 short name) / %20 — fileURLToPath decodes
@@ -39,7 +61,9 @@ function run(cmd, args, { cwd, env, logName, timeout = 45 * 60_000 } = {}) {
   const logFile = join(LOGS, logName);
   const fd = openLog(logFile); // #178: not "a" — MSYS bash cannot write to a Windows O_APPEND handle
   try {
-    const r = isWin
+    // #178: on Windows only batch shims (npm/pnpm/corepack/*.cmd) need `cmd /c`;
+    // native .exe binaries (node, git) spawn directly to avoid cmd /c double-quote stripping.
+    const r = needsCmdShim(cmd, isWin ? "win32" : process.platform)
       ? spawnSync("cmd", ["/c", cmd, ...args], { cwd, env, stdio: ["ignore", fd, fd], timeout })
       : spawnSync(cmd, args, { cwd, env, stdio: ["ignore", fd, fd], timeout });
     const bytes = (() => { try { return statSync(logFile).size; } catch { return 0; } })();
@@ -50,20 +74,15 @@ function run(cmd, args, { cwd, env, logName, timeout = 45 * 60_000 } = {}) {
 }
 
 /**
- * 克隆内跑 pnpm/git 用的**净化环境**（#178）：G8 常在 pnpm/宿主工具的 lifecycle 环境里被调用，
- * process.env 会带上 npm_lifecycle_event=dsh、npm_package_json=<别的仓>、PNPM_SCRIPT_SRC_DIR、
- * npm_config_user_agent 之类，以及宿主的 YGL_SESSION——它们会漏进被验证仓库的构建与测试，
- * 让「干净机器上能过」的链在这里红。这里只去掉属于**调用方工具链**的键，保留 PATH/HOME/TEMP 等。
+ * 每一步子进程用的**净化环境**（#178）：统一摘掉调用方工具链与工作区覆写键
+ * （npm_* / pnpm_* / PNPM_* / YGL_* / INIT_CWD / B8_TEST_PG_ADMIN_URL / B8_SQLITE_BASELINE_BIN），
+ * 防止宿主的 YGL_DB_URL 漏进 db init / verify meta 导致 rc=2，并按需绑定隔离 YGL_HOME。
  */
 const droppedEnv = new Set();
-function cloneEnv() {
-  const drop = /^(npm_|pnpm_|PNPM_|YGL_|INIT_CWD$)/i;
-  const e = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (drop.test(k)) droppedEnv.add(k);
-    else e[k] = v;
-  }
-  return e;
+function stepEnv(opts = {}) {
+  const { env, dropped } = sanitizeG8Env(process.env, opts);
+  for (const k of dropped) droppedEnv.add(k);
+  return env;
 }
 
 /** 失败时把日志尾部带回记录里（仅作摘要，完整日志在 logFile）。 */
@@ -85,6 +104,10 @@ function diagnostics() {
   diag.tag_exists = existsSync(tagDir);
   try { diag.tag_head = readFileSync(join(tagDir, ".git", "HEAD"), "utf8").trim(); } catch (e) { diag.tag_head = `unreadable (${e.code})`; }
   const bundleDir = join(tagDir, "dist", "bundle");
+  const binPath = join(bundleDir, "bin.cjs");
+  diag.dist_bundle_bin_exists = existsSync(binPath);
+  diag.dist_bundle_bin_bytes = (() => { try { return statSync(binPath).size; } catch { return null; } })();
+  diag.dist_bundle_bin_sha256 = hashFileSha256(binPath);
   try {
     diag.dist_bundle = readdirSync(bundleDir).map((f) => { try { return `${f}:${statSync(join(bundleDir, f)).size}`; } catch { return f; } });
   } catch (e) { diag.dist_bundle = `MISSING (${e.code})`; }
@@ -126,11 +149,11 @@ try {
   writeFileSync(join(WORK, "npm-install", "package.json"), JSON.stringify({ name: "post-release-probe", version: "0.0.0", private: true }, null, 2));
 
   step("npm-bootstrap", (rec) => {
-    const inst = run("npm", ["install", `ygl-trees@${version}`, "--no-fund", "--no-audit"], { cwd: join(WORK, "npm-install"), env: process.env, logName: "npm-install.log" });
+    const inst = run("npm", ["install", `ygl-trees@${version}`, "--no-fund", "--no-audit"], { cwd: join(WORK, "npm-install"), env: stepEnv({ keepNpmRegistry: true }), logName: "npm-install.log" });
     rec(inst.logFile); // #178: 先记账再判 rc——失败的命令也要留下日志路径
     must("npm install", inst);
     const home = join(WORK, "home");
-    const b = run(process.execPath, [join(WORK, "npm-install", "node_modules", "ygl-trees", "dist", "bundle", "bin.cjs"), "db", "init"], { env: { ...process.env, YGL_HOME: home }, logName: "db-init.log" });
+    const b = run(process.execPath, [join(WORK, "npm-install", "node_modules", "ygl-trees", "dist", "bundle", "bin.cjs"), "db", "init"], { env: stepEnv({ yglHome: home }), logName: "db-init.log" });
     rec(b.logFile);
     must("db init", b);
     return `npm install + db init rc0 (logs: npm-install.log, db-init.log)`;
@@ -138,13 +161,13 @@ try {
 
   step("tag-clone-test", (rec) => {
     const tagDir = join(WORK, "tag");
-    const c = run("git", ["clone", "-q", "-b", `v${version}`, "https://github.com/NelsonLongxiang/ygl-trees.git", tagDir], { env: process.env, logName: "git-clone.log" });
+    const c = run("git", ["clone", "-q", "-b", `v${version}`, "https://github.com/NelsonLongxiang/ygl-trees.git", tagDir], { env: stepEnv(), logName: "git-clone.log" });
     rec(c.logFile);
     must("tag clone", c);
-    const i = run("pnpm", ["install", "--frozen-lockfile"], { cwd: tagDir, env: cloneEnv(), logName: "tag-install.log" });
+    const i = run("pnpm", ["install", "--frozen-lockfile"], { cwd: tagDir, env: stepEnv(), logName: "tag-install.log" });
     rec(i.logFile);
     must("tag install", i);
-    const t = run("pnpm", ["test"], { cwd: tagDir, env: cloneEnv(), logName: "tag-test.log" });
+    const t = run("pnpm", ["test"], { cwd: tagDir, env: stepEnv(), logName: "tag-test.log" });
     rec(t.logFile); // 失败时这条才是要看的日志
     must("tag pnpm test", t);
     return `tag clone pnpm test rc0 (log: tag-test.log, ${t.bytes} bytes)`;
@@ -152,8 +175,15 @@ try {
 
   step("verify-meta", (rec) => {
     // #98 复核更正：真跑 CLI 面 `verify meta <tag-root>`（此前跑的是 meta-tooling --audit——面不对）
+    // #178: 隔离并初始化独立 YGL_HOME 且不继承 YGL_DB_URL——既防止宿主 PG 配置导致 rc=2，
+    // 也防止干净 runner 无 ~/.ygl-trees/ygl-trees.db 时 `verify meta` 报 no database 失败。
     const tagRoot = join(WORK, "tag");
-    const m = run(process.execPath, [join(tagRoot, "dist", "bundle", "bin.cjs"), "verify", "meta", tagRoot], { cwd: tagRoot, env: process.env, logName: "verify-meta.log" });
+    const tagBin = join(tagRoot, "dist", "bundle", "bin.cjs");
+    const verifyEnv = stepEnv({ yglHome: join(WORK, "verify-home") });
+    const vi = run(process.execPath, [tagBin, "db", "init"], { cwd: tagRoot, env: verifyEnv, logName: "verify-meta-init.log" });
+    rec(vi.logFile);
+    must("verify meta db init", vi);
+    const m = run(process.execPath, [tagBin, "verify", "meta", tagRoot], { cwd: tagRoot, env: verifyEnv, logName: "verify-meta.log" });
     rec(m.logFile);
     must("verify meta", m);
     return "CLI verify meta <tag-root> rc0";
@@ -178,10 +208,15 @@ try {
     work_dir: failed ? WORK : null,
     logs_dir: failed ? LOGS : null,
     diagnostics: diagFile,
-    // #178: 克隆内跑 pnpm 前被摘掉的调用方工具链键（可核对环境是否干净）
+    // #178: 各子步运行前被摘掉的调用方工具链与工作区覆写键（可核对环境是否干净）
     env_dropped: [...droppedEnv].sort(),
   };
-  console.log(JSON.stringify(record, null, 2));
+  const payload = JSON.stringify(record, null, 2);
+  if (recordPath) {
+    mkdirSync(dirname(recordPath), { recursive: true });
+    writeFileSync(recordPath, payload + "\n", "utf8");
+  }
+  console.log(payload);
   if (failed) {
     console.error(`\nG8: ${failed} step(s) failed — full stdout/stderr kept at ${LOGS}`);
     if (diagFile) console.error(`G8: failure snapshot at ${diagFile}`);
