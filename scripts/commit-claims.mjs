@@ -10,13 +10,13 @@
  *   ② 命令行 --allow <path>[,<path>] 显式豁免（发版区间跑批用，须在发布记录注明理由，可重复传入）；
  *   ③ 不含 / 的普通词不检查（避免英文句子误报）。
  *
- * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--json] [--record <file>]
+ * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-empty] [--json] [--record <file>]
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-const USAGE = "usage: node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--json] [--record <file>]";
+const USAGE = "usage: node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-empty] [--json] [--record <file>]";
 
 function normRule(raw) {
   return String(raw || "")
@@ -28,6 +28,7 @@ function parseCli(argv) {
   let root = null;
   let record = null;
   let asJson = false;
+  let allowEmpty = false;
   const allow = [];
   const positionals = [];
 
@@ -35,6 +36,10 @@ function parseCli(argv) {
     const a = argv[i];
     if (a === "--json") {
       asJson = true;
+      continue;
+    }
+    if (a === "--allow-empty") {
+      allowEmpty = true;
       continue;
     }
     if (a === "--root") {
@@ -73,6 +78,7 @@ function parseCli(argv) {
     root: root ?? ".",
     record,
     asJson,
+    allowEmpty,
     allow: [...new Set(allow)],
   };
 }
@@ -91,7 +97,7 @@ if (parsed.error) {
   process.exit(2);
 }
 
-const { target, root, record, asJson, allow } = parsed;
+const { target, root, record, asJson, allowEmpty, allow } = parsed;
 const git = (a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 function emit(payload, rc) {
@@ -129,11 +135,28 @@ try {
     : [git(["rev-parse", "--verify", `${target}^{commit}`]).trim()];
 } catch (err) {
   const msg = String(err?.stderr || err?.message || err).trim().split("\n")[0] || `invalid git ref: ${target}`;
-  emit({ gate: "G4", ok: false, target, commits: 0, allow, misses: [], exempted: [], error: msg, at: new Date().toISOString() }, 1);
+  emit({ gate: "G4", ok: false, target, commits: 0, allow, allow_empty: allowEmpty, misses: [], exempted: [], error: msg, at: new Date().toISOString() }, 2);
 }
 
 if (revs.length === 0) {
-  emit({ gate: "G4", ok: true, target, commits: 0, allow, misses: [], exempted: [], at: new Date().toISOString() }, 0);
+  if (!allowEmpty) {
+    emit(
+      {
+        gate: "G4",
+        ok: false,
+        target,
+        commits: 0,
+        allow,
+        allow_empty: false,
+        misses: [],
+        exempted: [],
+        error: "empty range: 0 commits matched (check ref order or pass --allow-empty if intentional)",
+        at: new Date().toISOString(),
+      },
+      2
+    );
+  }
+  emit({ gate: "G4", ok: true, target, commits: 0, allow, allow_empty: true, misses: [], exempted: [], at: new Date().toISOString() }, 0);
 }
 
 const topLevel = new Set(

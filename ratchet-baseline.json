@@ -22,7 +22,26 @@
       "value": 80,
       "tolerance_rel": 0.3,
       "measured_at": "2026-11-13T18:40:00.899Z",
-      "method": "warm2-min7-retry-once"
+      "method": "warm2-min7-retry-once",
+      "by_platform": {
+        "darwin": {
+          "value": 80,
+          "measured_at": "2026-11-13T18:40:00.899Z",
+          "method": "warm2-min7-retry-once"
+        },
+        "linux": {
+          "value": 80,
+          "measured_at": "2026-11-13T18:40:00.899Z",
+          "method": "warm2-min7-retry-once",
+          "provenance": "inherited from prior global baseline (80 ms); not yet written from Linux host"
+        },
+        "win32": {
+          "value": 101,
+          "measured_at": "2026-12-06T19:29:42.000Z",
+          "method": "warm2-min7-retry-once",
+          "provenance": "#385/#382 quiet Windows x64 Node v24.12.0 probes (101/98/95/93/93 ms)"
+        }
+      }
     }
   }
 }

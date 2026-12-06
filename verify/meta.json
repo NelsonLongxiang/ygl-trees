@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
+      "sha256": "9adacdfc6cac73a1d73e75ec64de8b7d5e80525a37a198869b70e0383d23e905",
       "role": "gate"
     },
     {
@@ -150,7 +150,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "30ea059915f92d6476bfe0cff362303c13d6b4847ee6991d6094872d56782e09",
+      "sha256": "0f2cdbe5ac6ceb55363e0462606b8059940eae095fa336012df7f68d110ecf78",
       "role": "gate"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "775bdaafec38942a810463206662efc6f7d993378691d325506a175836d12c6b",
+      "sha256": "74d95c6334463fa4c41d04bfcbaeb992c4e9b86fd15cecd8c1300da0925c0c73",
       "role": "gate"
     },
     {
@@ -200,7 +200,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "235ecc0860543316e222ddaade499743407b45855c2013cfdc3174ba6ba3dc7f",
+      "sha256": "d14cf882424cb36cb56b31ef885b9724bc655206a7eaed54e81ed72d097b1d28",
       "role": "gate"
     },
     {
@@ -1734,12 +1734,52 @@
       "at": "2026-12-06T19:42:08.919Z"
     },
     {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "235ecc0860543316e222ddaade499743407b45855c2013cfdc3174ba6ba3dc7f",
+      "new_sha256": "41d127d5fb80b1d9b832c16007bb2db10343dd924d60c41263ac16708aa55cda",
+      "reason": "#385: per-platform cold_start_ms baseline (by_platform + --platform) in ratchet.mjs",
+      "actor": "longxiang",
+      "at": "2026-12-06T20:37:02.663Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "30ea059915f92d6476bfe0cff362303c13d6b4847ee6991d6094872d56782e09",
+      "new_sha256": "0f2cdbe5ac6ceb55363e0462606b8059940eae095fa336012df7f68d110ecf78",
+      "reason": "#178: export sanitizeG8Env, needsCmdShim, and hashFileSha256 for G8 step isolation and Windows shim dispatch",
+      "actor": "longxiang",
+      "at": "2026-12-06T21:20:32.355Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "775bdaafec38942a810463206662efc6f7d993378691d325506a175836d12c6b",
+      "new_sha256": "74d95c6334463fa4c41d04bfcbaeb992c4e9b86fd15cecd8c1300da0925c0c73",
+      "reason": "#178: sanitize env on all G8 steps (prevent YGL_DB_URL/YGL_HOME/B8 leaks), init isolated verify-home, restrict Windows cmd /c to batch shims, add --record and bin sha256 diagnostics",
+      "actor": "longxiang",
+      "at": "2026-12-06T21:20:32.395Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "41d127d5fb80b1d9b832c16007bb2db10343dd924d60c41263ac16708aa55cda",
+      "new_sha256": "d14cf882424cb36cb56b31ef885b9724bc655206a7eaed54e81ed72d097b1d28",
+      "reason": "#386 rework: refuse --write with foreign --platform (rc=2), merge master@df05989, clarify linux provenance",
+      "actor": "longxiang",
+      "at": "2026-12-06T22:13:15.958Z"
+    },
+    {
       "path": "scripts/commit-claims.mjs",
       "old_sha256": "a294c538f1729eb6f7b7ce8d3f8dfb48d9938c6d1a1f9e5cd6694cfe3eb83250",
       "new_sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
       "reason": "#96 G4: harden commit-claims flag/empty-range/invalid-ref handling and add auditable --json/--record evidence output",
       "actor": "longxiang",
       "at": "2026-12-06T22:22:29.290Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
+      "new_sha256": "9adacdfc6cac73a1d73e75ec64de8b7d5e80525a37a198869b70e0383d23e905",
+      "reason": "#96 G4 rework: fail closed (rc=2) on empty/reversed range unless --allow-empty, rc=2 on invalid/non-commit ref, sync master@a5f00532",
+      "actor": "longxiang",
+      "at": "2026-12-06T23:09:13.452Z"
     }
   ],
   "kind": "engine",
