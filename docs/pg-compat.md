@@ -140,11 +140,11 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | `node`（默认 list）、`node add/list/show/link/unlink/rm/move/index/validate` | 已接入；`index` 和 `validate` 会写派生索引。 |
 | `node cond add/rm/list`、`unlock/lock/can/ready/path/parents/children/ancestors/descendants` | 已接入；含 `ready --all`。`node --eval` 仍依赖 SQLite 模型配置，`node cond --due` 仍依赖 SQLite 跨树查询，均返回 rc2。 |
 | `node export` | 已接入（[W1-T4a](https://github.com/NelsonLongxiang/ygl-trees/pull/337)）；PG 在单个 `REPEATABLE READ READ ONLY` 事务快照内只读解析选择并导出，不写库；导出数组按契约显式排序，`--out` 原子落盘；真 PG 对照用例见 [B8 node export 测试](../packages/ops/tools/tests/b8-pg-node-export.spec.ts)（离线单测不代替真 PG 验收）。 |
-| `node import` | 仍返回 rc2；当前导入事务仍直接写 SQLite 的 `nodes_fts`，待 W1-T4b。 |
+| `node import` | 已接入（W1-T4b）；单事务锁树、写 `ngram`、环检与原子选择。 |
 | `node search` | 仍返回 rc2；SQLite FTS 查询尚未接入 PG 搜索，待 W4。 |
 | `node timeline` | 仍返回 rc2；树事件投影仍走 SQLite 读路径，尚无 PG 适配。 |
 
-拒绝不会回落到 SQLite。`node timeline/import/search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。
+拒绝不会回落到 SQLite。`node timeline/search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。
 
 ## B4 并发语义（2026-10-25 成文）
 

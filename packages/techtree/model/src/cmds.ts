@@ -171,6 +171,9 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
     }
   }
 
+  let tree: any;
+  let tid = "";
+
   /** Report ③ enrichment: "node not found: X" earned a cross-tree lookup —
    *  if a parallel session flipped current_tree, the key usually exists in
    *  another tree; name it instead of making the user blind-list. */
@@ -180,7 +183,7 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
     // single-tree, so for those the hint must not suggest pinning the other
     // tree: it says how to fix the write instead.
     const m = /^(node|parent|child) not found: (.+)$/.exec(msg);
-    if (!m) return msg;
+    if (!m || !tid) return msg;
     const others = await trees.nodeInOtherTrees(m[2], tid);
     if (others.length) {
       const names = others.map((o: any) => `'${o.tree}'`).join(", ");
@@ -446,14 +449,58 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
     }
     return 0;
   }
-  let tree: any;
+  // #176 W1-T4b: `node import` targets the tree in --tree / spec.tree.name (not the current
+  // selection), so it runs before treeResolve (works on an empty workspace with zero trees too).
+  if (env.group === "node" && action === "import") {
+    if (args.flags.tree === true) {
+      bad(ctx, "--tree needs a value");
+      return 2;
+    }
+    const file = flagStr("file");
+    if (!file) {
+      bad(ctx, "usage: node import --file <tree.json> [--tree <name>] [--merge]");
+      return 2;
+    }
+    let spec: any;
+    try {
+      spec = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e: any) {
+      bad(ctx, `cannot parse ${file}: ${e?.message || e}`);
+      return 1;
+    }
+    const sid = sessionId();
+    return runTreeWrite(
+      (ds) => treeWrites_importTree(ds, spec, { name: flagStr("tree") || undefined, merge: flagBool("merge"), session: sid }),
+      async (r): Promise<number> => {
+        // #233: an imported model arrives with its unlocked state but none of the evidence behind it. Say how many,
+        // so the importer attaches the source or records the tree as an unverified model (lifecycle skill, import row).
+        const bare = (await trees.query(UNLOCKED_WITHOUT_EVIDENCE_IN_TREE_SQL, [r.tree.id])) as any[];
+        const next = bare.length ? [attachEvidenceAction(r.tree.name, bare[0].key)] : [];
+        ack(
+          ctx,
+          {
+            tree: r.tree.name, nodes: r.nodes, edges: r.edges, conditions: r.conditions,
+            unlocked_without_evidence: bare.length,
+            ...(next.length ? { next_actions: next } : {}),
+          },
+          `imported tree ${r.tree.name}: ${r.nodes} nodes, ${r.edges} edges, ${r.conditions} conditions` +
+            (bare.length ? `; ${bare.length} unlocked without evidence` : "")
+        );
+        if (!ctx.json) {
+          for (const a of next) out(ctx, paint(C.dim, `  next: ${a}`, ctx.color));
+          out(ctx, paint(C.dim, `  index rebuilt; now using tree: ${r.tree.name}`, ctx.color));
+        }
+        return 0;
+      }
+    );
+  }
   try {
     tree = positionalTree || await trees.treeResolve(sel);
   } catch (e: any) {
     bad(ctx, e.message);
     return 1;
   }
-  let tid = tree.id;
+  tid = tree.id;
 
   if (env.group === "node") {
     const sub = action;               // add | link | can | ready | ...
@@ -1236,45 +1283,7 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
       return 0;
     }
 
-    if (sub === "import") {
-      const file = flagStr("file");
-      if (!file) {
-        bad(ctx, "usage: node import --file <tree.json> [--tree <name>] [--merge]");
-        return 2;
-      }
-      let spec: any;
-      try {
-        spec = JSON.parse(fs.readFileSync(file, "utf8"));
-      } catch (e: any) {
-        bad(ctx, `cannot parse ${file}: ${e?.message || e}`);
-        return 1;
-      }
-      return runTreeWrite(
-        (ds) => treeWrites_importTree(ds, spec, { name: flagStr("tree") || undefined, merge: flagBool("merge") }),
-        async (r): Promise<number> => {
-          // #233: an imported model arrives with its unlocked state but none of the evidence behind it. Say how many,
-          // so the importer attaches the source or records the tree as an unverified model (lifecycle skill, import row).
-          const bare = (await trees.query(UNLOCKED_WITHOUT_EVIDENCE_IN_TREE_SQL, [r.tree.id])) as any[];
-          const next = bare.length ? [attachEvidenceAction(r.tree.name, bare[0].key)] : [];
-          ack(
-            ctx,
-            {
-              tree: r.tree.name, nodes: r.nodes, edges: r.edges, conditions: r.conditions,
-              unlocked_without_evidence: bare.length,
-              ...(next.length ? { next_actions: next } : {}),
-            },
-            `imported tree ${r.tree.name}: ${r.nodes} nodes, ${r.edges} edges, ${r.conditions} conditions` +
-              (bare.length ? `; ${bare.length} unlocked without evidence` : "")
-          );
-          printNext(next);
-          // R16.2: import re-points the SESSION selection, not the global.
-          db.metaSet(`current_tree@${sessionId()}`, r.tree.name);
-          logSelectionEvent(db, "tree.use", r.tree.name);
-          if (!ctx.json) out(ctx, paint(C.dim, `  index rebuilt; now using tree: ${r.tree.name}`, ctx.color));
-          return 0;
-        }
-      );
-    }
+    // `node import` is handled before treeResolve above (works on empty workspaces and PG).
 
     // Report ⑤: tree-scoped growth timeline — workspace-level `db timeline`
     // already existed; this projects a single tree's unlock/add milestones.
