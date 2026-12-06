@@ -143,9 +143,9 @@ describe.skipIf(!adminUrl)("B8 real PG node export (isolated database)", () => {
       await adb.close();
     }
   });
-  it("node import stays refused with rc 2 and the refusal names export as open", () => {
-    const r = cli(["node", "import", "--file", "x.json"]);
+  it("node search stays refused with rc 2 and the refusal names export/import as open", () => {
+    const r = cli(["node", "search", "q"]);
     expect(r.rc, r.text).toBe(2);
-    expect(JSON.parse(r.out).error).toMatch(/descendants\/export \(no --eval, no cond --due, no import\)/);
+    expect(JSON.parse(r.out).error).toMatch(/descendants\/export\/import \(no --eval, no cond --due, no search\/timeline\)/);
   });
 });
