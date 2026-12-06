@@ -292,9 +292,28 @@ if (args.includes("--audit")) {
         console.error(`  ✗ chain first anchor: ${path} has no git history (untracked?) — tooling entries must be committed before registering (#894784e8)`);
         continue;
       }
-      if (first.old_sha256 !== Z || first.new_sha256 !== firstAdd) {
+      // squash 合并：PR 迭代期间逐轮登记（Z→a→b→…），合入后 git 里只剩一个提交、其内容 = 终态，
+      // 链首 new 因而不等于首提交 blob。放宽为「链首 old=Z，且同 path 的链从 Z 连通到首提交 blob」：
+      // 删首条（old≠Z）、伪造（链到不了首提交 blob）、断链（中间记录被删）仍红。
+      const reachesFirstAdd = (() => {
+        const adj = new Map();
+        for (const r of rr) {
+          if (r.path !== path || !r.old_sha256 || !r.new_sha256) continue;
+          if (!adj.has(r.old_sha256)) adj.set(r.old_sha256, []);
+          adj.get(r.old_sha256).push(r.new_sha256);
+        }
+        const seen = new Set([Z]);
+        const stack = [Z];
+        while (stack.length) {
+          const cur = stack.pop();
+          if (cur === firstAdd) return true;
+          for (const nxt of adj.get(cur) ?? []) if (!seen.has(nxt)) { seen.add(nxt); stack.push(nxt); }
+        }
+        return false;
+      })();
+      if (first.old_sha256 !== Z || !reachesFirstAdd) {
         gitBad++;
-        console.error(`  ✗ chain first anchor: ${path} post-genesis tool must root at ${Z.slice(0, 8)}→${firstAdd.slice(0, 8)} (first git commit blob), got ${first.old_sha256.slice(0, 8)}→${first.new_sha256.slice(0, 8)} (#894784e8)`);
+        console.error(`  ✗ chain first anchor: ${path} post-genesis tool must root at ${Z.slice(0, 8)}→${firstAdd.slice(0, 8)} (first git commit blob; a chain from ${Z.slice(0, 8)} reaching it is accepted for squash-merged PRs), got ${first.old_sha256.slice(0, 8)}→${first.new_sha256.slice(0, 8)} (#894784e8)`);
       }
     }
     if (gitBad) {

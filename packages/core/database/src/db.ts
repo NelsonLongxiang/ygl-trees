@@ -61,293 +61,54 @@ class SqliteDatabase {
 
 
 export const SCHEMA_SQL = `
--- ---------------------------------------------------------------- meta
--- runtime state the tool writes itself (current selections, bookkeeping);
--- user-tunable settings live in config
-CREATE TABLE IF NOT EXISTS meta (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-
--- ---------------------------------------------------------------- config (v6)
--- user-tunable settings; registry (defaults/types/notes) in src/config.ts.
--- Reads fall back to defaults — an empty table is a valid state.
-CREATE TABLE IF NOT EXISTS config (
-  key     TEXT PRIMARY KEY,
-  value   TEXT NOT NULL DEFAULT '',
-  note    TEXT DEFAULT '',
-  updated TEXT NOT NULL
-);
-
--- ---------------------------------------------------------------- skills (L1/L2/L3)
-CREATE TABLE IF NOT EXISTS skills (
-  id          TEXT PRIMARY KEY,
-  name        TEXT NOT NULL UNIQUE,
-  version     TEXT DEFAULT '0.1.0',
-  description TEXT NOT NULL DEFAULT '',   -- L1: what + when, always in context
-  body        TEXT NOT NULL DEFAULT '',   -- L2: instructions, loaded on activation
-  tags        TEXT DEFAULT '',
-  origin      TEXT DEFAULT '',            -- where it came from (path/repo)
-  enabled     INTEGER NOT NULL DEFAULT 1,
-  hits        INTEGER NOT NULL DEFAULT 0, -- how often an agent matched it
-  scope       TEXT NOT NULL DEFAULT '',  -- v15 (#276): 同 kb_notes.scope 词表
-  created     TEXT NOT NULL,
-  updated     TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS skill_refs (          -- L3: loaded on demand
-  id       TEXT PRIMARY KEY,
-  skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
-  path     TEXT NOT NULL,
-  content  TEXT NOT NULL DEFAULT ''
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(
-  id UNINDEXED, name, description, tags, ngram, tokenize='unicode61'
-);
-
--- ---------------------------------------------------------------- projects
-CREATE TABLE IF NOT EXISTS projects (
-  id         TEXT PRIMARY KEY,
-  name       TEXT NOT NULL UNIQUE,
-  question   TEXT NOT NULL DEFAULT '',
-  inclusion  TEXT DEFAULT '',
-  exclusion  TEXT DEFAULT '',
-  status     TEXT NOT NULL DEFAULT 'active',
-  created    TEXT NOT NULL,
-  updated    TEXT NOT NULL
-);
-
--- ---------------------------------------------------------------- research: queries
-CREATE TABLE IF NOT EXISTS queries (
-  id           TEXT PRIMARY KEY,
-  project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  text         TEXT NOT NULL,
-  engine       TEXT DEFAULT '',
-  status       TEXT NOT NULL DEFAULT 'pending',  -- pending|done
-  note         TEXT DEFAULT '',
-  content_hash TEXT NOT NULL DEFAULT '',         -- sha1(text): idempotent writes
-  created      TEXT NOT NULL
-);
-
--- ---------------------------------------------------------------- research: sources
--- query <-> source association: which search query recalled which source
--- (schema v4; pure additive, no migration needed beyond CREATE IF NOT EXISTS)
-CREATE TABLE IF NOT EXISTS query_sources (
-  query_id  TEXT NOT NULL REFERENCES queries(id) ON DELETE CASCADE,
-  source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  note      TEXT DEFAULT '',
-  created   TEXT NOT NULL,
-  PRIMARY KEY (query_id, source_id)
-);
-
-CREATE TABLE IF NOT EXISTS sources (
-  id           TEXT PRIMARY KEY,
-  project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  url          TEXT DEFAULT '',
-  title        TEXT NOT NULL DEFAULT '',
-  url_hash     TEXT NOT NULL,
-  content_hash TEXT NOT NULL DEFAULT '',
-  abstract     TEXT DEFAULT '',
-  content      TEXT DEFAULT '',
-  engine       TEXT DEFAULT '',
-  relevance    INTEGER NOT NULL DEFAULT 0,   -- 0..5 screening score
-  confidence   TEXT NOT NULL DEFAULT 'B',    -- A|B|C source trust grade
-  tags         TEXT DEFAULT '',
-  created      TEXT NOT NULL DEFAULT '',
-  retrieved_at TEXT NOT NULL,
-  UNIQUE(project_id, url_hash)
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS sources_fts USING fts5(
-  id UNINDEXED, title, abstract, content, ngram, tokenize='unicode61'
-);
-
--- ---------------------------------------------------------------- research: evidence
-CREATE TABLE IF NOT EXISTS evidence (
-  id           TEXT PRIMARY KEY,
-  project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  source_id    TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  quote        TEXT NOT NULL,
-  note         TEXT DEFAULT '',
-  locator      TEXT DEFAULT '',   -- page / section / offset
-  content_hash TEXT NOT NULL DEFAULT '',  -- sha1(quote): idempotent writes
-  created      TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(
-  id UNINDEXED, quote, ngram, tokenize='unicode61'
-);
-
--- ---------------------------------------------------------------- research: claims
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', note TEXT DEFAULT '', updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, version TEXT DEFAULT '0.1.0', description TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', tags TEXT DEFAULT '', origin TEXT DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, hits INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS skill_refs (id TEXT PRIMARY KEY, skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE, path TEXT NOT NULL, content TEXT NOT NULL DEFAULT '');
+CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(id UNINDEXED, name, description, tags, ngram, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, question TEXT NOT NULL DEFAULT '', inclusion TEXT DEFAULT '', exclusion TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'active', created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queries (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, text TEXT NOT NULL, engine TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', note TEXT DEFAULT '', content_hash TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS query_sources (query_id TEXT NOT NULL REFERENCES queries(id) ON DELETE CASCADE, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, note TEXT DEFAULT '', created TEXT NOT NULL, PRIMARY KEY (query_id, source_id));
+CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, url TEXT DEFAULT '', title TEXT NOT NULL DEFAULT '', url_hash TEXT NOT NULL, content_hash TEXT NOT NULL DEFAULT '', abstract TEXT DEFAULT '', content TEXT DEFAULT '', engine TEXT DEFAULT '', relevance INTEGER NOT NULL DEFAULT 0, confidence TEXT NOT NULL DEFAULT 'B', tags TEXT DEFAULT '', created TEXT NOT NULL DEFAULT '', retrieved_at TEXT NOT NULL, UNIQUE(project_id, url_hash));
+CREATE VIRTUAL TABLE IF NOT EXISTS sources_fts USING fts5(id UNINDEXED, title, abstract, content, ngram, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, quote TEXT NOT NULL, note TEXT DEFAULT '', locator TEXT DEFAULT '', content_hash TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(id UNINDEXED, quote, ngram, tokenize='unicode61');
 CREATE TABLE IF NOT EXISTS claims (
-  id           TEXT PRIMARY KEY,
-  project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  text         TEXT NOT NULL,
-  status       TEXT NOT NULL DEFAULT 'unverified', -- unverified|supported|refuted|contested
-  confidence   TEXT NOT NULL DEFAULT 'B',
-  content_hash TEXT NOT NULL DEFAULT '',           -- sha1(text): idempotent writes
-  scope        TEXT NOT NULL DEFAULT '',
-  channel      TEXT NOT NULL DEFAULT '',           -- 0.90 prediction ledger channel (github-issues|review-rounds|npm-registry|downloads-api|manual…)
-  created      TEXT NOT NULL,
-  updated      TEXT NOT NULL DEFAULT ''
+id TEXT PRIMARY KEY,
+project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+text TEXT NOT NULL,
+status TEXT NOT NULL DEFAULT 'unverified',
+confidence TEXT NOT NULL DEFAULT 'B',
+content_hash TEXT NOT NULL DEFAULT '',
+scope TEXT NOT NULL DEFAULT '',
+channel TEXT NOT NULL DEFAULT '',
+created TEXT NOT NULL,
+updated TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS claim_evidence (
-  claim_id    TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
-  evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,
-  stance      TEXT NOT NULL DEFAULT 'supports',  -- supports|refutes
-  PRIMARY KEY (claim_id, evidence_id)
-);
-
--- ---------------------------------------------------------------- production
-CREATE TABLE IF NOT EXISTS artifacts (
-  id         TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  kind       TEXT NOT NULL DEFAULT 'section',  -- outline|section|report|note|spec|design|task
-  title      TEXT NOT NULL DEFAULT '',
-  format     TEXT NOT NULL DEFAULT 'markdown',
-  content    TEXT NOT NULL DEFAULT '',
-  version    INTEGER NOT NULL DEFAULT 1,
-  created    TEXT NOT NULL,
-  updated    TEXT NOT NULL DEFAULT '',
-  meta       TEXT NOT NULL DEFAULT ''          -- v8 JSON envelope: task {"status"}, design {"design_type"}
-);
-
--- ---------------------------------------------------------------- knowledge base
-CREATE TABLE IF NOT EXISTS kb_notes (
-  id            TEXT PRIMARY KEY,
-  title         TEXT NOT NULL,
-  body          TEXT NOT NULL DEFAULT '',
-  source_url    TEXT DEFAULT '',
-  origin        TEXT DEFAULT '',       -- 'artifact:<id>' | 'note' | 'skill:<id>'
-  tags          TEXT DEFAULT '',
-  confidence    TEXT NOT NULL DEFAULT 'B',
-  reuse         INTEGER NOT NULL DEFAULT 0,
-  content_hash  TEXT NOT NULL DEFAULT '',  -- sha1(title+body): idempotent writes
-  scope         TEXT NOT NULL DEFAULT '',  -- v15 (#276): 市场授权范围 dept:<id>|bench:<id>|*|restricted；空=未归属
-  created       TEXT NOT NULL,
-  updated       TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
-  id UNINDEXED, title, tags, ngram, tokenize='unicode61'
-);
-CREATE TABLE IF NOT EXISTS kb_links (
-  from_id TEXT NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE,
-  to_id   TEXT NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE,
-  rel     TEXT NOT NULL DEFAULT 'related',
-  PRIMARY KEY (from_id, to_id, rel)
-);
-
--- ================================================================ TECH TREE MODEL
--- A node model covering four things:
---   1. parent/child structure      -> node_edges (adjacency, source of truth)
---   2. associations per node       -> node_edges.rel + relations (multi-kind)
---   3. required vs optional gates  -> node_edges.required + node_conditions
---   4. indexes for fast queries    -> node_closure (transitive), node_fts, idx_*
-CREATE TABLE IF NOT EXISTS trees (
-  id         TEXT PRIMARY KEY,
-  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
-  name       TEXT NOT NULL UNIQUE,
-  note       TEXT DEFAULT '',
-  created    TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS nodes (
-  id         TEXT PRIMARY KEY,
-  tree_id    TEXT NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
-  key        TEXT NOT NULL,                  -- stable id used in save files
-  name       TEXT NOT NULL,
-  kind       TEXT NOT NULL DEFAULT 'tech',   -- tech|skill|upgrade|building|era
-  tier       INTEGER NOT NULL DEFAULT 0,     -- era / depth band for layout
-  cost       REAL NOT NULL DEFAULT 0,
-  cost_unit  TEXT DEFAULT '',
-  payload    TEXT DEFAULT '',                -- JSON: effects, unlocks, metadata
-  tags       TEXT DEFAULT '',
-  created    TEXT NOT NULL,
-  UNIQUE(tree_id, key)
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
-  id UNINDEXED, key, name, tags, ngram, tokenize='unicode61'
-);
+CREATE TABLE IF NOT EXISTS claim_evidence (claim_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE, evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE, stance TEXT NOT NULL DEFAULT 'supports', PRIMARY KEY (claim_id, evidence_id));
+CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'section', title TEXT NOT NULL DEFAULT '', format TEXT NOT NULL DEFAULT 'markdown', content TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL, updated TEXT NOT NULL DEFAULT '', meta TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS kb_notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', source_url TEXT DEFAULT '', origin TEXT DEFAULT '', tags TEXT DEFAULT '', confidence TEXT NOT NULL DEFAULT 'B', reuse INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(id UNINDEXED, title, tags, ngram, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS kb_links (from_id TEXT NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE, to_id TEXT NOT NULL REFERENCES kb_notes(id) ON DELETE CASCADE, rel TEXT NOT NULL DEFAULT 'related', PRIMARY KEY (from_id, to_id, rel));
+CREATE TABLE IF NOT EXISTS trees (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL UNIQUE, note TEXT DEFAULT '', created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, tree_id TEXT NOT NULL REFERENCES trees(id) ON DELETE CASCADE, key TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'tech', tier INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, cost_unit TEXT DEFAULT '', payload TEXT DEFAULT '', tags TEXT DEFAULT '', created TEXT NOT NULL, UNIQUE(tree_id, key));
+CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(id UNINDEXED, key, name, tags, ngram, tokenize='unicode61');
 CREATE INDEX IF NOT EXISTS idx_nodes_tree ON nodes(tree_id);
 CREATE INDEX IF NOT EXISTS idx_nodes_tier ON nodes(tree_id, tier);
-
--- Adjacency list: the faithful source of truth for the DAG.
---   rel       parent->child semantics: prereq | unlock | excludes | enables
---   mode      how multiple parents combine: AND | OR | XOR | NOT
---   required  1 = must pass (gating)  0 = optional (bonus / discount only)
-CREATE TABLE IF NOT EXISTS node_edges (
-  id         TEXT PRIMARY KEY,
-  tree_id    TEXT NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
-  parent_id  TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  child_id   TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  rel        TEXT NOT NULL DEFAULT 'prereq',
-  mode       TEXT NOT NULL DEFAULT 'AND',
-  required   INTEGER NOT NULL DEFAULT 1,
-  min_level  INTEGER NOT NULL DEFAULT 1,
-  weight     REAL NOT NULL DEFAULT 1,
-  note       TEXT DEFAULT '',
-  created    TEXT NOT NULL DEFAULT '',
-  UNIQUE(parent_id, child_id, rel)
-);
-CREATE INDEX IF NOT EXISTS idx_edge_child  ON node_edges(child_id);
+CREATE TABLE IF NOT EXISTS node_edges (id TEXT PRIMARY KEY, tree_id TEXT NOT NULL REFERENCES trees(id) ON DELETE CASCADE, parent_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, child_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, rel TEXT NOT NULL DEFAULT 'prereq', mode TEXT NOT NULL DEFAULT 'AND', required INTEGER NOT NULL DEFAULT 1, min_level INTEGER NOT NULL DEFAULT 1, weight REAL NOT NULL DEFAULT 1, note TEXT DEFAULT '', created TEXT NOT NULL DEFAULT '', UNIQUE(parent_id, child_id, rel));
+CREATE INDEX IF NOT EXISTS idx_edge_child ON node_edges(child_id);
 CREATE INDEX IF NOT EXISTS idx_edge_parent ON node_edges(parent_id);
-CREATE INDEX IF NOT EXISTS idx_edge_req    ON node_edges(child_id, required);
-
--- Closure table: transitive index for ancestor/descendant queries.
--- depth 0 = self row, 1 = direct parent, n = n-th ancestor.
-CREATE TABLE IF NOT EXISTS node_closure (
-  tree_id    TEXT NOT NULL,
-  ancestor   TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  descendant TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  depth      INTEGER NOT NULL,
-  PRIMARY KEY (ancestor, descendant)
-);
+CREATE INDEX IF NOT EXISTS idx_edge_req ON node_edges(child_id, required);
+CREATE TABLE IF NOT EXISTS node_closure (tree_id TEXT NOT NULL, ancestor TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, descendant TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, depth INTEGER NOT NULL, PRIMARY KEY (ancestor, descendant));
 CREATE INDEX IF NOT EXISTS idx_closure_desc ON node_closure(descendant);
-CREATE INDEX IF NOT EXISTS idx_closure_anc  ON node_closure(ancestor);
-
--- Non-structural gates: conditions that are not other nodes.
--- required=1 blocks unlock; required=0 only modifies cost / grants bonus.
-CREATE TABLE IF NOT EXISTS node_conditions (
-  id       TEXT PRIMARY KEY,
-  node_id  TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  name     TEXT NOT NULL,
-  kind     TEXT NOT NULL DEFAULT 'flag',   -- flag|resource|level|quest|time|expr
-  expr     TEXT NOT NULL DEFAULT '',       -- evaluated against a runtime state
-  op       TEXT NOT NULL DEFAULT '>=',     -- >= | == | <= | != | has
-  value    TEXT NOT NULL DEFAULT '',
-  required INTEGER NOT NULL DEFAULT 1,
-  effect   TEXT NOT NULL DEFAULT 'gate',   -- gate | cost_mul | bonus
-  weight   REAL NOT NULL DEFAULT 1,
-  note     TEXT DEFAULT '',
-  created  TEXT NOT NULL DEFAULT ''
-);
+CREATE INDEX IF NOT EXISTS idx_closure_anc ON node_closure(ancestor);
+CREATE TABLE IF NOT EXISTS node_conditions (id TEXT PRIMARY KEY, node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'flag', expr TEXT NOT NULL DEFAULT '', op TEXT NOT NULL DEFAULT '>=', value TEXT NOT NULL DEFAULT '', required INTEGER NOT NULL DEFAULT 1, effect TEXT NOT NULL DEFAULT 'gate', weight REAL NOT NULL DEFAULT 1, note TEXT DEFAULT '', created TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_cond_node ON node_conditions(node_id);
-CREATE INDEX IF NOT EXISTS idx_cond_req  ON node_conditions(node_id, required);
--- (node_conditions.created is added by upgrade8to9 for existing DBs; new DBs get it from upgrade8to9 too since SCHEMA_SQL doesn't declare it inline)
-
--- Runtime state per context (save slot / player / run).
-CREATE TABLE IF NOT EXISTS node_state (
-  tree_id  TEXT NOT NULL REFERENCES trees(id) ON DELETE CASCADE,
-  context  TEXT NOT NULL DEFAULT 'default',
-  node_id  TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  status   TEXT NOT NULL DEFAULT 'locked',  -- locked|available|unlocked
-  level    INTEGER NOT NULL DEFAULT 0,
-  progress REAL NOT NULL DEFAULT 0,
-  updated  TEXT NOT NULL,
-  PRIMARY KEY (tree_id, context, node_id)
-);
-CREATE INDEX IF NOT EXISTS idx_state_ctx    ON node_state(tree_id, context);
+CREATE INDEX IF NOT EXISTS idx_cond_req ON node_conditions(node_id, required);
+CREATE TABLE IF NOT EXISTS node_state (tree_id TEXT NOT NULL REFERENCES trees(id) ON DELETE CASCADE, context TEXT NOT NULL DEFAULT 'default', node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'locked', level INTEGER NOT NULL DEFAULT 0, progress REAL NOT NULL DEFAULT 0, updated TEXT NOT NULL, PRIMARY KEY (tree_id, context, node_id));
+CREATE INDEX IF NOT EXISTS idx_state_ctx ON node_state(tree_id, context);
 CREATE INDEX IF NOT EXISTS idx_state_status ON node_state(tree_id, context, status);
-
--- Denormalized index on nodes, refreshed by the 'node index' command.
--- topo_order lets "can I research this" skip recursive traversal.
-CREATE TABLE IF NOT EXISTS node_index (
-  tree_id     TEXT PRIMARY KEY REFERENCES trees(id) ON DELETE CASCADE,
-  topo_order  TEXT NOT NULL DEFAULT '',   -- JSON array of node ids
-  tiers       TEXT NOT NULL DEFAULT '',   -- JSON: tier -> [node ids]
-  in_degree   TEXT NOT NULL DEFAULT '',   -- JSON: node id -> required parent count
-  built_at    TEXT NOT NULL,
-  dirty       INTEGER NOT NULL DEFAULT 1
-);
-
--- ---------------------------------------------------------------- generic graph
+CREATE TABLE IF NOT EXISTS node_index (tree_id TEXT PRIMARY KEY REFERENCES trees(id) ON DELETE CASCADE, topo_order TEXT NOT NULL DEFAULT '', tiers TEXT NOT NULL DEFAULT '', in_degree TEXT NOT NULL DEFAULT '', built_at TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 1);
 -- #297: success-only technical receipt. Deliberately NO FK to business rows: deleting an artifact
 -- must not erase the committed request identity. Permanent retention/FK exception requires schema review.
 CREATE TABLE IF NOT EXISTS command_receipts (
@@ -367,151 +128,33 @@ CREATE TABLE IF NOT EXISTS command_receipts (
   receipt_id TEXT NOT NULL UNIQUE,
   PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)
 );
-
-CREATE TABLE IF NOT EXISTS relations (
-  id       TEXT PRIMARY KEY,
-  src_type TEXT NOT NULL, src_id TEXT NOT NULL,
-  dst_type TEXT NOT NULL, dst_id TEXT NOT NULL,
-  rel      TEXT NOT NULL DEFAULT 'related',
-  weight   REAL NOT NULL DEFAULT 1,
-  created  TEXT NOT NULL DEFAULT '',
-  UNIQUE(src_type, src_id, dst_type, dst_id, rel)
-);
-
--- ---------------------------------------------------------------- scheduling
-CREATE TABLE IF NOT EXISTS jobs (
-  id            TEXT PRIMARY KEY,
-  title         TEXT NOT NULL,
-  command       TEXT NOT NULL,
-  every_minutes INTEGER DEFAULT 0,
-  at            TEXT DEFAULT '',     -- one-shot ISO datetime
-  enabled       INTEGER NOT NULL DEFAULT 1,
-  runs          INTEGER NOT NULL DEFAULT 0,
-  last_run      TEXT DEFAULT '',
-  status        TEXT NOT NULL DEFAULT 'pending',
-  created       TEXT NOT NULL,
-  project_id    TEXT NOT NULL DEFAULT '',  -- v14 (#258): 归属项目；空 = legacy 未归属
-  owner         TEXT NOT NULL DEFAULT ''   -- v14 (#258): --owner 或会话 actor
-);
-CREATE TABLE IF NOT EXISTS runs (
-  id       TEXT PRIMARY KEY,
-  job_id   TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-  started  TEXT NOT NULL,
-  finished TEXT DEFAULT '',
-  rc       INTEGER,
-  output   TEXT DEFAULT ''
-);
-
--- ---------------------------------------------------------------- audit log
-CREATE TABLE IF NOT EXISTS events (
-  id        TEXT PRIMARY KEY,
-  ts        TEXT NOT NULL,
-  actor     TEXT NOT NULL DEFAULT 'cli',
-  kind      TEXT NOT NULL,
-  entity    TEXT DEFAULT '',
-  entity_id TEXT DEFAULT '',
-  payload   TEXT DEFAULT '',
-  level     TEXT NOT NULL DEFAULT 'info',  -- v7 telemetry severity: info|warn|error
-  seq       INTEGER                        -- v10/PG-A④: PG-side BIGSERIAL ordering; SQLite NULL (rowid is the native order since 0.87.1)
-);
-
--- ---------------------------------------------------------------- schema ledger
--- v10/PG-A③: applied-schema bookkeeping on BOTH backends — the SQLite side
--- records each applied user_version; the PG side records the mirrored schema
--- generation. Dual-write (B segment) consults this to gate format changes.
-CREATE TABLE IF NOT EXISTS schema_migrations (
-  backend    TEXT NOT NULL,               -- 'sqlite' | 'postgres'
-  version    INTEGER NOT NULL,
-  applied_at TEXT NOT NULL,
-  note       TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (backend, version)
-);
-
--- ---------------------------------------------------------------- patrol (v12, 0.93-T2)
--- Declarative boundary assertions + disposition queue (production ops-handbook
--- sop-patrol-daily productized). A check is a SELECT that returns VIOLATING
--- rows (empty = pass); patrol run upserts findings. The iron rule this
--- table family enforces: no finding stays undispositioned forever.
-CREATE TABLE IF NOT EXISTS patrol_checks (
-  id          TEXT PRIMARY KEY,
-  name        TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  sql         TEXT NOT NULL,              -- SELECT-only (enforced at add time + read connection)
-  severity    TEXT NOT NULL DEFAULT 'S2', -- S1 critical | S2 warning | S3 info (production vocabulary)
-  enabled     INTEGER NOT NULL DEFAULT 1,
-  created     TEXT NOT NULL,
-  updated     TEXT NOT NULL,
-  UNIQUE(name)
-);
-CREATE TABLE IF NOT EXISTS patrol_findings (
-  id         TEXT PRIMARY KEY,
-  check_id   TEXT NOT NULL REFERENCES patrol_checks(id) ON DELETE CASCADE,
-  row_key    TEXT NOT NULL,               -- stable key of the violating row (first result column)
-  detail     TEXT NOT NULL DEFAULT '',    -- JSON snapshot of the row (truncated)
-  severity   TEXT NOT NULL DEFAULT 'S2',
-  status     TEXT NOT NULL DEFAULT 'open',-- open | ack | fixed | fp
-  first_seen TEXT NOT NULL,
-  last_seen  TEXT NOT NULL,
-  resolved   TEXT,                        -- set when leaving open/ack
-  note       TEXT NOT NULL DEFAULT '',
-  UNIQUE(check_id, row_key)
-);
+CREATE TABLE IF NOT EXISTS relations (id TEXT PRIMARY KEY, src_type TEXT NOT NULL, src_id TEXT NOT NULL, dst_type TEXT NOT NULL, dst_id TEXT NOT NULL, rel TEXT NOT NULL DEFAULT 'related', weight REAL NOT NULL DEFAULT 1, created TEXT NOT NULL DEFAULT '', UNIQUE(src_type, src_id, dst_type, dst_id, rel));
+CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, title TEXT NOT NULL, command TEXT NOT NULL, every_minutes INTEGER DEFAULT 0, at TEXT DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, runs INTEGER NOT NULL DEFAULT 0, last_run TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, started TEXT NOT NULL, finished TEXT DEFAULT '', rc INTEGER, output TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, ts TEXT NOT NULL, actor TEXT NOT NULL DEFAULT 'cli', kind TEXT NOT NULL, entity TEXT DEFAULT '', entity_id TEXT DEFAULT '', payload TEXT DEFAULT '', level TEXT NOT NULL DEFAULT 'info', seq INTEGER);
+CREATE TABLE IF NOT EXISTS schema_migrations (backend TEXT NOT NULL, version INTEGER NOT NULL, applied_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', PRIMARY KEY (backend, version));
+CREATE TABLE IF NOT EXISTS patrol_checks (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', sql TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'S2', enabled INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL, updated TEXT NOT NULL, UNIQUE(name));
+CREATE TABLE IF NOT EXISTS patrol_findings (id TEXT PRIMARY KEY, check_id TEXT NOT NULL REFERENCES patrol_checks(id) ON DELETE CASCADE, row_key TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT 'S2', status TEXT NOT NULL DEFAULT 'open', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, resolved TEXT, note TEXT NOT NULL DEFAULT '', UNIQUE(check_id, row_key));
 CREATE INDEX IF NOT EXISTS idx_patrol_findings_status ON patrol_findings(status);
-
--- ---------------------------------------------------------------- verifier registry (v13, #206)
--- docs/reviews/verifier-scale-plan.md: an instance is a binding row; identity_sha256 = sha256 of the JCS
--- form of {pack, version, target, rev, params} (owner/schedule are outside it). Runs are append-only.
-CREATE TABLE IF NOT EXISTS verifier_instances (
-  id              TEXT PRIMARY KEY,
-  identity_sha256 TEXT NOT NULL,
-  kind            TEXT NOT NULL DEFAULT 'pack',
-  pack            TEXT NOT NULL,
-  pack_version    TEXT NOT NULL,
-  binding         TEXT NOT NULL,
-  owner           TEXT NOT NULL,
-  schedule        TEXT NOT NULL DEFAULT '',
-  state           TEXT NOT NULL DEFAULT 'active',
-  note            TEXT NOT NULL DEFAULT '',
-  created         TEXT NOT NULL,
-  updated         TEXT NOT NULL,
-  UNIQUE(identity_sha256)
-);
+CREATE TABLE IF NOT EXISTS verifier_instances (id TEXT PRIMARY KEY,identity_sha256 TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'pack',pack TEXT NOT NULL,pack_version TEXT NOT NULL,binding TEXT NOT NULL,owner TEXT NOT NULL,schedule TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT 'active',note TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,updated TEXT NOT NULL,incarnation TEXT NOT NULL DEFAULT '',binding_rev INTEGER NOT NULL DEFAULT 1,UNIQUE(identity_sha256));
 CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state);
-CREATE TABLE IF NOT EXISTS verifier_runs (
-  id             TEXT PRIMARY KEY,
-  instance_id    TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,
-  verdict        TEXT NOT NULL,
-  judged_at      TEXT NOT NULL,
-  target_sha     TEXT NOT NULL DEFAULT '',
-  payload_sha256 TEXT NOT NULL DEFAULT '',
-  archive_sha256 TEXT NOT NULL DEFAULT '',
-  executor       TEXT NOT NULL DEFAULT '',
-  engine_version TEXT NOT NULL DEFAULT '',
-  created        TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS verifier_runs (id TEXT PRIMARY KEY,instance_id TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,verdict TEXT NOT NULL,judged_at TEXT NOT NULL,target_sha TEXT NOT NULL DEFAULT '',payload_sha256 TEXT NOT NULL DEFAULT '',archive_sha256 TEXT NOT NULL DEFAULT '',executor TEXT NOT NULL DEFAULT '',engine_version TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,mode TEXT NOT NULL DEFAULT 'historical',lease_generation BIGINT NOT NULL DEFAULT 0,attempt_id TEXT NOT NULL DEFAULT '',op_id TEXT NOT NULL DEFAULT '',spec_id TEXT NOT NULL DEFAULT '',spec_version INTEGER NOT NULL DEFAULT 0,spec_sha256 TEXT NOT NULL DEFAULT '',evidence_ref TEXT NOT NULL DEFAULT '',publish_state TEXT NOT NULL DEFAULT 'ready',tuple_sha256 TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_verifier_runs_instance ON verifier_runs(instance_id, judged_at);
-
-
-CREATE INDEX IF NOT EXISTS idx_sources_project  ON sources(project_id);
+CREATE TABLE IF NOT EXISTS verifier_leases (instance_id TEXT PRIMARY KEY REFERENCES verifier_instances(id) ON DELETE CASCADE,generation BIGINT NOT NULL DEFAULT 0,holder TEXT,attempt_id TEXT,expires_at TEXT,claimed_at TEXT,claim_op_id TEXT,terminal_run_id TEXT,updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verifier_op_receipts (op_id TEXT PRIMARY KEY,instance_id TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,kind TEXT NOT NULL,actor TEXT NOT NULL,request_sha256 TEXT NOT NULL,generation BIGINT NOT NULL DEFAULT 0,outcome TEXT NOT NULL,result_json TEXT NOT NULL,created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance ON verifier_op_receipts(instance_id, created);
+CREATE INDEX IF NOT EXISTS idx_sources_project ON sources(project_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_project ON evidence(project_id);
-CREATE INDEX IF NOT EXISTS idx_claims_project   ON claims(project_id);
+CREATE INDEX IF NOT EXISTS idx_claims_project ON claims(project_id);
 CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text);
-CREATE INDEX IF NOT EXISTS idx_artifacts_proj   ON artifacts(project_id);
-CREATE INDEX IF NOT EXISTS idx_events_ts        ON events(ts);
--- Q3 (r29): claim arbitration lock reads the latest resolve/unresolve
--- event per claim; without a composite index that lookup scans the events table.
+CREATE INDEX IF NOT EXISTS idx_artifacts_proj ON artifacts(project_id);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS idx_events_kind_entity ON events(kind, entity_id, ts);
-CREATE INDEX IF NOT EXISTS idx_jobs_enabled     ON jobs(enabled);
-
--- idempotent-write uniqueness (schema v3; named indexes serve both fresh
--- installs and v2 upgrades — keep CREATE TABLEs free of inline UNIQUE)
-CREATE UNIQUE INDEX IF NOT EXISTS uq_queries_content  ON queries(project_id, content_hash);
+CREATE INDEX IF NOT EXISTS idx_jobs_enabled ON jobs(enabled);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_queries_content ON queries(project_id, content_hash);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_content ON evidence(source_id, content_hash);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_content   ON claims(project_id, content_hash);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_content       ON kb_notes(content_hash);
-
--- v5: skill refs add upserts ON CONFLICT(skill_id, path) — the unique index
--- it depends on was missing since v1 (the command errored on first use)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_content ON claims(project_id, content_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_content ON kb_notes(content_hash);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_skill_refs ON skill_refs(skill_id, path);
 `;
 
@@ -853,14 +496,21 @@ export class DB {
         if (v < 14) this.addColumns("jobs", ["project_id", "owner"]);
         if (v < 15) for (const table of ["kb_notes", "skills"]) this.addColumns(table, ["scope"]);
         this.addColumns("claims", ["scope"]);
+        if (v < 17) {
+          this.addColumns("verifier_instances", ["incarnation"]);
+          this.addColumns("verifier_instances", ["binding_rev"], "INTEGER NOT NULL DEFAULT 1");
+          this.addColumns("verifier_runs", ["mode"], "TEXT NOT NULL DEFAULT 'historical'");
+          this.addColumns("verifier_runs", ["lease_generation"], "BIGINT NOT NULL DEFAULT 0");
+          this.addColumns("verifier_runs", "attempt_id op_id spec_id spec_sha256 evidence_ref tuple_sha256".split(" "));
+          this.addColumns("verifier_runs", ["spec_version"], "INTEGER NOT NULL DEFAULT 0");
+          this.addColumns("verifier_runs", ["publish_state"], "TEXT NOT NULL DEFAULT 'ready'");
+        }
       }
       this.db.exec(SCHEMA_SQL);
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
-      // PG-A③: seed the ledger every open (INSERT OR IGNORE — one row per
-      // applied version; replay-safe)
       this.db.run(
         `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
-        [SCHEMA_VERSION, nowIso(), 'v18: command_receipts (#297 success-only request receipts; v17 is the #205 S2 lease step in #349) · v16: claims.scope (grant key) · v13: verifier_instances/verifier_runs (verifier registry, #206) · v12: patrol_checks/patrol_findings (boundary assertions + disposition queue, 0.93-T2) · v11: claims.channel (direct-ce9eaf7a) · v10: events.seq + ledger']
+        [SCHEMA_VERSION, nowIso(), "v18: command_receipts (#297 success-only request receipts) · v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
       );
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text)");

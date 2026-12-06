@@ -213,8 +213,8 @@ describe.skipIf(!existsSync(BIN))("verify instance CLI (real bundle)", () => {
     } finally { rmSync(empty, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 
-  it("is refused in PG mode with rc 2 (S0 runs on SQLite workspaces; PG arrives with S2)", () => {
-    const r = cli(["verify", "instance", "list"], { YGL_DB_URL: "postgres://u@127.0.0.1:1/none" });
+  it("import-latest stays refused in PG mode with rc 2 (S1 legacy bridge cannot bypass S2 PG fencing)", () => {
+    const r = cli(["verify", "instance", "import-latest", "latest.json", "--owner", "o"], { YGL_DB_URL: "postgres://u@127.0.0.1:1/none" });
     expect(r.rc).toBe(2);
     expect(r.json.error).toMatch(/PG mode/);
   });

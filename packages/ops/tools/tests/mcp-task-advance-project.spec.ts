@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 import * as http from "node:http";
@@ -10,6 +10,8 @@ import { serveMcpHttp } from "../src/mcp.js";
 // leaving it out still answers "ambiguous project" when nothing is selected. Old write tool and trees entry alike.
 
 const ROOT = process.cwd();
+const BUNDLE_BIN = join(ROOT, "dist/bundle/bin.cjs");
+const BIN = existsSync(BUNDLE_BIN) ? BUNDLE_BIN : join(ROOT, "dist/apps/cli/src/bin.js");
 let home = "";
 let server: http.Server | null = null;
 let port = 0;
@@ -19,7 +21,7 @@ const environment: Record<string, string> = {};
 
 function boot(args: string[], session: string) {
   const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
-  const r = spawnSync(process.execPath, [join(ROOT, "dist/apps/cli/src/bin.js"), ...args], { env: { ...environment, YGL_SESSION: session }, encoding: "utf8" });
+  const r = spawnSync(process.execPath, [BIN, ...args], { env: { ...environment, YGL_SESSION: session }, encoding: "utf8" });
   if (r.status !== 0) throw new Error(`boot failed (${args.join(" ")}): ${r.stdout} ${r.stderr}`);
   return r.stdout;
 }
@@ -58,7 +60,7 @@ describe("#306 MCP task advance passes project through", () => {
   beforeAll(async () => {
     mkdirSync(join(ROOT, "tmp"), { recursive: true });
     home = mkdtempSync(join(ROOT, "tmp/mcp-306-"));
-    oldEnv = process.env; oldArgv = process.argv[1]; process.argv[1] = join(ROOT, "dist/apps/cli/src/bin.js");
+    oldEnv = process.env; oldArgv = process.argv[1]; process.argv[1] = BIN;
     environment.YGL_HOME = home; environment.YGL_DB_URL = ""; environment.YGL_NO_UPDATE_CHECK = "1";
     process.env = environment as any;
     boot(["db", "init"], "s-setup");

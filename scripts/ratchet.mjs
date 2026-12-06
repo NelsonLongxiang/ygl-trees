@@ -31,12 +31,13 @@ const WEB = join(ROOT, "dist/apps/web/dist");
 const args = process.argv.slice(2);
 const write = args.includes("--write");
 const asJson = args.includes("--json");
-// G6（roadmap/#96 条目 5）：棘轮重锁必须归因——--write 拒绝无 --reason（rc2），
-// 理由写进基线 _attribution（当日裁定号 + 增量拆分）。
+// G6（roadmap/#96 条目 5）：先校验裁定号和增量归因，再测量或写入。
+// 校验格式，不查询裁定是否存在；_attribution 保留原始理由。
 const reasonIdx = args.indexOf("--reason");
-const reason = reasonIdx >= 0 && args[reasonIdx + 1] ? args[reasonIdx + 1] : "";
-if (write && !reason.trim()) {
-  console.error("ratchet: --write refuses without --reason <ruling id>: <attribution> (G6: ratchet relock attribution)");
+const reason = reasonIdx >= 0 ? args[reasonIdx + 1] ?? "" : "";
+const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64})[ \t]*:[ \t]*\S/i;
+if (write && (reasonIdx !== args.lastIndexOf("--reason") || !reasonFormat.test(reason.trim()))) {
+  console.error('ratchet: --write requires one --reason "<ruling id>: <attribution>" (G6; e.g. "#83: bundle +6.2 KB; drift ~14.6 KB")');
   process.exit(2);
 }
 

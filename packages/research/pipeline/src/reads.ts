@@ -559,6 +559,8 @@ export class Store {
       node_conditions: t("node_conditions"),
       verifier_instances: t("verifier_instances"),
       verifier_runs: t("verifier_runs"),
+      verifier_leases: t("verifier_leases"),
+      verifier_op_receipts: t("verifier_op_receipts"),
     };
   }
 }

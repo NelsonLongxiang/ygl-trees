@@ -77,21 +77,24 @@ describe("command_receipts schema18 migration (v17 owned by #349, #205 S2)", () 
     } finally { reopened.closeStrict(); }
   });
 
-  it("documents the SQLite boundary: unlike PG, replay carries a v16 workspace straight to v18 without a v17 ledger row", () => {
-    // SQLite upgrades by replaying CREATE ... IF NOT EXISTS, so this branch alone
-    // would still create the receipt table from v16. The #349 v17 objects are NOT
-    // created here (they are not in this branch's DDL), which is exactly why the
-    // coordinator order (#349 first) is a merge requirement rather than a guard.
+  it("replaying from a v16 workspace creates both #349 v17 tables and v18 command_receipts cleanly", () => {
     mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
     const root = mkdtempSync(join(process.cwd(), "tmp/receipt-v16-")); roots.push(root);
     const file = join(root, "workspace.db"), native = new Sqlite(file);
-    try { native.exec(SCHEMA_SQL.replace(/CREATE TABLE IF NOT EXISTS command_receipts \([\s\S]*?\n\);\n/, "")); native.pragma("user_version=16"); }
-    finally { native.close(); }
+    try {
+      const preV17 = SCHEMA_SQL
+        .replace(/CREATE TABLE IF NOT EXISTS command_receipts \([\s\S]*?\n\);\n/, "")
+        .replace(/CREATE TABLE IF NOT EXISTS verifier_leases [^\n]+\n/, "")
+        .replace(/CREATE TABLE IF NOT EXISTS verifier_op_receipts [^\n]+\n/, "")
+        .replace(/CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance [^\n]+\n/, "");
+      native.exec(preV17);
+      native.pragma("user_version=16");
+    } finally { native.close(); }
     const db = new DB(file, { managed: true });
     try {
       expect(db.get("PRAGMA user_version")).toEqual({ user_version: 18 });
-      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version IN (17,18)").map((r: any) => r.version).sort()).toEqual([18]);
-      expect(db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verifier_leases','verifier_op_receipts')")).toEqual([]);
+      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").map((r: any) => r.version)).toEqual([18]);
+      expect(db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verifier_leases','verifier_op_receipts','command_receipts')").map((r: any) => r.name).sort()).toEqual(["command_receipts", "verifier_leases", "verifier_op_receipts"]);
     } finally { db.closeStrict(); }
   });
 });

@@ -41,6 +41,10 @@ Schema v15 stores `scope TEXT NOT NULL DEFAULT ''` on `kb_notes` and `skills`. S
 
 Schema v16 extends the same grant contract to `claims`. SQLite v15 and version-zero replays retain existing rows and audit history with `scope = ''`. The v16 PG step is explicit and idempotent; no business command auto-upgrades PG. The shared additive-column helper preserves ordered legacy version gates and defaults; `SCHEMA_VERSION` remains the engine and doctor source of truth.
 
+Schema v17 (#205 S2 first slice) adds durable per-instance fencing leases (`verifier_leases`), operation receipts (`verifier_op_receipts`), `verifier_instances.{incarnation, binding_rev}`, and additive S2 acceptance metadata on `verifier_runs` (existing S0/S1 rows retain `mode = 'historical'`). SQLite keeps structural/backup parity and refuses S2 lease grants fail-closed (D1); central PG holds lease write authority and runs explicit v17 upgrade steps via `db upgrade`.
+
+Schema v18 (#297 internal SQLite slice) adds `command_receipts` (composite request-key primary key + unique `receipt_id`, deliberately without business foreign keys) for success-only canonical-intent receipts; SQLite upgrades in place from v17, and PG gains the explicit v18 `PG_UPGRADES` step without enabling PG receipt writes.
+
 ## Further Exploration
 
 - [docs/plan.md](../../../docs/plan.md) — architecture decisions and version history

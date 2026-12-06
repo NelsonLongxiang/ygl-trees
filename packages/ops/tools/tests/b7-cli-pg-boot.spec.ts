@@ -38,6 +38,20 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(HOME, "ygl-trees.db"))).toBe(false); // 不静默建库
   });
 
+  it.each([
+    { action: "timeline", args: [] },
+    { action: "import", args: ["--file", "unopened.json"] },
+    { action: "search", args: ["fixture"] },
+  ])("W1: node $action is refused before workspace setup on PG", ({ action, args }) => {
+    const home = join(HOME, "refused-" + action);
+    const r = run(["node", action, ...args, "--json"], {
+      YGL_HOME: home, YGL_DB_URL: PG, YGL_SESSION: "w1-refusal", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(r.rc, r.raw).toBe(2);
+    expect(JSON.parse(r.out)).toEqual({ error: expect.stringContaining("this command needs the SQLite workspace face") });
+    expect(existsSync(home)).toBe(false);
+  });
+
   it("db stats in PG mode → pg connection error (not sqlite no-database)", () => {
     const r = run(["db", "stats", "--json"], { YGL_DB_URL: PG });
     expect(r.rc).toBe(1);

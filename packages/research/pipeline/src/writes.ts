@@ -14,6 +14,7 @@
  * into writeResult()/ack(). Event kind strings match Store.log exactly so
  * `agent log` history stays homogeneous.
  */
+import { randomBytes } from "node:crypto";
 import { DataSource, EntityManager } from "typeorm";
 import { validateScope } from "../../../core/text/src/scope";
 export { validateScope } from "../../../core/text/src/scope";
@@ -1583,42 +1584,53 @@ export interface VerifierInstanceInput {
   state: string;
 }
 
-/** Register a verifier instance. Same identity again → the existing row with `dup: true`; a different
- *  owner or schedule on that call updates the row in place (they are not part of the identity) and
- *  `updated` names the changed fields. The state of an existing row is never changed here. */
-export async function verifierInstanceCreate(
-  ds: DataSource,
-  o: VerifierInstanceInput
-): Promise<WriteResult & { updated: string[] }> {
+async function revokeVerifierLeasePg(mgr: EntityManager, instanceId: string, reason: string): Promise<void> {
+  const cur = (await mgr.query(`SELECT generation::text AS generation,holder FROM verifier_leases WHERE instance_id=$1 FOR UPDATE`, [instanceId])) as Array<{ generation: string; holder: string | null }>;
+  if (!cur.length) return;
+  if (BigInt(cur[0].generation) >= 9223372036854775807n) throw new Error("lease generation reached PG bigint upper bound; refusing wraparound");
+  const raw = await mgr.query(
+    `WITH d AS MATERIALIZED (SELECT clock_timestamp() t) UPDATE verifier_leases SET generation=generation+1,holder=NULL,attempt_id=NULL,expires_at=NULL,claimed_at=NULL,claim_op_id=NULL,updated=to_char((SELECT t FROM d) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') WHERE instance_id=$1 RETURNING generation::text AS generation`,
+    [instanceId]
+  );
+  const rows = (Array.isArray(raw) && raw.length === 2 && Array.isArray(raw[0]) && typeof raw[1] === "number" ? raw[0] : Array.isArray(raw) ? raw : []) as Array<{ generation: string }>;
+  if (cur[0].holder !== null && rows.length) {
+    await logEvent(mgr, "verifier.lease.revoke", "verifier_instance", instanceId, { reason, previous_holder: cur[0].holder, next_generation: rows[0].generation });
+  }
+}
+
+export async function verifierInstanceCreate(ds: DataSource, o: VerifierInstanceInput): Promise<WriteResult & { updated: string[] }> {
   return runTx(ds, async (mgr) => {
-    const ex = (await mgr.query(`SELECT * FROM verifier_instances WHERE identity_sha256=?`, [o.identity_sha256])) as any[];
-    if (ex.length) {
-      const row = ex[0];
-      const updated: string[] = [];
-      if (o.owner && o.owner !== row.owner) updated.push("owner");
-      if (o.schedule && o.schedule !== row.schedule) updated.push("schedule");
-      if (updated.length) {
-        const now = nowIso();
-        await mgr.query(`UPDATE verifier_instances SET owner=?, schedule=?, updated=? WHERE id=?`, [
-          updated.includes("owner") ? o.owner : row.owner,
-          updated.includes("schedule") ? o.schedule : row.schedule,
-          now,
-          row.id,
-        ]);
-        await logEvent(mgr, "verifier.instance.update", "verifier_instance", row.id, { fields: updated });
+    const isPg = ormDialect(mgr) === "postgres";
+    const q = (sql: string, p: any[]) => mgr.query(isPg ? sql.replace(/\?/g, (() => { let i = 0; return () => `$${++i}`; })()) : sql, p) as Promise<any[]>;
+    const incarnation = `inc_${randomBytes(12).toString("hex")}`;
+    const selSql = `SELECT * FROM verifier_instances WHERE identity_sha256=?${isPg ? " FOR UPDATE" : ""}`;
+    let ex = await q(selSql, [o.identity_sha256]);
+    if (!ex.length) {
+      const now = nowIso();
+      const params = [o.id, o.identity_sha256, o.kind, o.pack, o.pack_version, o.binding, o.owner, o.schedule || "manual", o.state, now, now, incarnation];
+      const ins = await q(
+        `INSERT INTO verifier_instances(id,identity_sha256,kind,pack,pack_version,binding,owner,schedule,state,note,created,updated,incarnation,binding_rev) VALUES(?,?,?,?,?,?,?,?,?,'',?,?,?,1)${isPg ? " ON CONFLICT (identity_sha256) DO NOTHING RETURNING *" : ""}`,
+        params
+      );
+      if (!isPg || ins.length) {
+        await logEvent(mgr, "verifier.instance.create", "verifier_instance", o.id, { pack: `${o.pack}@${o.pack_version}`, owner: o.owner, state: o.state });
+        return { row: isPg ? ins[0] : (await q(`SELECT * FROM verifier_instances WHERE id=?`, [o.id]))[0], dup: false, updated: [] };
       }
-      const fresh = (await mgr.query(`SELECT * FROM verifier_instances WHERE id=?`, [row.id])) as any[];
-      return { row: fresh[0], dup: true, updated };
+      ex = await q(selSql, [o.identity_sha256]);
     }
-    const now = nowIso();
-    await mgr.query(
-      `INSERT INTO verifier_instances(id,identity_sha256,kind,pack,pack_version,binding,owner,schedule,state,note,created,updated)
-       VALUES(?,?,?,?,?,?,?,?,?,'',?,?)`,
-      [o.id, o.identity_sha256, o.kind, o.pack, o.pack_version, o.binding, o.owner, o.schedule || "manual", o.state, now, now]
-    );
-    await logEvent(mgr, "verifier.instance.create", "verifier_instance", o.id, { pack: `${o.pack}@${o.pack_version}`, owner: o.owner, state: o.state });
-    const rows = (await mgr.query(`SELECT * FROM verifier_instances WHERE id=?`, [o.id])) as any[];
-    return { row: rows[0], dup: false, updated: [] };
+    const row = ex[0];
+    const updated: string[] = [];
+    if (o.owner && o.owner !== row.owner) updated.push("owner");
+    if (o.schedule && o.schedule !== row.schedule) updated.push("schedule");
+    if (updated.length) {
+      const ownerChanged = updated.includes("owner");
+      await q(`UPDATE verifier_instances SET owner=?,schedule=?,updated=?,binding_rev=binding_rev+? WHERE id=?`, [
+        ownerChanged ? o.owner : row.owner, updated.includes("schedule") ? o.schedule : row.schedule, nowIso(), ownerChanged ? 1 : 0, row.id,
+      ]);
+      if (isPg && ownerChanged) await revokeVerifierLeasePg(mgr, row.id, "owner_change");
+      await logEvent(mgr, "verifier.instance.update", "verifier_instance", row.id, { fields: updated });
+    }
+    return { row: (await q(`SELECT * FROM verifier_instances WHERE id=?`, [row.id]))[0], dup: true, updated };
   });
 }
 
@@ -1647,10 +1659,11 @@ export async function verifierRunRecord(
     let created = false;
     const now = nowIso();
     if (!inst) {
+      const incarnation = `inc_${randomBytes(12).toString("hex")}`;
       await mgr.query(
-        `INSERT INTO verifier_instances(id,identity_sha256,kind,pack,pack_version,binding,owner,schedule,state,note,created,updated)
-         VALUES(?,?,?,?,?,?,?,?,?,'',?,?)`,
-        [instance.id, instance.identity_sha256, instance.kind, instance.pack, instance.pack_version, instance.binding, instance.owner, instance.schedule || "manual", instance.state, now, now]
+        `INSERT INTO verifier_instances(id,identity_sha256,kind,pack,pack_version,binding,owner,schedule,state,note,created,updated,incarnation,binding_rev)
+         VALUES(?,?,?,?,?,?,?,?,?,'',?,?,?,1)`,
+        [instance.id, instance.identity_sha256, instance.kind, instance.pack, instance.pack_version, instance.binding, instance.owner, instance.schedule || "manual", instance.state, now, now, incarnation]
       );
       await logEvent(mgr, "verifier.instance.create", "verifier_instance", instance.id, { pack: `${instance.pack}@${instance.pack_version}`, owner: instance.owner, kind: instance.kind });
       inst = ((await mgr.query(`SELECT * FROM verifier_instances WHERE id=?`, [instance.id])) as any[])[0];
@@ -1672,16 +1685,17 @@ export async function verifierRunRecord(
   });
 }
 
-/** Retire an instance (it stays readable). Already retired → `dup: true`, reason unchanged. */
 export async function verifierInstanceRetire(ds: DataSource, id: string, reason: string): Promise<WriteResult> {
   return runTx(ds, async (mgr) => {
-    const rows = (await mgr.query(`SELECT * FROM verifier_instances WHERE id=?`, [id])) as any[];
+    const isPg = ormDialect(mgr) === "postgres";
+    const q = (sql: string, p: any[]) => mgr.query(isPg ? sql.replace(/\?/g, (() => { let i = 0; return () => `$${++i}`; })()) : sql, p) as Promise<any[]>;
+    const rows = await q(`SELECT * FROM verifier_instances WHERE id=?${isPg ? " FOR UPDATE" : ""}`, [id]);
     if (!rows.length) throw new Error(`verifier instance not found: ${id}`);
     if (rows[0].state === "retired") return { row: rows[0], dup: true };
-    await mgr.query(`UPDATE verifier_instances SET state='retired', note=?, updated=? WHERE id=?`, [reason, nowIso(), id]);
+    await q(`UPDATE verifier_instances SET state='retired',note=?,updated=? WHERE id=?`, [reason, nowIso(), id]);
+    if (isPg) await revokeVerifierLeasePg(mgr, id, "instance_retire");
     await logEvent(mgr, "verifier.instance.retire", "verifier_instance", id, { reason });
-    const fresh = (await mgr.query(`SELECT * FROM verifier_instances WHERE id=?`, [id])) as any[];
-    return { row: fresh[0], dup: false };
+    return { row: (await q(`SELECT * FROM verifier_instances WHERE id=?`, [id]))[0], dup: false };
   });
 }
 

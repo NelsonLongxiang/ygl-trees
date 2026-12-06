@@ -29,7 +29,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { resolve } from "node:path";
 
@@ -41,6 +41,7 @@ const BIN = resolve(REPO, "dist/bundle/bin.cjs");
 // wait for the job to end and succeed.
 const JOB_MS = 30_000;
 const JOB_STARTED = "SLOW_JOB_STARTED_MARKER";
+const JOB_STOP = "SLOW_JOB_STOP_MARKER";
 let SANDBOX = "", HOME = "";
 
 function cliEnv() {
@@ -61,22 +62,64 @@ function lockHolderPid(): string | null {
 /** Registers the slow job and starts a runner; resolves once the job is running. */
 async function startSlowJob() {
   const marker = resolve(SANDBOX, "job-started");
-  // The script carries its own quotes (see the header): `job add` stores the
-  // command verbatim and the runner execSync()s it through the platform shell.
-  const script = "require('fs').writeFileSync(process.env." + JOB_STARTED + ",'');setTimeout(()=>{}," + JOB_MS + ")";
-  const added = run(["job", "add", "slow", "--manual", "--", '"' + process.execPath + '"', "-e", '"' + script + '"']);
+  const stopMarker = resolve(SANDBOX, "job-stop");
+  const scriptFile = resolve(SANDBOX, "slow-job.cjs");
+  // #336: keep the full JOB_MS (30 s) window while the test runs, but let stop()
+  // signal the grandchild to exit cleanly. Previously `child.kill()` killed only
+  // the runner while the execSync grandchild stayed alive for 30 s holding stderr
+  // open, making `await once(child, "close")` stall ~61 s across the two tests.
+  writeFileSync(
+    scriptFile,
+    [
+      "const fs = require('node:fs');",
+      `const started = process.env[${JSON.stringify(JOB_STARTED)}];`,
+      `const stop = process.env[${JSON.stringify(JOB_STOP)}];`,
+      `const deadline = Date.now() + ${JOB_MS};`,
+      "fs.writeFileSync(started, '');",
+      "const timer = setInterval(() => {",
+      "  if ((stop && fs.existsSync(stop)) || Date.now() >= deadline) {",
+      "    clearInterval(timer);",
+      "    process.exit(0);",
+      "  }",
+      "}, 25);",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  // Quote both paths: `job add` stores its command verbatim and the runner
+  // execSync()s it through the platform shell.
+  const added = run(["job", "add", "slow", "--manual", "--", '"' + process.execPath + '"', '"' + scriptFile + '"']);
   expect(added.rc, added.stderr).toBe(0);
   const list = JSON.parse(run(["job", "list", "--json"]).stdout) as Array<{ id: string; title: string }>;
   const slow = list.find((j) => j.title === "slow");
   expect(slow).toBeTruthy();
   const child = spawn(process.execPath, [BIN, "job", "run", slow!.id], {
-    env: { ...cliEnv(), [JOB_STARTED]: marker },
+    env: { ...cliEnv(), [JOB_STARTED]: marker, [JOB_STOP]: stopMarker },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";
   child.stderr!.on("data", (d: Buffer) => { stderr += d; });
   const closed = once(child, "close");
-  const stop = async () => { child.kill(); await closed; };
+  const stop = async () => {
+    try { writeFileSync(stopMarker, ""); } catch { /* sandbox may already be gone */ }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closed,
+        new Promise<void>((resolveWait) => {
+          timer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try { child.kill(); } catch { /* ignore */ }
+            }
+            resolveWait();
+          }, 5_000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    await closed;
+  };
   // Wait for a state, not for a duration: the job writes the marker once it is
   // running, i.e. the runner is inside execSync. A fixed grace period can
   // expire before the runner has booted on a loaded host; a runner that never
