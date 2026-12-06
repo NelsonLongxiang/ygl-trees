@@ -59,6 +59,13 @@ if [ "${YGL_SKIP_HOOKS:-}" = "1" ]; then
   exit 0
 fi
 
+# #178: fail fast on deep Windows clone roots before burning time on vitest MAX_PATH failures.
+if ! node scripts/check-win-path.mjs; then
+  echo
+  echo "pre-push: FAILED at Windows clone-root path length guard (#178) — push blocked."
+  exit 1
+fi
+
 
 echo "pre-push gate: pnpm test (unit + build + demo)"
 if ! pnpm test; then

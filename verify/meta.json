@@ -84,6 +84,11 @@
       "role": "test"
     },
     {
+      "path": "scripts/check-win-path.mjs",
+      "sha256": "5ae1ac2409d0f0925c58e6d3058e2f3a4f47c6c14d7e7cf30f3a2d0424e80510",
+      "role": "gate"
+    },
+    {
       "path": "scripts/commit-claims.mjs",
       "sha256": "a294c538f1729eb6f7b7ce8d3f8dfb48d9938c6d1a1f9e5cd6694cfe3eb83250",
       "role": "gate"
@@ -1711,6 +1716,14 @@
       "reason": "#142: first-anchor rule accepts a chain from 00000000 that reaches the first git commit blob (squash-merged PRs registered across PR iterations)",
       "actor": "longxiang",
       "at": "2026-12-05T11:33:45.036Z"
+    },
+    {
+      "path": "scripts/check-win-path.mjs",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "5ae1ac2409d0f0925c58e6d3058e2f3a4f47c6c14d7e7cf30f3a2d0424e80510",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "longxiang",
+      "at": "2026-12-06T18:52:00.425Z"
     }
   ],
   "kind": "engine",
