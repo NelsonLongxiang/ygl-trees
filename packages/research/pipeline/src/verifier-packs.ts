@@ -10,11 +10,15 @@
  *    `verifierPackRegister` NEVER trusts a caller-claimed `signature_status`. Signed packs are verified
  *    with Node `node:crypto` Ed25519 against the supplied trusted `key_table` over the domain-separated
  *    canonical manifest bytes (`YGLVERIFY-PACK-v1\0` + u32le(len) + canonical_manifest) whose SHA-256
- *    must equal `manifest_sha256`. Unknown keys, retired keys, malformed/forged signatures, or tampered
- *    manifests are refused fail-closed (rc=2). Unsigned packs are refused unless `allow_unsigned: true`.
+ *    must equal `manifest_sha256` AND whose parsed fields (`pack`, `version`, `engine`, `contract_version`,
+ *    `tags`, `specs`) must match every registered column field-for-field (preventing cross-pack signature
+ *    replay). Unknown keys, retired keys, malformed/forged signatures, or tampered manifests/fields are
+ *    refused fail-closed (rc=2). Unsigned packs are refused unless `allow_unsigned: true`.
  *  - Bound instance creation (`verifierInstanceCreateBound`): resolves and validates the registered pack
  *    (including optional live key-table trust and Ed25519 re-verification) inside the same transaction
  *    before creating or updating `verifier_instances` (fail-closed, zero partial writes).
+ *    Note for S4 Slice 3 CLI wiring: CLI callers must pass the workspace's live `key_table` on resolve/bind
+ *    and unify bound creation with `#366`'s quota admission (`verifierInstanceCreateWithQuota`).
  */
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, verify } from "node:crypto";
 import type { DataSource, EntityManager } from "typeorm";
@@ -314,6 +318,69 @@ export function verifyPackCanonicalSignature(
   }
 }
 
+function stableJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+  const o = v as Record<string, unknown>;
+  return "{" + Object.keys(o).sort().map((k) => JSON.stringify(k) + ":" + stableJson(o[k])).join(",") + "}";
+}
+
+function assertCanonicalManifestMatches(
+  canonicalBuf: Buffer,
+  expected: {
+    name: string;
+    version: string;
+    engine: string;
+    contract_version: string;
+    tags: { mode: VerifierPackMode[]; domain: string[]; business: string[] };
+    specs: VerifierPackSpecPin[];
+  }
+): void {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(canonicalBuf.toString("utf8"));
+  } catch {
+    throw new VerifierPackError(2, "invalid", "canonical_manifest must be valid JSON");
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new VerifierPackError(2, "invalid", "canonical_manifest root must be a JSON object");
+  }
+  const m = doc as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(m, "signature")) {
+    throw new VerifierPackError(2, "invalid", "canonical_manifest must exclude the signature field");
+  }
+  const signedPack = typeof m.pack === "string" ? m.pack.trim() : "";
+  const signedVersion = typeof m.version === "string" ? m.version.trim() : "";
+  const signedEngine = typeof m.engine === "string" ? m.engine.trim() : "";
+  const signedContract = typeof m.contract_version === "string" ? m.contract_version.trim() : "";
+  if (signedPack !== expected.name) {
+    throw new VerifierPackError(2, "digest_mismatch", `signed manifest pack "${signedPack}" does not match registered name "${expected.name}"`);
+  }
+  if (signedVersion !== expected.version) {
+    throw new VerifierPackError(2, "digest_mismatch", `signed manifest version "${signedVersion}" does not match registered version "${expected.version}"`);
+  }
+  if (signedEngine !== expected.engine) {
+    throw new VerifierPackError(2, "digest_mismatch", `signed manifest engine "${signedEngine}" does not match registered engine "${expected.engine}"`);
+  }
+  if (signedContract !== expected.contract_version) {
+    throw new VerifierPackError(2, "digest_mismatch", `signed manifest contract_version "${signedContract}" does not match registered contract_version "${expected.contract_version}"`);
+  }
+  let signedTags: ReturnType<typeof canonicalVerifierPackTags>;
+  let signedSpecs: VerifierPackSpecPin[];
+  try {
+    signedTags = canonicalVerifierPackTags(m.tags);
+    signedSpecs = canonicalVerifierPackSpecs(m.specs);
+  } catch {
+    throw new VerifierPackError(2, "digest_mismatch", "signed manifest tags/specs do not match registered metadata");
+  }
+  if (stableJson(signedTags) !== stableJson(expected.tags)) {
+    throw new VerifierPackError(2, "digest_mismatch", "signed manifest tags do not match registered tags");
+  }
+  if (stableJson(signedSpecs) !== stableJson(expected.specs)) {
+    throw new VerifierPackError(2, "digest_mismatch", "signed manifest specs do not match registered specs");
+  }
+}
+
 function toCanonicalBuffer(raw: Buffer | string | undefined, expectedSha256: string): Buffer {
   if (raw === undefined || raw === null) {
     throw new VerifierPackError(2, "invalid", "canonical_manifest bytes are required to verify pack signature");
@@ -514,13 +581,15 @@ export async function verifierPackRegister(
   let signing_key_id = "";
   let signature = "";
   if (hasSigMaterial) {
-    // Cryptographic Ed25519 verification against trusted key_table (even when allow_unsigned=true).
+    // Cryptographic Ed25519 verification against trusted key_table (even when allow_unsigned=true)
+    // AND field-by-field content binding between signed canonical_manifest and every registered column.
     const canonicalBuf = toCanonicalBuffer(input?.canonical_manifest, manifest_sha256);
     verifyPackCanonicalSignature(
       canonicalBuf,
       { signing_scheme: input?.signing_scheme, signing_key_id: rawKeyId, signature: rawSig },
       opts?.key_table
     );
+    assertCanonicalManifestMatches(canonicalBuf, { name, version, engine, contract_version, tags, specs });
     signature_status = "verified";
     signing_key_id = rawKeyId;
     signature = rawSig;
@@ -637,6 +706,14 @@ export async function verifierPackResolveIn(
         { signing_scheme: PACK_SIGNING_SCHEME, signing_key_id: pack.signing_key_id, signature: pack.signature },
         input.key_table
       );
+      assertCanonicalManifestMatches(canonicalBuf, {
+        name: pack.name,
+        version: pack.version,
+        engine: pack.engine,
+        contract_version: pack.contract_version,
+        tags: pack.tags,
+        specs: pack.specs,
+      });
     } else if (input?.key_table !== undefined) {
       // Re-check live key table trust and non-retirement even when canonical manifest bytes are not passed.
       lookupTrustedKey(pack.signing_key_id, input.key_table);

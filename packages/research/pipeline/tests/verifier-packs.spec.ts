@@ -347,6 +347,86 @@ describe("Cryptographic Ed25519 & key-table signature gate (D5 / S4)", () => {
 
     expect(db.all("SELECT id FROM verifier_instances")).toEqual([]);
   });
+
+  it("binds the Ed25519 signature to every registered field (refuses cross-pack/version/engine/tags/specs signature replay)", async () => {
+    const { db, ds } = await openFixture();
+    const alphaFx = signedPackFixture({
+      name: "@proja/ygl-v-alpha",
+      version: "1.0.0",
+      engine: "0.130.0",
+      contract_version: "1.3",
+      tags: { mode: ["gate"], domain: ["infra"], business: ["pr-review"] },
+      specs: [{ name: "alpha-spec", spec_id: "spec_a1", spec_version: 1, sha256: SPEC_SHA_1 }],
+    });
+    const ok = await verifierPackRegister(ds, alphaFx.input, { key_table: TRUSTED_KEY_TABLE });
+    expect(ok.dup).toBe(false);
+
+    // Exact node-a attack probe: reuse valid signature + canonical_manifest from @proja/ygl-v-alpha@1.0.0
+    // while swapping caller fields to another project, version, engine, contract_version, tags, or specs.
+    await expect(verifierPackRegister(ds, {
+      ...alphaFx.input,
+      name: "@projb/ygl-v-other",
+      version: "9.9.9",
+      engine: "0.999.0",
+      specs: [{ name: "swapped", spec_id: "spec_evil", spec_version: 7, sha256: SPEC_SHA_2 }],
+    }, { key_table: TRUSTED_KEY_TABLE })).rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+
+    // Single-field swaps (each field independently verified against signed canonical_manifest).
+    await expect(verifierPackRegister(ds, { ...alphaFx.input, name: "@projb/ygl-v-alpha" }, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+    await expect(verifierPackRegister(ds, { ...alphaFx.input, version: "2.0.0" }, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+    await expect(verifierPackRegister(ds, { ...alphaFx.input, engine: "0.999.0" }, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+    await expect(verifierPackRegister(ds, { ...alphaFx.input, contract_version: "1.2" }, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+    await expect(verifierPackRegister(ds, { ...alphaFx.input, tags: { mode: ["patrol"], domain: ["infra"], business: ["pr-review"] } }, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+    await expect(verifierPackRegister(ds, { ...alphaFx.input, specs: [{ name: "alpha-spec", spec_id: "spec_a1", spec_version: 1, sha256: SPEC_SHA_2 }] }, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+
+    // canonical_manifest still containing a "signature" property is also refused.
+    const withEmbeddedSig = Buffer.from(JSON.stringify({ ...JSON.parse(alphaFx.canonical.toString("utf8")), signature: "x" }), "utf8");
+    const signedEmbedded = signPackCanonicalBytes(withEmbeddedSig, SEED_TRUSTED);
+    await expect(verifierPackRegister(ds, {
+      ...alphaFx.input,
+      manifest_sha256: signedEmbedded.manifest_sha256,
+      canonical_manifest: withEmbeddedSig,
+      signing_key_id: signedEmbedded.signing_key_id,
+      signature: signedEmbedded.signature,
+    }, { key_table: TRUSTED_KEY_TABLE })).rejects.toMatchObject({ rc: 2, reason: "invalid" });
+
+    // Only the original legitimate @proja/ygl-v-alpha@1.0.0 row exists.
+    expect(db.all("SELECT name,version FROM verifier_packs")).toEqual([{ name: "@proja/ygl-v-alpha", version: "1.0.0" }]);
+  });
+
+  it("closes S3/S9/B5 edge cases (verified row missing key/sig, non-kind:ref target, JSON binding without target)", async () => {
+    const { db, ds } = await openFixture();
+    const fx = signedPackFixture({ name: "@alpha/ygl-v-edge", version: "1.0.0" });
+    await verifierPackRegister(ds, fx.input, { key_table: TRUSTED_KEY_TABLE });
+
+    // S9: malformed target without <kind>:<ref> format is refused fail-closed.
+    await expect(verifierPackResolve(ds, { name: "@alpha/ygl-v-edge", version: "1.0.0", target: "no-colon-target" }))
+      .rejects.toMatchObject({ rc: 2, reason: "invalid" });
+    await expect(verifierPackResolve(ds, { name: "@alpha/ygl-v-edge", version: "1.0.0", target: "UPPER:org/alpha" }))
+      .rejects.toMatchObject({ rc: 2, reason: "invalid" });
+
+    // B5: valid JSON binding object missing target (or whitespace-only target, or array) is refused.
+    await expect(verifierInstanceCreateBound(ds, { ...instanceInput("@alpha/ygl-v-edge", "1.0.0", "git:org/alpha"), binding: "{}" }))
+      .rejects.toMatchObject({ rc: 2, reason: "invalid" });
+    await expect(verifierInstanceCreateBound(ds, { ...instanceInput("@alpha/ygl-v-edge", "1.0.0", "git:org/alpha"), binding: JSON.stringify({ target: "   " }) }))
+      .rejects.toMatchObject({ rc: 2, reason: "invalid" });
+    await expect(verifierInstanceCreateBound(ds, { ...instanceInput("@alpha/ygl-v-edge", "1.0.0", "git:org/alpha"), binding: "[]" }))
+      .rejects.toMatchObject({ rc: 2, reason: "invalid" });
+
+    // S3: a corrupted DB row with signature_status='verified' but missing signing_key_id or signature is still refused.
+    db.run("UPDATE verifier_packs SET signature='' WHERE name='@alpha/ygl-v-edge' AND version='1.0.0'");
+    await expect(verifierPackResolve(ds, { name: "@alpha/ygl-v-edge", version: "1.0.0" }))
+      .rejects.toMatchObject({ rc: 2, reason: "unsigned" });
+    db.run("UPDATE verifier_packs SET signature='sig', signing_key_id='' WHERE name='@alpha/ygl-v-edge' AND version='1.0.0'");
+    await expect(verifierPackResolve(ds, { name: "@alpha/ygl-v-edge", version: "1.0.0" }))
+      .rejects.toMatchObject({ rc: 2, reason: "unsigned" });
+  });
 });
 
 describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/show", () => {
@@ -390,7 +470,10 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
     expect(db.all("SELECT kind FROM events WHERE kind='verifier.pack.register'")).toHaveLength(1);
 
     // Same name@version + validly signed DIFFERENT canonical manifest => refused conflict (rc=2), original preserved.
-    const fxConflict = signedPackFixture({}, SEED_TRUSTED, JSON.stringify({ different: true }));
+    const fxConflict = signedPackFixture({
+      tags: { mode: ["tree", "gate"], domain: ["frontend", "infra"], business: ["pr-review"] },
+      specs: [{ name: "a-leaf", spec_id: "spec_a", spec_version: 3, sha256: SPEC_SHA_2 }],
+    });
     await expect(verifierPackRegister(ds, fxConflict.input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "conflict" });
     const stored = await verifierPackShow(ds, { name: "ygl-v-core-aggregate", version: "1.0.0" });
@@ -590,6 +673,7 @@ describe("PostgreSQL dialect & row-locking SQL verification (mock PG)", () => {
     const queries: string[] = [];
     const fx = signedPackFixture({
       name: "ygl-v-pr-gate",
+      tags: { mode: ["gate"], domain: [], business: [] },
       specs: [{ name: "gate", spec_id: "spec_g1", spec_version: 1, sha256: SPEC_SHA_1 }],
     });
     const packRow = {
