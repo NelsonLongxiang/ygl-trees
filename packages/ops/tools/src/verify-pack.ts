@@ -36,13 +36,22 @@ export const PACK_MODES = ["gate", "patrol", "tree", "release", "construct", "lo
 export const PACK_CONTRACT_VERSIONS = ["1.1", "1.2", "1.3"] as const;
 export type PackMode = (typeof PACK_MODES)[number];
 
-export const USAGE_PACK = "usage: verify pack lint|inspect|discover [<path>] [--dir <dir>]... [--keys <file>] [--require-signed] [--target <kind:ref>] [--scope <s>] [--tag <axis=val>]... (see ygl-trees verify --help)";
-export const PACK_FLAGS = ["dir", "keys", "require-signed", "target", "scope", "tag"];
+export const PACK_READONLY_SUBS = ["lint", "inspect", "discover"] as const;
+export const PACK_REGISTRY_SUBS = ["register", "list", "show", "retire"] as const;
+const PACK_STATES = ["active", "retired"] as const;
+const PACK_SIG_STATUSES = ["unsigned", "verified", "invalid", "untrusted"] as const;
+
+export const USAGE_PACK = "usage: verify pack lint|inspect|discover|register|list|show|retire [<path>|<name@version>] [--dir <dir>]... [--keys <file>] [--require-signed|--allow-unsigned] [--target <kind:ref>] [--scope <s>] [--state active|retired] [--signature-status unsigned|verified] [--tag <axis=val>]... [--note <text>] [--reason <why>] (see ygl-trees verify --help)";
+export const PACK_FLAGS = ["dir", "keys", "require-signed", "target", "scope", "tag", "allow-unsigned", "note", "state", "signature-status", "reason"];
 
 const SUB_FLAGS: Record<string, string[]> = {
   lint: ["keys", "require-signed", "target"],
   inspect: ["keys", "target"],
   discover: ["dir", "keys", "require-signed", "scope", "tag"],
+  register: ["keys", "allow-unsigned", "note"],
+  list: ["scope", "state", "signature-status", "tag"],
+  show: [],
+  retire: ["reason"],
 };
 
 const PACK_NAME_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -489,7 +498,7 @@ export function discoverVerifierPacks(
   };
 }
 
-function parseTagFilter(raw: string): { axis: "domain" | "business" | "mode"; value: string } | string {
+export function parseTagFilter(raw: string): { axis: "domain" | "business" | "mode"; value: string } | string {
   const idx = raw.indexOf("=");
   if (idx <= 0 || idx === raw.length - 1) return `--tag must be <domain|business|mode>=<value> (got ${JSON.stringify(raw)})`;
   const axis = raw.slice(0, idx).trim();
@@ -500,6 +509,18 @@ function parseTagFilter(raw: string): { axis: "domain" | "business" | "mode"; va
   return { axis, value };
 }
 
+export function parsePackRef(raw: string): { name: string; version: string } | string {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  const at = s.lastIndexOf("@");
+  if (at <= 0) return `pack reference must be <name>@<version>, got: ${s || "(empty)"}`;
+  const name = s.slice(0, at);
+  const version = s.slice(at + 1);
+  const { problem } = resolvePackScope(name);
+  if (problem) return problem;
+  if (!SEMVER_RE.test(version)) return `pack version must be semver X.Y.Z, got: ${version || "(empty)"}`;
+  return { name, version };
+}
+
 /** I/O-free usage check (#175 ordering): runs before any disk or DB access. */
 export function packPreflight(rest: string[], flags: Record<string, any>): string | null {
   const sub = rest[0];
@@ -507,9 +528,10 @@ export function packPreflight(rest: string[], flags: Record<string, any>): strin
   if (!allowed) return USAGE_PACK;
   const stray = Object.keys(flags).filter((k) => PACK_FLAGS.includes(k) && !allowed.includes(k));
   if (stray.length) return `${stray.map((k) => `--${k}`).join(" ")} ${stray.length > 1 ? "do" : "does"} not apply to verify pack ${sub} — ${USAGE_PACK}`;
-  if ((sub === "lint" || sub === "inspect") && !rest[1]) return `verify pack ${sub} needs <pack-dir|pack.json> — ${USAGE_PACK}`;
+  if ((sub === "lint" || sub === "inspect" || sub === "register") && !rest[1]) return `verify pack ${sub} needs <pack-dir|pack.json> — ${USAGE_PACK}`;
   if (flags["require-signed"] !== undefined && flags["require-signed"] !== true) return "--require-signed takes no value";
-  for (const k of ["keys", "target", "scope"]) {
+  if (flags["allow-unsigned"] !== undefined && flags["allow-unsigned"] !== true) return "--allow-unsigned takes no value";
+  for (const k of ["keys", "target", "scope", "note", "state", "signature-status", "reason"]) {
     if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
   }
   if (flags.target !== undefined && !TARGET_RE.test(String(flags.target).trim())) return `--target must be <kind>:<ref>`;
@@ -520,6 +542,32 @@ export function packPreflight(rest: string[], flags: Record<string, any>): strin
     if (typeof t !== "string" || !t.trim()) return "--tag needs <axis>=<value>";
     const parsed = parseTagFilter(t);
     if (typeof parsed === "string") return parsed;
+  }
+  if (sub === "register") {
+    if (rest.length > 2) return `verify pack register takes a single <pack-dir|pack.json> — ${USAGE_PACK}`;
+    if (flags["allow-unsigned"] !== true && !flags.keys) {
+      return "verify pack register requires --keys <signing-keys.json> (or pass --allow-unsigned for an unsigned local pack)";
+    }
+  }
+  if (sub === "list") {
+    if (rest.length > 1) return `verify pack list takes no positional arguments — ${USAGE_PACK}`;
+    if (flags.state !== undefined && !(PACK_STATES as readonly string[]).includes(String(flags.state).trim())) {
+      return `--state must be one of ${PACK_STATES.join("|")}, got: ${String(flags.state)}`;
+    }
+    if (flags["signature-status"] !== undefined && !(PACK_SIG_STATUSES as readonly string[]).includes(String(flags["signature-status"]).trim())) {
+      return `--signature-status must be one of ${PACK_SIG_STATUSES.join("|")}, got: ${String(flags["signature-status"])}`;
+    }
+  }
+  if (sub === "show") {
+    if (!rest[1] || rest.length > 2) return `verify pack show needs <name@version> — ${USAGE_PACK}`;
+    const parsed = parsePackRef(rest[1]);
+    if (typeof parsed === "string") return parsed;
+  }
+  if (sub === "retire") {
+    if (!rest[1] || rest.length > 2) return `verify pack retire needs <name@version> and --reason — ${USAGE_PACK}`;
+    const parsed = parsePackRef(rest[1]);
+    if (typeof parsed === "string") return parsed;
+    if (!flags.reason) return `verify pack retire needs --reason <why> — ${USAGE_PACK}`;
   }
   return null;
 }
