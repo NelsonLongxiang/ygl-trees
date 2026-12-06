@@ -2,14 +2,14 @@
   "version": 1,
   "node": "v24.22.1",
   "platform": "darwin",
-  "measured_at": "2026-12-06T16:10:00.000Z",
-  "_attribution": "#385: per-platform cold_start_ms baseline (win32 101 ms from #382 quiet probes; darwin/linux held at 80 ms); bundle_bytes/web_dist_bytes untouched",
-  "_note": "2026-10-26 bundle 831917→852712 归因拆分（监督席 direct-23b690c6）：#83 --batch 实占 +6.2KB（846541→852712，npm 0.115.4 实测）；余 ~14.6KB（831917→846541）为 0.115.0 重定基线后 2% 容差内的累积漂移，本轮随 #83 一并显式入账。 2026-11-21 #295 Item3（监督 direct-9b171543236b）：同 Windows/Node v24.12.0 实测 master134c56d整个bundle855847 B，首次签名源码868631 B，功能增量+12784 B（≤15000）；原839291→master累积+16556 B与本项增量分开。功能增量归属project-sync只读图规划、完整项目计数哈希、冲突/schema校验、显式死进程锁/WAL恢复、事务重放服务、CLI帮助与claim索引快路，含已完成的barrel和source/evidence去重；无无关verify/PGDDL改造。web_dist/cold_start原值与全部容差、minify/keepNames、deps/vendor保持。 2026-11-28 #321（全局统筹裁定 d-9a78d166）：非作者同 Windows/Node v24.12.0 实测 master161b4d4 bundle876310 B（较原基线868631 漂移+7679 B），本栈41d98df 889625 B（功能增量+13315 B：verify-cmds+6094、domain-barrel+4319、reads+1878、bin+1020、async-store+4）。归属 kb 取代/作废四命令、来源/范围/环/单一后继守卫、可撤回作废与历史、查询与技能退役过滤、CLI 帮助；无新依赖/迁移/压缩放宽。web_dist/cold_start 原值与全部容差保持。 2026-12-06 #352（统筹派单 direct-1ece118d0989）：Node v24.22.1 / pnpm 9.15.9 同机实测 master@e8600f2 bundle 906926 B（较原基线 889625 累积漂移 +17301 B，距 2% 容差上限仅余 492 B），合入 #352 后 910855 B（功能增量 +3929 B，归属 command_receipts SQLite/PG DDL、CommandReceipt 实体与清单及 db-cmds/reads/writes 触点）。web_dist/cold_start 原值与全部容差保持。 2026-12-06 #365 对齐 master@00a7165（统筹派单 direct-09b67d62a80f）：Node v24.22.1 / pnpm 9.15.9 实测 929343 B（较 master@00a7165 910855 B 功能增量 +18488 B，归属 #205 S2 Slice 2 无锁 blob-store 暂存与纯净校验、中央 PG 事务回传 verifierRunAccept、幂等发布恢复 verifierRunPublish/publishAcceptedRun、verify lease accept|publish CLI 与 verify instance show S2 字段投影）。无新依赖/迁移/压缩放宽；web_dist_bytes (1401666)、cold_start_ms (80) 与全部容差保持原值。 2026-12-06 #366（含已并入的 #367）对齐 master@f76770a（合入 #365 后重测）：Node v24.22.1 / pnpm 9.15.9 实测 952572 B（较 master@f76770a 929343 B 功能增量 +23229 B：S3 Slice 1 只读巡检/配额/keep-set 规划器 +11454 B，S3 Slice 2 状态机转换/配额拦截/持久化 keep-set 回收含 reclaimed 返修 +11775 B）。无新依赖/迁移/压缩放宽；web_dist_bytes (1401666)、cold_start_ms (80) 与全部容差保持原值。 2026-12-06 #385（队列 177）：cold_start_ms 按平台拆分 by_platform，win32 依据 #382 静息实测（101/98/95/93/93 ms）定为 101 ms（容差 30%，上限 131 ms），darwin（本机实测 37/38/38 ms）与 linux（历史实测 69 ms）维持 80 ms（上限 104 ms）及回退值 80 ms；bundle_bytes (952572)、web_dist_bytes (1401666) 与全部容差原值保持。",
+  "measured_at": "2026-12-06T19:33:00.000Z",
+  "_attribution": "#205 S4 Slice 3 CLI wiring over master@b8e8013: #376+#368 drift (+17860 B over 952572 B → 970432 B) + S4 Slice 3 wiring (+30988 B → 1001420 B: static bundle inclusion of verifier-packs.ts + verify-pack-registry.ts + verify-instance --require-registered-pack + PG routing & help)",
+  "_note": "2026-10-26 bundle 831917→852712 归因拆分（监督席 direct-23b690c6）：#83 --batch 实占 +6.2KB（846541→852712，npm 0.115.4 实测）；余 ~14.6KB（831917→846541）为 0.115.0 重定基线后 2% 容差内的累积漂移，本轮随 #83 一并显式入账。 2026-11-21 #295 Item3（监督 direct-9b171543236b）：同 Windows/Node v24.12.0 实测 master134c56d整个bundle855847 B，首次签名源码868631 B，功能增量+12784 B（≤15000）；原839291→master累积+16556 B与本项增量分开。功能增量归属project-sync只读图规划、完整项目计数哈希、冲突/schema校验、显式死进程锁/WAL恢复、事务重放服务、CLI帮助与claim索引快路，含已完成的barrel和source/evidence去重；无无关verify/PGDDL改造。web_dist/cold_start原值与全部容差、minify/keepNames、deps/vendor保持。 2026-11-28 #321（全局统筹裁定 d-9a78d166）：非作者同 Windows/Node v24.12.0 实测 master161b4d4 bundle876310 B（较原基线868631 漂移+7679 B），本栈41d98df 889625 B（功能增量+13315 B：verify-cmds+6094、domain-barrel+4319、reads+1878、bin+1020、async-store+4）。归属 kb 取代/作废四命令、来源/范围/环/单一后继守卫、可撤回作废与历史、查询与技能退役过滤、CLI 帮助；无新依赖/迁移/压缩放宽。web_dist/cold_start 原值与全部容差保持。 2026-12-06 #352（统筹派单 direct-1ece118d0989）：Node v24.22.1 / pnpm 9.15.9 同机实测 master@e8600f2 bundle 906926 B（较原基线 889625 累积漂移 +17301 B，距 2% 容差上限仅余 492 B），合入 #352 后 910855 B（功能增量 +3929 B，归属 command_receipts SQLite/PG DDL、CommandReceipt 实体与清单及 db-cmds/reads/writes 触点）。web_dist/cold_start 原值与全部容差保持。 2026-12-06 #365 对齐 master@00a7165（统筹派单 direct-09b67d62a80f）：Node v24.22.1 / pnpm 9.15.9 实测 929343 B（较 master@00a7165 910855 B 功能增量 +18488 B，归属 #205 S2 Slice 2 无锁 blob-store 暂存与纯净校验、中央 PG 事务回传 verifierRunAccept、幂等发布恢复 verifierRunPublish/publishAcceptedRun、verify lease accept|publish CLI 与 verify instance show S2 字段投影）。无新依赖/迁移/压缩放宽；web_dist_bytes (1401666)、cold_start_ms (80) 与全部容差保持原值。 2026-12-06 #366（含已并入的 #367）对齐 master@f76770a（合入 #365 后重测）：Node v24.22.1 / pnpm 9.15.9 实测 952572 B（较 master@f76770a 929343 B 功能增量 +23229 B：S3 Slice 1 只读巡检/配额/keep-set 规划器 +11454 B，S3 Slice 2 状态机转换/配额拦截/持久化 keep-set 回收含 reclaimed 返修 +11775 B）。无新依赖/迁移/压缩放宽；web_dist_bytes (1401666)、cold_start_ms (80) 与全部容差保持原值。 2026-12-06 #205 S4 Slice 3（常设队列173 direct-4caed63c13fc）对齐 master@b8e8013：Node v24.22.1 / pnpm 9.15.9 同机实测 master@b8e8013 970432 B（较原基线 952572 B 累积漂移 +17860 B，归属已合入的 #376 Schema v19 DDL/实体 与 #368 S4 Slice 1 只读校验器，距 2% 容差上限仅余 1191 B），本项 CLI 接线后实测 1001420 B（功能增量 +30988 B：#376 事务包登记服务 verifier-packs.ts 首次静态接入 bundle 约 +22 KB + verify-pack-registry.ts / verify-instance --require-registered-pack / PG 路由与帮助约 +9 KB；DB-free verify-pack 独立拆块保持 20.63 kB 不引入 ORM）。无新依赖/迁移/压缩放宽；web_dist_bytes (1401666)、cold_start_ms (80) 与全部容差保持原值。",
   "metrics": {
     "bundle_bytes": {
-      "value": 952572,
+      "value": 1001420,
       "tolerance_rel": 0.02,
-      "measured_at": "2026-12-06T16:10:00.000Z",
+      "measured_at": "2026-12-06T19:33:00.000Z",
       "method": "sum-file-sizes-recursive"
     },
     "web_dist_bytes": {
@@ -32,12 +32,14 @@
         "linux": {
           "value": 80,
           "measured_at": "2026-11-13T18:40:00.899Z",
-          "method": "warm2-min7-retry-once"
+          "method": "warm2-min7-retry-once",
+          "provenance": "inherited from prior global baseline (80 ms); not yet written from Linux host"
         },
         "win32": {
           "value": 101,
           "measured_at": "2026-12-06T19:29:42.000Z",
-          "method": "warm2-min7-retry-once"
+          "method": "warm2-min7-retry-once",
+          "provenance": "#385/#382 quiet Windows x64 Node v24.12.0 probes (101/98/95/93/93 ms)"
         }
       }
     }

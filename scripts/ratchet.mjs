@@ -9,7 +9,7 @@
  *   web_dist_bytes  dist/apps/web/dist 的字节数合计（确定值，容差 2%）
  *   cold_start_ms   `--version` 冷启动最小值（预热 2 次不计 + 7 次取最小；超容差延迟复测一次；容差 30%，按平台分基线 by_platform[platform]，无平台项时回退顶层 value）
  *
- * 变好：提示收紧，基线不动；显式 `--write --reason "<裁定>: <归因>"` 落盘（G6 归因；冷启动仅更新当前平台项，不覆盖其他平台）。
+ * 变好：提示收紧，基线不动；显式 `--write --reason "<裁定>: <归因>"` 落盘（G6 归因；冷启动仅更新当前宿主平台项，不覆盖其他平台；`--platform <异平台>` 仅用于只读比对，禁止与 `--write` 联用）。
  * 变坏：超容差即失败（rc=1），要么优化，要么显式 `--write --reason "<裁定>: <归因>"` 认账重设基线（G6 归因）。
  *
  * 不测墙钟总量（单测总时长）——并行负载下它测的是机器忙闲，不是产品快慢；
@@ -47,6 +47,12 @@ if (
   process.exit(2);
 }
 const platform = platformIdx >= 0 ? platformRaw : process.platform;
+if (write && platformIdx >= 0 && platform !== process.platform) {
+  console.error(
+    `ratchet: --platform ${platform} cannot be combined with --write on host platform ${process.platform} (--platform is read-only for cross-platform comparison)`
+  );
+  process.exit(2);
+}
 // G6（roadmap/#96 条目 5）：先校验裁定号和增量归因，再测量或写入。
 // 校验格式，不查询裁定是否存在；_attribution 保留原始理由。
 const reasonIdx = args.indexOf("--reason");

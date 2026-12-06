@@ -131,6 +131,7 @@ describe("#96 G6 ratchet attribution", () => {
               darwin: { value: 8000, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
               linux: { value: 6000, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
               win32: { value: 1, measured_at: "2026-12-06T19:29:42.000Z", method: "warm2-min7-retry-once" },
+              solaris: { value: "not-a-number", measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
             },
           },
         },
@@ -161,6 +162,15 @@ describe("#96 G6 ratchet attribution", () => {
         base_source: "default",
       });
 
+      const nonNumericSolaris = run([script, "--platform", "solaris", "--json"], { cwd: root });
+      expect(nonNumericSolaris.status, nonNumericSolaris.stdout + nonNumericSolaris.stderr).toBe(0);
+      const solarisJson = JSON.parse(nonNumericSolaris.stdout.slice(nonNumericSolaris.stdout.indexOf("{")));
+      expect(solarisJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
+        base: 5000,
+        platform: "solaris",
+        base_source: "default",
+      });
+
       const failWin = run([script, "--platform", "win32", "--json"], { cwd: root });
       expect(failWin.status, failWin.stdout + failWin.stderr).toBe(1);
       const winJson = JSON.parse(failWin.stdout.slice(failWin.stdout.indexOf("{")));
@@ -177,13 +187,16 @@ describe("#96 G6 ratchet attribution", () => {
     });
   });
 
-  it("#385: --write updates only current platform cold_start_ms without clobbering other platforms or legacy fallback", () => {
+  it("#385: --write updates only host platform cold_start_ms without clobbering other platforms or legacy fallback", () => {
     withAttributionFixture((script, baselinePath, _original, root) => {
       for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
       writeFileSync(join(root, "dist/bundle/bin.cjs"), 'console.log("fixture-version");');
       writeFileSync(join(root, "dist/apps/web/dist/index.html"), "x");
-      const darwinOrig = { value: 80, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" };
-      const linuxOrig = { value: 75, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" };
+      const hostPlat = process.platform;
+      const siblings = ["darwin", "linux", "win32"].filter((p) => p !== hostPlat);
+      const oldStamp = "2026-11-13T18:40:00.899Z";
+      const siblingEntries: Record<string, any> = {};
+      for (const s of siblings) siblingEntries[s] = { value: 75, measured_at: oldStamp, method: "warm2-min7-retry-once" };
       writeFileSync(
         baselinePath,
         JSON.stringify({
@@ -194,31 +207,31 @@ describe("#96 G6 ratchet attribution", () => {
             web_dist_bytes: { value: 1 },
             cold_start_ms: {
               value: 80,
-              measured_at: "2026-11-13T18:40:00.899Z",
+              measured_at: oldStamp,
               method: "warm2-min7-retry-once",
               by_platform: {
-                darwin: darwinOrig,
-                linux: linuxOrig,
-                win32: { value: 9999, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
+                ...siblingEntries,
+                [hostPlat]: { value: 9999, measured_at: oldStamp, method: "warm2-min7-retry-once" },
               },
             },
           },
         }),
       );
 
-      const r = run([script, "--write", "--platform", "win32", "--reason", "#385: relock win32 cold start", "--json"], { cwd: root });
+      const r = run([script, "--write", "--reason", "#385: relock host cold start", "--json"], { cwd: root });
       expect(r.status, r.stdout + r.stderr).toBe(0);
       const written = JSON.parse(readFileSync(baselinePath, "utf8"));
-      expect(written.platform).toBe("win32");
-      expect(written._attribution).toBe("#385: relock win32 cold start");
+      expect(written.platform).toBe(hostPlat);
+      expect(written._attribution).toBe("#385: relock host cold start");
       expect(written._note).toBe("keep-note");
       expect(written.metrics.cold_start_ms.value).toBe(80);
-      expect(written.metrics.cold_start_ms.by_platform.darwin).toEqual(darwinOrig);
-      expect(written.metrics.cold_start_ms.by_platform.linux).toEqual(linuxOrig);
-      expect(written.metrics.cold_start_ms.by_platform.win32.value).not.toBe(9999);
-      expect(written.metrics.cold_start_ms.by_platform.win32.method).toBe("warm2-min7-retry-once");
+      expect(written.metrics.cold_start_ms.measured_at).toBe(oldStamp);
+      for (const s of siblings) expect(written.metrics.cold_start_ms.by_platform[s]).toEqual(siblingEntries[s]);
+      expect(written.metrics.cold_start_ms.by_platform[hostPlat].value).not.toBe(9999);
+      expect(written.metrics.cold_start_ms.by_platform[hostPlat].measured_at).not.toBe(oldStamp);
+      expect(written.metrics.cold_start_ms.by_platform[hostPlat].method).toBe("warm2-min7-retry-once");
 
-      // Legacy baseline without by_platform: --write seeds by_platform[platform] while preserving legacy value
+      // Legacy baseline without by_platform: --write with explicit host --platform seeds by_platform[hostPlat] while preserving legacy value
       writeFileSync(
         baselinePath,
         JSON.stringify({
@@ -227,17 +240,29 @@ describe("#96 G6 ratchet attribution", () => {
           metrics: {
             bundle_bytes: { value: 10 },
             web_dist_bytes: { value: 1 },
-            cold_start_ms: { value: 999, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
+            cold_start_ms: { value: 999, measured_at: oldStamp, method: "warm2-min7-retry-once" },
           },
         }),
       );
-      const rLegacy = run([script, "--write", "--platform", "linux", "--reason", "#385: seed linux from legacy", "--json"], { cwd: root });
+      const rLegacy = run([script, "--write", "--platform", hostPlat, "--reason", "#385: seed host from legacy", "--json"], { cwd: root });
       expect(rLegacy.status, rLegacy.stdout + rLegacy.stderr).toBe(0);
       const legacyWritten = JSON.parse(readFileSync(baselinePath, "utf8"));
       expect(legacyWritten.metrics.cold_start_ms.value).toBe(999);
-      expect(legacyWritten.metrics.cold_start_ms.by_platform.linux.value).toBeTypeOf("number");
-      expect(legacyWritten.metrics.cold_start_ms.by_platform.linux.value).not.toBe(999);
+      expect(legacyWritten.metrics.cold_start_ms.measured_at).toBe(oldStamp);
+      expect(legacyWritten.metrics.cold_start_ms.by_platform[hostPlat].value).toBeTypeOf("number");
+      expect(legacyWritten.metrics.cold_start_ms.by_platform[hostPlat].value).not.toBe(999);
+      expect(legacyWritten.metrics.cold_start_ms.by_platform[hostPlat].measured_at).not.toBe(oldStamp);
       expect(legacyWritten._note).toBe("legacy-note");
+    });
+  });
+
+  it("#385: --write with a foreign --platform exits rc2 and refuses cross-platform overwrite", () => {
+    withAttributionFixture((script, baselinePath, original) => {
+      const foreign = process.platform === "win32" ? "linux" : "win32";
+      const r = run([script, "--write", "--platform", foreign, "--reason", "#385: foreign write probe"]);
+      expect(r.status, r.stdout + r.stderr).toBe(2);
+      expect(r.stderr).toMatch(/cannot be combined with --write/);
+      expect(readFileSync(baselinePath, "utf8")).toBe(original);
     });
   });
 
