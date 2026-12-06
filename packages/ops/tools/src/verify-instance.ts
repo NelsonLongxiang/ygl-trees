@@ -306,7 +306,7 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
     return (async (): Promise<number> => {
       const row = await queryInstanceRow(env, id);
       if (!row) { bad(ctx, `verifier instance not found: ${id}`); return 1; }
-      const runs = await queryRows(env, `SELECT id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,executor,engine_version,created,mode FROM verifier_runs WHERE instance_id=? ORDER BY judged_at DESC,id DESC LIMIT ${SHOW_RUNS}`, [id]);
+      const runs = await queryRows(env, `SELECT id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,executor,engine_version,created,mode,CAST(lease_generation AS TEXT) AS lease_generation,attempt_id,op_id,spec_id,spec_version,spec_sha256,evidence_ref,publish_state,tuple_sha256 FROM verifier_runs WHERE instance_id=? ORDER BY judged_at DESC,id DESC LIMIT ${SHOW_RUNS}`, [id]);
       const lease = await queryLeaseRow(env, id);
       const shown = { ...present(row), lease, runs };
       if (ctx.json) { emitJson(ctx, shown, 2); return 0; }

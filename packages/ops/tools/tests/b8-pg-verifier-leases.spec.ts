@@ -16,12 +16,14 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { pgTargetHash } from "../../../core/database/src/pg-workspace";
 import { createWorkspaceOrm } from "../../../../apps/cli/src/workspace-orm";
 import { verifierInstanceCreate, verifierInstanceRetire } from "../../../research/pipeline/src/writes";
+import { payloadHash } from "../../../verify/core/src/engine";
+import type { VerifyReport } from "../../../verify/core/src/contract";
 import {
   MAX_PG_BIGINT,
   rotateRegistryIncarnation,
@@ -30,6 +32,8 @@ import {
   verifierLeaseRelease,
   verifierLeaseRenew,
 } from "../../../research/pipeline/src/verifier-leases";
+import { verifierRunAccept } from "../../../research/pipeline/src/verifier-handback";
+import { acceptAndPublishRun, publishAcceptedRun } from "../src/verify-handback";
 import { migrateToPg, syncToPg } from "../src/pgsync";
 import { assertNoPgPassword } from "./fixtures/pg-output-guard";
 
@@ -619,6 +623,83 @@ describe.skipIf(!adminUrl)("#205 S2 central PG verifier leases (real PG)", () =>
       expect(after.metaKeys).toEqual(["backend_binding", "verifier.registry_id"]);
     } finally {
       emptyLocal.close();
+      await owner.close();
+    }
+  }, 60000);
+
+  it("S2 Slice 2 (C5/C6/C7): real PG claim → atomic hand-back → duplicate → second-terminal conflict → post-commit release & publish recovery", async () => {
+    const url = await seedMigratedPg("handback");
+    const owner = createWorkspaceOrm({ dialect: "postgres", url });
+    const verifyRoot = join(root, "hb-verify");
+    mkdirSync(join(verifyRoot, "registrations"), { recursive: true });
+    mkdirSync(join(verifyRoot, "binaries"), { recursive: true });
+    const specSha = "a".repeat(64);
+    const targetSha = "b".repeat(64);
+    const baseReport: VerifyReport = {
+      contract_version: "1.1",
+      run_id: "run_pg_hb_1",
+      spec_id: "spec_pg_hb",
+      data_source: { kind: "sqlite-snapshot", sha256: targetSha, source: "snap.db", captured_at: "2026-12-06T00:00:00Z" },
+      started: "2026-12-06T00:00:00Z",
+      finished: "2026-12-06T00:00:05Z",
+      verifier: { mode: "open", engine_version: "0.129.0", spec_version: 1, corpus_version: "1.0", sealed_review: false },
+      as_of: { kind: "commit", ref: "abc1234" },
+      summary: { pass: 1, fail: 0, needs_material: 0, error: 0 },
+      overall: "PASS",
+      reason: "pg handback ok",
+      vu: [],
+      exceptions: [],
+    };
+    const report: VerifyReport = { ...baseReport, payload_sha256: payloadHash({ ...baseReport, payload_sha256: undefined } as VerifyReport) };
+    const reportFile = join(root, "pg-hb-report.json");
+    writeFileSync(reportFile, JSON.stringify(report));
+
+    try {
+      const ds = await owner.getPgOrm(url);
+      await createActiveInstance(ds, "vi_hb_pg", "o/hb");
+      const lease = await verifierLeaseClaim(ds, { instance_id: "vi_hb_pg", holder: "node-a", op_id: "op-hb-claim", ttl_seconds: 60, attempt_id: "att-hb-1" });
+
+      // Fault injection after run write rolls back atomically (zero residue in PG)
+      await expect(verifierRunAccept(ds, {
+        instance_id: "vi_hb_pg", run_id: "run_pg_hb_fail", holder: "node-a", op_id: "op-hb-fail",
+        generation: lease.generation, attempt_id: "att-hb-1", verdict: "PASS", judged_at: report.finished,
+        spec_id: "spec_pg_hb", spec_version: 1, spec_sha256: specSha, payload_sha256: report.payload_sha256!,
+        engine_version: "0.129.0", evidence_ref: `sha256:${specSha}`,
+      }, { afterRunWrite: async () => { throw new Error("injected-pg-rollback"); } })).rejects.toMatchObject({ rc: 1, reason: "process_error" });
+
+      const afterRollback = await withClient(url, async (c) => ({
+        runs: (await c.query("SELECT count(*)::int n FROM verifier_runs WHERE instance_id='vi_hb_pg'")).rows[0].n,
+        term: (await c.query("SELECT terminal_run_id FROM verifier_leases WHERE instance_id='vi_hb_pg'")).rows[0].terminal_run_id,
+      }));
+      expect(afterRollback).toEqual({ runs: 0, term: null });
+
+      // Full stage + atomic accept + publish + post-commit release
+      const accepted = await acceptAndPublishRun(verifyRoot, ds, {
+        instance_id: "vi_hb_pg", holder: "node-a", op_id: "op-hb-acc", generation: lease.generation,
+        attempt_id: "att-hb-1", report_path: reportFile, spec_sha256: specSha,
+        registry_id: lease.registry_id, registry_incarnation: lease.registry_incarnation, incarnation: lease.incarnation,
+        release_op_id: "op-hb-rel",
+      }, { registrationsDir: join(verifyRoot, "registrations"), binariesDir: join(verifyRoot, "binaries"), resolveKeyTable: () => null });
+      expect(accepted).toMatchObject({ run_id: "run_pg_hb_1", mode: "s2", publish_state: "ready", released: true, duplicate: false });
+      expect(existsSync(accepted.report_path!)).toBe(true);
+
+      // Post-release write replay MUST refuse stale_acquisition (no prior-first bypass)
+      await expect(verifierRunAccept(ds, {
+        instance_id: "vi_hb_pg", run_id: "run_pg_hb_1", holder: "node-a", op_id: "op-hb-acc",
+        generation: lease.generation, attempt_id: "att-hb-1", verdict: "PASS", judged_at: report.finished,
+        spec_id: "spec_pg_hb", spec_version: 1, spec_sha256: specSha, payload_sha256: report.payload_sha256!,
+        target_sha: targetSha, engine_version: "0.129.0", evidence_ref: accepted.evidence_ref,
+        registry_id: lease.registry_id, registry_incarnation: lease.registry_incarnation, incarnation: lease.incarnation,
+      })).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
+
+      // Read-only receipt lookup succeeds with historical=true, authority=false
+      const rec = await verifierLeaseReceiptLookup(ds, { op_id: "op-hb-acc", holder: "node-a" });
+      expect(rec).toMatchObject({ kind: "accept", historical: true, authority: false, run_id: "run_pg_hb_1" });
+
+      // Idempotent publish recovery no-op
+      const pubAgain = await publishAcceptedRun(verifyRoot, ds, { instance_id: "vi_hb_pg", run_id: "run_pg_hb_1", evidence_ref: accepted.evidence_ref, actor: "node-a" });
+      expect(pubAgain).toMatchObject({ publish_state: "ready", changed: false });
+    } finally {
       await owner.close();
     }
   }, 60000);

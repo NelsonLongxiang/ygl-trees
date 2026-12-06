@@ -12,7 +12,7 @@ export const MAX_LEASE_TTL_SECONDS = 3600;
 export const DEFAULT_LEASE_TTL_SECONDS = 60;
 export const MAX_PG_BIGINT = 9223372036854775807n;
 
-export type VerifierLeaseReason = "unauthorized" | "invalid" | "conflict" | "inactive" | "busy" | "stale_acquisition" | "not_found" | "process_error";
+export type VerifierLeaseReason = "unauthorized" | "invalid" | "conflict" | "invalid_evidence" | "inactive" | "busy" | "stale_acquisition" | "not_found" | "process_error";
 
 export class VerifierLeaseError extends Error {
   readonly rc: 1 | 2;
@@ -88,9 +88,9 @@ type InstRow = { id: string; state: string; incarnation: string; binding_rev: nu
 type LeaseAuthRow = { generation: string; holder: string | null; terminal_run_id: string | null; is_live: boolean };
 
 const TOKEN_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
-const UTC = (e: string) => `to_char((${e}) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-const RECEIPT_SQL = `SELECT op_id,instance_id,kind,actor,request_sha256,generation::text AS generation,outcome,result_json,created FROM verifier_op_receipts WHERE op_id=$1`;
-const LEASE_LIVE_SQL = `SELECT instance_id,generation::text AS generation,holder,terminal_run_id,(expires_at IS NOT NULL AND expires_at::timestamptz>clock_timestamp()) AS is_live FROM verifier_leases WHERE instance_id=$1`;
+export const UTC = (e: string) => `to_char((${e}) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+export const RECEIPT_SQL = `SELECT op_id,instance_id,kind,actor,request_sha256,generation::text AS generation,outcome,result_json,created FROM verifier_op_receipts WHERE op_id=$1`;
+export const LEASE_LIVE_SQL = `SELECT instance_id,generation::text AS generation,holder,attempt_id,terminal_run_id,(expires_at IS NOT NULL AND expires_at::timestamptz>clock_timestamp()) AS is_live FROM verifier_leases WHERE instance_id=$1`;
 const CLEAR_COLS = `generation=generation+1,holder=NULL,attempt_id=NULL,expires_at=NULL,claimed_at=NULL,claim_op_id=NULL,updated=${UTC("SELECT t FROM d")}`;
 
 function canonicalJson(v: unknown): string {
@@ -138,14 +138,14 @@ export function nextGeneration(cur: bigint): bigint {
   return cur + 1n;
 }
 
-const requirePg = (ds: DataSource) => {
+export const requirePg = (ds: DataSource) => {
   if (ormDialect(ds) !== "postgres") throw new VerifierLeaseError(2, "invalid", "verify lease requires central PG (YGL_DB_URL; #205 D1)");
 };
 
-const pgRows = <T = any>(r: unknown): T[] =>
+export const pgRows = <T = any>(r: unknown): T[] =>
   !Array.isArray(r) ? [] : r.length === 2 && Array.isArray(r[0]) && typeof r[1] === "number" ? (r[0] as T[]) : (r as T[]);
 
-function redactPgError(err: any): VerifierLeaseError {
+export function redactPgError(err: any): VerifierLeaseError {
   if (err instanceof VerifierLeaseError) return err;
   const code = String(err?.code || err?.driverError?.code || "");
   if (code === "23505") return new VerifierLeaseError(2, "conflict", "lease/receipt conflict");
@@ -160,7 +160,7 @@ const isLive = (reg: RegId, inst: { state: string; incarnation: string } | undef
 
 const REG_SQL = `SELECT key,value FROM meta WHERE key IN ('verifier.registry_id','verifier.registry_incarnation')`;
 
-async function readRegistryMeta(q: { query(s: string, p?: any[]): Promise<any> }): Promise<RegId> {
+export async function readRegistryMeta(q: { query(s: string, p?: any[]): Promise<any> }): Promise<RegId> {
   const m = new Map(((await q.query(REG_SQL)) as Array<{ key: string; value: string }>).map((r) => [r.key, r.value]));
   return { registry_id: m.get("verifier.registry_id") || "", registry_incarnation: m.get("verifier.registry_incarnation") || "" };
 }

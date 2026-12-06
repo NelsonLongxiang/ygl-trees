@@ -1,0 +1,459 @@
+/**
+ * #205 S2 (Slice 2): Central PostgreSQL transactional run hand-back & publish recovery.
+ *
+ * Implements S2 lease plan §§5–7 on top of Slice 1 (#349) without changing Schema v17:
+ *  - Shared canonical lock order (verifier_instances → verifier_leases → verifier_runs).
+ *  - Lock-after clock_timestamp() fencing (expires_at > t_decision; equal = expired).
+ *  - Atomic terminal_run_id seal + verifier_runs insert (mode='s2', publish_state='pending')
+ *    + verifier_op_receipts insert (kind='accept') + audit event in ONE PG transaction.
+ *  - Single terminal run per acquisition (second terminal run on same generation → conflict).
+ *  - No prior-first bypass on stale/retired writes (expired/retired replays refuse; historical
+ *    lookup uses read-only verifierLeaseReceiptLookup).
+ *  - Idempotent post-commit publish state transitions (pending/evidence_unavailable → ready;
+ *    ready/pending → evidence_unavailable).
+ */
+import type { DataSource, EntityManager } from "typeorm";
+import { logEvent, runTx } from "./writes";
+import {
+  canonicalRequestHash,
+  ensureRegistryIdentityPg,
+  LEASE_LIVE_SQL,
+  parseGeneration,
+  pgRows,
+  RECEIPT_SQL,
+  redactPgError,
+  requirePg,
+  UTC,
+  validateToken,
+  VerifierLeaseError,
+} from "./verifier-leases";
+
+export const S2_VERDICTS = new Set(["PASS", "FAIL", "NEEDS-MATERIAL", "ERROR"]);
+export const S2_PUBLISH_STATES = new Set(["pending", "ready", "evidence_unavailable"]);
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const EVIDENCE_REF_RE = /^sha256:[0-9a-f]{64}$/;
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export type PublishState = "pending" | "ready" | "evidence_unavailable";
+
+export interface HandbackTestHooks {
+  afterLocks?: () => Promise<void>;
+  afterLeaseSeal?: () => Promise<void>;
+  afterRunWrite?: () => Promise<void>;
+  afterReceiptWrite?: () => Promise<void>;
+  afterAuditWrite?: () => Promise<void>;
+}
+
+export interface VerifierRunAcceptInput {
+  instance_id: string;
+  run_id: string;
+  holder: string;
+  op_id: string;
+  generation: string | bigint;
+  attempt_id: string;
+  verdict: string;
+  judged_at: string;
+  spec_id: string;
+  spec_version: number;
+  spec_sha256: string;
+  payload_sha256: string;
+  archive_sha256?: string;
+  target_sha?: string;
+  engine_version: string;
+  evidence_ref: string;
+  registry_id?: string;
+  registry_incarnation?: string;
+  incarnation?: string;
+  binding_rev?: number;
+  pack?: string;
+  pack_version?: string;
+}
+
+export interface VerifierRunAcceptReceipt {
+  registry_id: string;
+  registry_incarnation: string;
+  instance_id: string;
+  incarnation: string;
+  binding_rev: number;
+  run_id: string;
+  executor: string;
+  generation: string;
+  attempt_id: string;
+  op_id: string;
+  verdict: string;
+  judged_at: string;
+  target_sha: string;
+  spec_id: string;
+  spec_version: number;
+  spec_sha256: string;
+  payload_sha256: string;
+  archive_sha256: string;
+  engine_version: string;
+  evidence_ref: string;
+  publish_state: PublishState;
+  tuple_sha256: string;
+  created: string;
+  mode: "s2";
+}
+
+export interface VerifierRunPublishInput {
+  instance_id: string;
+  run_id: string;
+  state: "ready" | "evidence_unavailable";
+  actor: string;
+  reason?: string;
+}
+
+export interface VerifierRunPublishResult {
+  instance_id: string;
+  run_id: string;
+  previous_state: PublishState;
+  publish_state: PublishState;
+  evidence_ref: string;
+  changed: boolean;
+}
+
+type InstRow = { id: string; state: string; incarnation: string; binding_rev: number; pack: string; pack_version: string };
+type LeaseRow = { generation: string; holder: string | null; attempt_id: string | null; terminal_run_id: string | null; is_live: boolean };
+
+export function validateSha256Hex(raw: unknown, field: string, optional = false): string {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase().replace(/^sha256:/, "") : "";
+  if (!s && optional) return "";
+  if (!SHA256_RE.test(s)) throw new VerifierLeaseError(2, "invalid", `${field} must be 64 lowercase hex chars`);
+  return s;
+}
+
+export function validateEvidenceRef(raw: unknown): string {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!EVIDENCE_REF_RE.test(s)) throw new VerifierLeaseError(2, "invalid_evidence", "evidence_ref must be sha256:<64 hex>");
+  return s;
+}
+
+export function validateSafeRunId(raw: unknown, field: string): string {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!SAFE_ID_RE.test(s)) throw new VerifierLeaseError(2, "invalid", `${field} must match [A-Za-z0-9_-]{1,128}`);
+  return s;
+}
+
+export function canonicalExecutionTupleHash(tuple: {
+  registry_id: string;
+  registry_incarnation: string;
+  instance_id: string;
+  incarnation: string;
+  binding_rev: number;
+  run_id: string;
+  executor: string;
+  generation: string;
+  attempt_id: string;
+  verdict: string;
+  judged_at: string;
+  target_sha: string;
+  spec_id: string;
+  spec_version: number;
+  spec_sha256: string;
+  payload_sha256: string;
+  archive_sha256: string;
+  engine_version: string;
+  evidence_ref: string;
+}): string {
+  return canonicalRequestHash(tuple);
+}
+
+async function replayAcceptPrior(
+  mgr: EntityManager,
+  instanceId: string,
+  holder: string,
+  opId: string,
+  reqHash: string,
+  reg: { registry_id: string; registry_incarnation: string },
+  lockedInst?: InstRow
+): Promise<(VerifierRunAcceptReceipt & { duplicate: true }) | null> {
+  const prior = ((await mgr.query(RECEIPT_SQL, [opId])) as any[])[0];
+  if (!prior) return null;
+  if (prior.kind !== "accept" || prior.instance_id !== instanceId || prior.actor !== holder || prior.request_sha256 !== reqHash) {
+    throw new VerifierLeaseError(2, "conflict", `op_id ${opId} conflict`);
+  }
+  const saved = JSON.parse(prior.result_json) as VerifierRunAcceptReceipt;
+  const inst = lockedInst ?? ((await mgr.query(`SELECT id,state,incarnation,binding_rev,pack,pack_version FROM verifier_instances WHERE id=$1 FOR UPDATE`, [saved.instance_id])) as InstRow[])[0];
+  if (!inst || inst.state !== "active") {
+    throw new VerifierLeaseError(2, "inactive", `accept op_id ${opId} instance inactive`);
+  }
+  const lease = ((await mgr.query(`${LEASE_LIVE_SQL} FOR UPDATE`, [saved.instance_id])) as LeaseRow[])[0];
+  const live = Boolean(
+    reg.registry_id === saved.registry_id &&
+    reg.registry_incarnation === saved.registry_incarnation &&
+    inst.incarnation === saved.incarnation &&
+    Number(inst.binding_rev) === Number(saved.binding_rev) &&
+    lease?.holder === holder &&
+    lease.generation === String(saved.generation) &&
+    lease.attempt_id === saved.attempt_id &&
+    lease.terminal_run_id === saved.run_id &&
+    lease.is_live === true
+  );
+  if (!live) {
+    throw new VerifierLeaseError(2, "stale_acquisition", `accept op_id ${opId} lease no longer live; use read-only receipt lookup`);
+  }
+  return { ...saved, duplicate: true };
+}
+
+export async function verifierRunAccept(
+  ds: DataSource,
+  input: VerifierRunAcceptInput,
+  hooks?: HandbackTestHooks
+): Promise<VerifierRunAcceptReceipt & { duplicate: boolean }> {
+  requirePg(ds);
+  const instanceId = validateToken(input.instance_id, "instance_id");
+  const runId = validateSafeRunId(input.run_id, "run_id");
+  const holder = validateToken(input.holder, "holder");
+  const opId = validateToken(input.op_id, "op_id");
+  const genStr = parseGeneration(input.generation).toString();
+  const attemptId = validateToken(input.attempt_id, "attempt_id");
+  const verdict = typeof input.verdict === "string" ? input.verdict.trim() : "";
+  if (!S2_VERDICTS.has(verdict)) throw new VerifierLeaseError(2, "invalid", `verdict must be PASS|FAIL|NEEDS-MATERIAL|ERROR`);
+  const judgedAt = typeof input.judged_at === "string" ? input.judged_at.trim() : "";
+  if (!judgedAt || Number.isNaN(Date.parse(judgedAt))) throw new VerifierLeaseError(2, "invalid", "judged_at must be a valid ISO timestamp");
+  const specId = validateSafeRunId(input.spec_id, "spec_id");
+  const specVersion = Number(input.spec_version);
+  if (!Number.isSafeInteger(specVersion) || specVersion < 0) throw new VerifierLeaseError(2, "invalid", "spec_version must be a non-negative integer");
+  const specSha = validateSha256Hex(input.spec_sha256, "spec_sha256");
+  const payloadSha = validateSha256Hex(input.payload_sha256, "payload_sha256");
+  const archiveSha = validateSha256Hex(input.archive_sha256, "archive_sha256", true);
+  const targetSha = input.target_sha !== undefined && String(input.target_sha).trim() !== "" ? validateToken(input.target_sha, "target_sha") : "";
+  const engineVersion = typeof input.engine_version === "string" && input.engine_version.trim() && input.engine_version.trim().length <= 64 ? input.engine_version.trim() : "";
+  if (!engineVersion) throw new VerifierLeaseError(2, "invalid", "engine_version required");
+  const evidenceRef = validateEvidenceRef(input.evidence_ref);
+  if (input.binding_rev !== undefined && (!Number.isSafeInteger(input.binding_rev) || input.binding_rev < 1)) {
+    throw new VerifierLeaseError(2, "invalid", "binding_rev must be a positive integer");
+  }
+
+  const reqHash = canonicalRequestHash({
+    kind: "accept",
+    instance_id: instanceId,
+    run_id: runId,
+    holder,
+    generation: genStr,
+    attempt_id: attemptId,
+    verdict,
+    judged_at: judgedAt,
+    spec_id: specId,
+    spec_version: specVersion,
+    spec_sha256: specSha,
+    payload_sha256: payloadSha,
+    archive_sha256: archiveSha,
+    target_sha: targetSha,
+    engine_version: engineVersion,
+    evidence_ref: evidenceRef,
+    registry_id: input.registry_id ?? null,
+    registry_incarnation: input.registry_incarnation ?? null,
+    incarnation: input.incarnation ?? null,
+    binding_rev: input.binding_rev ?? null,
+    pack: input.pack ?? null,
+    pack_version: input.pack_version ?? null,
+  });
+
+  try {
+    return await runTx(ds, async (mgr) => {
+      const reg = await ensureRegistryIdentityPg(mgr);
+      // Priority 1: check op_id before instance lock (exact replay or conflict).
+      const pre = await replayAcceptPrior(mgr, instanceId, holder, opId, reqHash, reg);
+      if (pre) return pre;
+
+      // Shared lock order (§3): verifier_instances FOR UPDATE first.
+      const inst = ((await mgr.query(`SELECT id,state,incarnation,binding_rev,pack,pack_version FROM verifier_instances WHERE id=$1 FOR UPDATE`, [instanceId])) as InstRow[])[0];
+      const post = await replayAcceptPrior(mgr, instanceId, holder, opId, reqHash, reg, inst);
+      if (post) return post;
+
+      // Priority 2 / 3: context & instance activity checks before sealing.
+      if (!inst || inst.state !== "active") {
+        throw new VerifierLeaseError(2, "inactive", `verifier instance ${instanceId} unavailable`);
+      }
+      if (input.pack !== undefined && input.pack !== inst.pack) {
+        throw new VerifierLeaseError(2, "invalid_evidence", `pack mismatch: expected ${inst.pack}`);
+      }
+      if (input.pack_version !== undefined && input.pack_version !== inst.pack_version) {
+        throw new VerifierLeaseError(2, "invalid_evidence", `pack_version mismatch: expected ${inst.pack_version}`);
+      }
+      if (input.binding_rev !== undefined && Number(inst.binding_rev) !== input.binding_rev) {
+        throw new VerifierLeaseError(2, "inactive", `binding_rev mismatch: current=${inst.binding_rev}`);
+      }
+
+      // Lock lease row in canonical order.
+      const lease = ((await mgr.query(`${LEASE_LIVE_SQL} FOR UPDATE`, [instanceId])) as LeaseRow[])[0];
+      if (hooks?.afterLocks) await hooks.afterLocks();
+
+      const tupleSha = canonicalExecutionTupleHash({
+        registry_id: reg.registry_id,
+        registry_incarnation: reg.registry_incarnation,
+        instance_id: inst.id,
+        incarnation: inst.incarnation,
+        binding_rev: Number(inst.binding_rev),
+        run_id: runId,
+        executor: holder,
+        generation: genStr,
+        attempt_id: attemptId,
+        verdict,
+        judged_at: judgedAt,
+        target_sha: targetSha,
+        spec_id: specId,
+        spec_version: specVersion,
+        spec_sha256: specSha,
+        payload_sha256: payloadSha,
+        archive_sha256: archiveSha,
+        engine_version: engineVersion,
+        evidence_ref: evidenceRef,
+      });
+
+      // Priority 1: global run_id conflict check (different instance, different tuple, or different op_id).
+      const existingRun = ((await mgr.query(`SELECT id,instance_id,tuple_sha256,op_id FROM verifier_runs WHERE id=$1 FOR UPDATE`, [runId])) as Array<{ id: string; instance_id: string; tuple_sha256: string; op_id: string }>)[0];
+      if (existingRun) {
+        throw new VerifierLeaseError(2, "conflict", `run_id ${runId} already exists (${existingRun.instance_id === inst.id ? "duplicate/conflicting tuple" : "different instance"})`);
+      }
+
+      // Priority 1: single terminal run per acquisition (same holder + generation already sealed another terminal run).
+      if (lease && lease.holder === holder && lease.generation === genStr && lease.terminal_run_id !== null) {
+        throw new VerifierLeaseError(2, "conflict", `acquisition gen ${genStr} already has terminal_run_id ${lease.terminal_run_id}`);
+      }
+
+      // Priority 4: identity fence checks (registry_id / registry_incarnation / incarnation).
+      if (
+        (input.registry_id && input.registry_id !== reg.registry_id) ||
+        (input.registry_incarnation && input.registry_incarnation !== reg.registry_incarnation) ||
+        (input.incarnation && input.incarnation !== inst.incarnation)
+      ) {
+        throw new VerifierLeaseError(2, "stale_acquisition", "authority identity mismatch");
+      }
+
+      // Atomic conditional terminal seal at lock-after clock_timestamp().
+      const sealed = pgRows<{ generation: string; updated: string }>(await mgr.query(
+        `WITH d AS MATERIALIZED (SELECT clock_timestamp() t) UPDATE verifier_leases SET terminal_run_id=$4,updated=${UTC("SELECT t FROM d")} WHERE instance_id=$1 AND holder=$2 AND generation=$3::bigint AND attempt_id=$5 AND terminal_run_id IS NULL AND expires_at IS NOT NULL AND expires_at::timestamptz>(SELECT t FROM d) RETURNING generation::text AS generation,updated`,
+        [instanceId, holder, genStr, runId, attemptId]
+      ))[0];
+      if (!sealed) {
+        throw new VerifierLeaseError(2, "stale_acquisition", `cannot accept run ${runId}: lease ${instanceId} gen ${genStr} stale or expired`);
+      }
+      if (hooks?.afterLeaseSeal) await hooks.afterLeaseSeal();
+
+      const ts = sealed.updated;
+      await mgr.query(
+        `INSERT INTO verifier_runs(id,instance_id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,executor,engine_version,created,mode,lease_generation,attempt_id,op_id,spec_id,spec_version,spec_sha256,evidence_ref,publish_state,tuple_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'s2',$11::bigint,$12,$13,$14,$15,$16,$17,'pending',$18)`,
+        [runId, inst.id, verdict, judgedAt, targetSha, payloadSha, archiveSha, holder, engineVersion, ts, genStr, attemptId, opId, specId, specVersion, specSha, evidenceRef, tupleSha]
+      );
+      if (hooks?.afterRunWrite) await hooks.afterRunWrite();
+
+      const receipt: VerifierRunAcceptReceipt = {
+        registry_id: reg.registry_id,
+        registry_incarnation: reg.registry_incarnation,
+        instance_id: inst.id,
+        incarnation: inst.incarnation,
+        binding_rev: Number(inst.binding_rev),
+        run_id: runId,
+        executor: holder,
+        generation: genStr,
+        attempt_id: attemptId,
+        op_id: opId,
+        verdict,
+        judged_at: judgedAt,
+        target_sha: targetSha,
+        spec_id: specId,
+        spec_version: specVersion,
+        spec_sha256: specSha,
+        payload_sha256: payloadSha,
+        archive_sha256: archiveSha,
+        engine_version: engineVersion,
+        evidence_ref: evidenceRef,
+        publish_state: "pending",
+        tuple_sha256: tupleSha,
+        created: ts,
+        mode: "s2",
+      };
+
+      await mgr.query(
+        `INSERT INTO verifier_op_receipts(op_id,instance_id,kind,actor,request_sha256,generation,outcome,result_json,created) VALUES($1,$2,'accept',$3,$4,$5::bigint,'accepted',$6,$7)`,
+        [opId, inst.id, holder, reqHash, genStr, JSON.stringify(receipt), ts]
+      );
+      if (hooks?.afterReceiptWrite) await hooks.afterReceiptWrite();
+
+      await logEvent(mgr, "verifier.run.accept", "verifier_instance", inst.id, {
+        run_id: runId,
+        op_id: opId,
+        executor: holder,
+        generation: genStr,
+        attempt_id: attemptId,
+        verdict,
+        tuple_sha256: tupleSha,
+        evidence_ref: evidenceRef,
+        publish_state: "pending",
+      });
+      if (hooks?.afterAuditWrite) await hooks.afterAuditWrite();
+
+      return { ...receipt, duplicate: false };
+    });
+  } catch (e) {
+    throw redactPgError(e);
+  }
+}
+
+export async function verifierRunPublishRead(
+  ds: DataSource,
+  input: { instance_id: string; run_id: string; evidence_ref?: string }
+): Promise<{ instance_id: string; run_id: string; publish_state: PublishState; evidence_ref: string }> {
+  requirePg(ds);
+  const instanceId = validateToken(input.instance_id, "instance_id");
+  const runId = validateSafeRunId(input.run_id, "run_id");
+  const expectedRef = input.evidence_ref !== undefined ? validateEvidenceRef(input.evidence_ref) : undefined;
+  try {
+    const row = ((await ds.query(
+      `SELECT id,instance_id,mode,publish_state,evidence_ref FROM verifier_runs WHERE id=$1 AND instance_id=$2`,
+      [runId, instanceId]
+    )) as Array<{ id: string; instance_id: string; mode: string; publish_state: PublishState; evidence_ref: string }>)[0];
+    if (!row) throw new VerifierLeaseError(1, "not_found", `verifier run not found: ${runId}`);
+    if (row.mode !== "s2") throw new VerifierLeaseError(2, "conflict", `run ${runId} is not an S2 run (mode=${row.mode})`);
+    const committedRef = validateEvidenceRef(row.evidence_ref);
+    if (expectedRef && expectedRef !== committedRef) {
+      throw new VerifierLeaseError(2, "conflict", `evidence_ref mismatch for run ${runId}`);
+    }
+    return { instance_id: instanceId, run_id: runId, publish_state: row.publish_state, evidence_ref: committedRef };
+  } catch (e) {
+    throw redactPgError(e);
+  }
+}
+
+export async function verifierRunPublish(
+  ds: DataSource,
+  input: VerifierRunPublishInput
+): Promise<VerifierRunPublishResult> {
+  requirePg(ds);
+  const instanceId = validateToken(input.instance_id, "instance_id");
+  const runId = validateSafeRunId(input.run_id, "run_id");
+  const actor = validateToken(input.actor, "actor");
+  if (input.state !== "ready" && input.state !== "evidence_unavailable") {
+    throw new VerifierLeaseError(2, "invalid", "publish state must be ready|evidence_unavailable");
+  }
+
+  try {
+    return await runTx(ds, async (mgr) => {
+      const row = ((await mgr.query(
+        `SELECT id,instance_id,mode,publish_state,evidence_ref FROM verifier_runs WHERE id=$1 AND instance_id=$2 FOR UPDATE`,
+        [runId, instanceId]
+      )) as Array<{ id: string; instance_id: string; mode: string; publish_state: PublishState; evidence_ref: string }>)[0];
+      if (!row) throw new VerifierLeaseError(1, "not_found", `verifier run not found: ${runId}`);
+      if (row.mode !== "s2") throw new VerifierLeaseError(2, "conflict", `run ${runId} is not an S2 run (mode=${row.mode})`);
+      if (row.publish_state === input.state) {
+        return { instance_id: instanceId, run_id: runId, previous_state: row.publish_state, publish_state: row.publish_state, evidence_ref: row.evidence_ref, changed: false };
+      }
+      await mgr.query(`UPDATE verifier_runs SET publish_state=$1 WHERE id=$2 AND instance_id=$3`, [input.state, runId, instanceId]);
+      await logEvent(mgr, "verifier.run.publish", "verifier_run", runId, {
+        instance_id: instanceId,
+        run_id: runId,
+        actor,
+        previous_state: row.publish_state,
+        publish_state: input.state,
+        evidence_ref: row.evidence_ref,
+        ...(input.reason ? { reason: String(input.reason).slice(0, 200) } : {}),
+      });
+      return { instance_id: instanceId, run_id: runId, previous_state: row.publish_state, publish_state: input.state, evidence_ref: row.evidence_ref, changed: true };
+    });
+  } catch (e) {
+    throw redactPgError(e);
+  }
+}
