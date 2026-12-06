@@ -17,7 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Env } from "../../../core/database/src/types";
 
 import { emitJson, bad, head, out, paint, C, table } from "../../../core/text/src/fmt";
-import { verifierInstanceCreate as writes_verifierInstanceCreate, verifierInstanceRetire as writes_verifierInstanceRetire, verifierRunRecord as writes_verifierRunRecord } from "../../../research/pipeline/src/writes";
+import { verifierInstanceRetire as writes_verifierInstanceRetire, verifierRunRecord as writes_verifierRunRecord } from "../../../research/pipeline/src/writes";
 import {
   planVerifierLifecyclePatrol,
   planVerifierRetention,
@@ -25,10 +25,19 @@ import {
   type LifecycleLeaseRow,
   type LifecycleRunRow,
 } from "../../../research/pipeline/src/verifier-lifecycle";
+import {
+  applyVerifierLifecyclePatrol,
+  LIFECYCLE_STATES,
+  verifierInstanceCreateWithQuota,
+  verifierInstanceTransition,
+  VerifierLifecycleError,
+  type LifecycleState,
+} from "../../../research/pipeline/src/verifier-lifecycle-apply";
+import { applyVerifierRetention, persistRetentionPlan } from "./verify-lifecycle-fs";
 import { jcsCanonical } from "./jcs";
 import { strictIsoTimestamp } from "./as-of";
 
-export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|import-latest|patrol|retention (see ygl-trees verify --help)";
+export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|state|import-latest|patrol|retention (see ygl-trees verify --help)";
 
 /** Pack names follow verifier-pack-plan §4.1: the `ygl-v-` prefix is a hard rule (scoped form allowed). */
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -36,12 +45,13 @@ const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const TARGET_RE = /^[a-z][a-z0-9-]{0,31}:\S+$/;
 const PARAM_KEY_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
 const SCHEDULE_RE = /^(manual|on-push|every:[1-9]\d{0,5}m)$/;
-const STATES = ["draft", "active", "retired"];
+const STATES: readonly string[] = LIFECYCLE_STATES;
 const SHOW_RUNS = 20;
 /** Flags `verify instance` accepts (verify-cmds ACTION_FLAGS reads this list — one source). */
-const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner"];
-const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope"];
-export const INSTANCE_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", ...PATROL_FLAGS.filter((f) => f !== "scope" && f !== "owner"), ...RETENTION_FLAGS.filter((f) => f !== "scope")];
+const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner", "apply"];
+const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
+const STATE_FLAGS = ["to", "reason", "owner", "quota"];
+export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "quota", ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -208,10 +218,11 @@ const fileSha = (p: string): string => (p && existsSync(p) ? createHash("sha256"
 
 /** Which instance flags each subcommand reads; any other instance flag is a usage error, not silently ignored. */
 const SUB_FLAGS: Record<string, string[]> = {
-  create: ["pack", "target", "rev", "param", "owner", "schedule", "draft"],
+  create: ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota"],
   list: ["owner", "state", "pack", "scope"],
   show: [],
   retire: ["reason"],
+  state: STATE_FLAGS,
   "import-latest": ["owner"],
   patrol: PATROL_FLAGS,
   retention: RETENTION_FLAGS,
@@ -224,6 +235,9 @@ const posIntFlag = (flags: Record<string, any>, name: string): string | null => 
   return null;
 };
 
+const boolFlagErr = (flags: Record<string, any>, name: string): string | null =>
+  flags[name] !== undefined && flags[name] !== true ? `--${name} takes no value` : null;
+
 const multiStrFlag = (v: unknown): string[] =>
   (v === undefined ? [] : Array.isArray(v) ? v : [v]).map((x) => (typeof x === "string" ? x.trim() : ""));
 
@@ -233,7 +247,12 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
   const allowed = Object.hasOwn(SUB_FLAGS, sub) ? SUB_FLAGS[sub] : null;
   const stray = allowed ? Object.keys(flags).filter((k) => INSTANCE_FLAGS.includes(k) && !allowed.includes(k)) : [];
   if (stray.length) return `${stray.map((k) => `--${k}`).join(" ")} ${stray.length > 1 ? "do" : "does"} not apply to verify instance ${sub} — ${USAGE_INSTANCE}`;
-  if (sub === "create") { const p = parseCreate(flags); return typeof p === "string" ? p : null; }
+  if (sub === "create") {
+    const qErr = posIntFlag(flags, "quota");
+    if (qErr) return qErr;
+    const p = parseCreate(flags);
+    return typeof p === "string" ? p : null;
+  }
   if (sub === "list") {
     for (const k of ["owner", "state", "pack", "scope"]) {
       const v = flags[k];
@@ -245,8 +264,16 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
   }
   if (sub === "show") return rest[1] ? null : USAGE_INSTANCE;
   if (sub === "retire") return rest[1] && flag(flags.reason) ? null : `verify instance retire needs <id> and --reason — ${USAGE_INSTANCE}`;
+  if (sub === "state") {
+    if (!rest[1] || !flag(flags.to) || !flag(flags.reason)) return `verify instance state needs <id>, --to <state>, and --reason — ${USAGE_INSTANCE}`;
+    if (!STATES.includes(String(flags.to).trim())) return `--to must be one of ${STATES.join("|")}, got: ${String(flags.to)}`;
+    if (flags.owner !== undefined && (typeof flags.owner !== "string" || !flags.owner.trim())) return "--owner needs a value";
+    return posIntFlag(flags, "quota");
+  }
   if (sub === "import-latest") return rest[1] && flag(flags.owner) ? null : `verify instance import-latest needs <latest.json> and --owner — ${USAGE_INSTANCE}`;
   if (sub === "patrol") {
+    const aErr = boolFlagErr(flags, "apply");
+    if (aErr) return aErr;
     if (flags.now !== undefined) {
       if (typeof flags.now !== "string" || !flags.now.trim()) return "--now needs an ISO-8601 timestamp with timezone";
       try { strictIsoTimestamp(flags.now, "--now"); } catch (e: any) { return e.message; }
@@ -265,6 +292,17 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
     return null;
   }
   if (sub === "retention") {
+    for (const b of ["persist", "apply"]) {
+      const bErr = boolFlagErr(flags, b);
+      if (bErr) return bErr;
+    }
+    if (flags.persist === true && flags.apply === true) return "--persist and --apply are mutually exclusive";
+    if (flags.apply === true) {
+      const sha = typeof flags["plan-sha"] === "string" ? flags["plan-sha"].trim().toLowerCase() : "";
+      if (!/^[0-9a-f]{64}$/.test(sha)) return "--apply requires --plan-sha <64 lowercase hex> matching the reviewed keep-set plan";
+    } else if (flags["plan-sha"] !== undefined) {
+      return "--plan-sha only applies with --apply";
+    }
     const err = posIntFlag(flags, "keep-last");
     if (err) return err;
     for (const k of ["instance", "scope"]) {
@@ -312,18 +350,28 @@ const queryLeaseRow = async (env: Env, id: string): Promise<Record<string, any> 
 export function runInstance(env: Env, rest: string[], args: any): number | Promise<number> {
   const { ctx } = env;
   const sub = rest[0];
-  const fail = (e: any): number => { bad(ctx, e?.message || String(e)); return 1; };
+  const fail = (e: any): number => {
+    if (e instanceof VerifierLifecycleError) {
+      if (ctx.json) emitJson(ctx, { error: e.message, reason: e.reason, ...(e.details ?? {}) });
+      else bad(ctx, e.message);
+      return e.rc;
+    }
+    bad(ctx, e?.message || String(e));
+    return 1;
+  };
   const usage = instancePreflight(rest, args.flags ?? {});
   if (usage) { bad(ctx, usage); return 2; }
 
   if (sub === "create") {
-    const p = parseCreate(args.flags ?? {}) as Exclude<ReturnType<typeof parseCreate>, string>;
+    const f = args.flags ?? {};
+    const p = parseCreate(f) as Exclude<ReturnType<typeof parseCreate>, string>;
     const ids = instanceIdentity(p.pack, p.version, p.binding);
+    const quota = f.quota !== undefined ? Number(f.quota) : undefined;
     return workspaceOrm(env)
-      .then((ds) => writes_verifierInstanceCreate(ds, {
+      .then((ds) => verifierInstanceCreateWithQuota(ds, {
         ...ids, kind: "pack", pack: p.pack, pack_version: p.version, binding: jcsCanonical(p.binding),
         owner: p.owner, schedule: p.schedule, state: p.state,
-      }))
+      }, { owner_active_quota: quota }))
       .then(async (r): Promise<number> => {
         const row = present((await queryInstanceRow(env, r.row.id)) ?? r.row);
         if (ctx.json) emitJson(ctx, r.dup ? { ...row, duplicate: true, updated: r.updated } : row, 2);
@@ -413,6 +461,30 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
       .catch((e: any): number => (/not found/.test(String(e?.message)) ? (bad(ctx, e.message), 1) : fail(e)));
   }
 
+  if (sub === "state") {
+    const f = args.flags ?? {};
+    const id = rest[1];
+    const to = String(f.to).trim() as LifecycleState;
+    const reason = flag(f.reason);
+    return workspaceOrm(env)
+      .then((ds) => verifierInstanceTransition(ds, {
+        id,
+        to,
+        reason,
+        owner: f.owner !== undefined ? String(f.owner).trim() : undefined,
+        owner_active_quota: f.quota !== undefined ? Number(f.quota) : undefined,
+      }))
+      .then(async (r): Promise<number> => {
+        const row = present((await queryInstanceRow(env, id)) ?? r.row);
+        const payload = { ...row, previous_state: r.previous_state, changed: r.changed, ...(r.duplicate ? { duplicate: true } : {}) };
+        if (ctx.json) emitJson(ctx, payload, 2);
+        else if (r.duplicate) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${id} is already ${r.state}`, ctx.color));
+        else out(ctx, `  ✓ verifier instance transitioned: ${id}  ${r.previous_state}→${r.state}  (${reason})`);
+        return 0;
+      })
+      .catch(fail);
+  }
+
   if (sub === "patrol") {
     const f = args.flags ?? {};
     return (async (): Promise<number> => {
@@ -426,17 +498,27 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         };
       });
       const leases = (await queryRows(env, `SELECT instance_id,holder,expires_at,terminal_run_id FROM verifier_leases`, [])) as LifecycleLeaseRow[];
+      const quota = f.quota !== undefined ? Number(f.quota) : undefined;
       const plan = planVerifierLifecyclePatrol(instances, leases, {
         now: f.now !== undefined ? strictIsoTimestamp(f.now, "--now") : undefined,
         draft_ttl_days: f["draft-ttl-days"] !== undefined ? Number(f["draft-ttl-days"]) : undefined,
         sla_multiplier: f["sla-multiplier"] !== undefined ? Number(f["sla-multiplier"]) : undefined,
         default_stale_days: f["stale-days"] !== undefined ? Number(f["stale-days"]) : undefined,
         orphan_grace_days: f["orphan-grace-days"] !== undefined ? Number(f["orphan-grace-days"]) : undefined,
-        owner_active_quota: f.quota !== undefined ? Number(f.quota) : undefined,
+        owner_active_quota: quota,
         active_owners: f["active-owner"] !== undefined ? multiStrFlag(f["active-owner"]) : undefined,
         scope: flag(f.scope) || undefined,
         owner: flag(f.owner) || undefined,
       });
+      if (f.apply === true) {
+        const ds = await workspaceOrm(env);
+        const applied = await applyVerifierLifecyclePatrol(ds, plan, { owner_active_quota: quota });
+        if (ctx.json) { emitJson(ctx, applied, 2); return 0; }
+        head(ctx, `Verifier lifecycle patrol applied (${applied.applied.length} transitioned · ${applied.skipped.length} skipped)`);
+        for (const a of applied.applied) out(ctx, `  ✓ ${a.instance_id}  ${a.from}→${a.to}  (${a.reason})`);
+        for (const s of applied.skipped) out(ctx, paint(C.yellow, `  ⚠ skipped ${s.instance_id} (${s.from}→${s.recommended}): ${s.skip_reason}`, ctx.color));
+        return 0;
+      }
       if (ctx.json) { emitJson(ctx, plan, 2); return 0; }
       head(ctx, `Verifier lifecycle patrol (read-only · ${plan.summary.instances_total} instances · ${plan.summary.findings_total} findings · ${plan.summary.quota_exceeded_owners} quota exceeded)`);
       if (plan.findings.length) {
@@ -472,6 +554,27 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         instance_id: flag(f.instance) || undefined,
         scope: flag(f.scope) || undefined,
       });
+      const verifyRoot = join(env.home, "verify");
+      if (f.persist === true) {
+        const persisted = persistRetentionPlan(verifyRoot, plan);
+        const payload = { ...plan, persisted_path: persisted.plan_path, persisted_bytes: persisted.bytes };
+        if (ctx.json) { emitJson(ctx, payload, 2); return 0; }
+        head(ctx, `Verifier retention keep-set plan persisted (${plan.plan_sha256.slice(0, 12)})`);
+        out(ctx, `  file=${persisted.plan_path}  keep=${plan.summary.keep_total}  prune_to_sha=${plan.summary.prune_total}`);
+        return 0;
+      }
+      if (f.apply === true) {
+        const ds = await workspaceOrm(env);
+        const res = await applyVerifierRetention(verifyRoot, ds, plan, {
+          expected_plan_sha256: String(f["plan-sha"]).trim(),
+        });
+        if (ctx.json) { emitJson(ctx, res, 2); return 0; }
+        head(ctx, `Verifier retention reclaimed (${res.plan_sha256.slice(0, 12)})`);
+        out(ctx, `  pruned_runs=${res.pruned_runs.length}  deleted_reports=${res.deleted_reports.length}  deleted_blobs=${res.deleted_blobs.length}  shared_protected=${res.protected_shared_digests.length}`);
+        out(ctx, `  plan=${res.plan_path}`);
+        out(ctx, paint(C.dim, `  note: ${res.irreversible_note}`, ctx.color));
+        return 0;
+      }
       if (ctx.json) { emitJson(ctx, plan, 2); return 0; }
       head(ctx, `Verifier retention keep-set plan (read-only · plan=${plan.plan_sha256.slice(0, 12)})`);
       out(ctx, `  instances=${plan.summary.instances_planned}  runs=${plan.summary.runs_total}  keep=${plan.summary.keep_total}  prune_to_sha=${plan.summary.prune_total}  shared_protected=${plan.summary.shared_digests_protected_total}  reclaimable=${plan.summary.reclaimable_digests_total}`);
