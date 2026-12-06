@@ -40,7 +40,7 @@ import { emitEvent, YglEvent } from "../../../core/text/src/eventbus";
 // subscribers can never observe an event whose row is not durable. A
  * rollback (fn throws → transaction rejects) discards the pending bag:
  * zero ghost events by construction (acceptance ① of the batch). */
-export async function runTx<T>(ds: DataSource, fn: (mgr: EntityManager) => Promise<T>): Promise<T> {
+export async function runTx<T>(ds: DataSource, fn: (mgr: EntityManager) => Promise<T>, diagnostics?: { txnAttempts: number }): Promise<T> {
   // Batch-16 (user high-concurrency kb import): concurrent writers can exhaust
   // busy_timeout; a transaction that failed to ACQUIRE the lock rolls back
   // cleanly, so retry the whole body a few times with jittered backoff.
@@ -49,6 +49,7 @@ export async function runTx<T>(ds: DataSource, fn: (mgr: EntityManager) => Promi
   for (;;) {
     const pending: YglEvent[] = [];
     try {
+      if (diagnostics) diagnostics.txnAttempts++;
       const result = await ds.transaction(async (mgr) => {
         if (ormDialect(mgr) === "sqlite") {
           // Reserve the single writer before dedupe reads establish a WAL snapshot.

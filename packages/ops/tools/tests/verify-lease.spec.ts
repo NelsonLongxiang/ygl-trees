@@ -103,7 +103,7 @@ describe("#205 S2 schema v17 SQLite upgrade & dump replay", () => {
 
       const reopened = new DB(file);
       expect((reopened.get("PRAGMA user_version") as any).user_version).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBe(17);
+      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
       for (const t of ["verifier_leases", "verifier_op_receipts"]) {
         expect(reopened.get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [t])).toBeTruthy();
       }

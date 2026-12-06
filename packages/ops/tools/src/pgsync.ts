@@ -22,6 +22,7 @@ import { exportableRows } from "./config";
 
 /** Mirror targets, FK-dependency-safe order. Excludes central-PG-authoritative lease/receipt tables. */
 export const MIRROR_TABLES = [
+  "command_receipts", // #297: historical success receipts only; no PG write capability is enabled.
   "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
   "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
   "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
@@ -188,6 +189,12 @@ export async function syncToPg(db: DB, url: string, only?: string[]): Promise<Sy
 // (no dual-backend writes by design; see docs/pg-compat.md).
 
 const MIGRATE_DDL = `
+CREATE TABLE command_receipts (
+  workspace_id text NOT NULL, database_incarnation text NOT NULL, backend text NOT NULL,
+  project_id text NOT NULL, namespace text NOT NULL, operation text NOT NULL, request_key text NOT NULL,
+  intent_schema_id text NOT NULL, intent_sha256 text NOT NULL, canonical_intent text NOT NULL,
+  result_json text NOT NULL, committed_at text NOT NULL, contract_id text NOT NULL, receipt_id text NOT NULL UNIQUE,
+  PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key));
 CREATE SEQUENCE IF NOT EXISTS events_seq;
 CREATE TABLE meta (key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE config (key text PRIMARY KEY, value text NOT NULL DEFAULT '', note text DEFAULT '', updated text NOT NULL);
@@ -460,6 +467,7 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
       migrateTableDdl(["verifier_leases", "verifier_op_receipts"]),
     ].join("\n"),
   },
+  { version: 18, note: "v18: command_receipts (#297 historical success receipts)", sql: migrateTableDdl(["command_receipts"]) },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an

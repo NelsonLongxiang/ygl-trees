@@ -32,3 +32,69 @@ describe("claims.scope schema16 migration", () => {
     finally { reopened.closeStrict(); }
   });
 });
+
+describe("command_receipts schema18 migration (v17 owned by #349, #205 S2)", () => {
+  const RECEIPT_COLUMNS = ["workspace_id","database_incarnation","backend","project_id","namespace","operation","request_key","intent_schema_id","intent_sha256","canonical_intent","result_json","committed_at","contract_id","receipt_id"];
+  const receiptShape = (db: DB) => ({
+    columns: db.all("PRAGMA table_info(command_receipts)").map((c: any) => ({ name: c.name, type: c.type, notnull: c.notnull, pk: c.pk })).sort((a: any, b: any) => a.name.localeCompare(b.name)),
+    indexes: db.all("PRAGMA index_list(command_receipts)").map((i: any) => ({ name: i.name, unique: i.unique, origin: i.origin })).sort((a: any, b: any) => a.name.localeCompare(b.name)),
+    sql: String(db.get("SELECT sql AS s FROM sqlite_master WHERE type='table' AND name='command_receipts'")?.s).replace(/\s+/g, " "),
+  });
+
+  it("a v17 workspace without the receipt table reaches the same final structure as a fresh database", () => {
+    mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
+    const root = mkdtempSync(join(process.cwd(), "tmp/receipt-v17-")); roots.push(root);
+    const upgradedFile = join(root, "upgraded.db"), freshFile = join(root, "fresh.db");
+    // Build what #349 leaves behind: full schema at user_version 17 and no command_receipts.
+    const native = new Sqlite(upgradedFile);
+    try {
+      native.exec(SCHEMA_SQL.replace(/CREATE TABLE IF NOT EXISTS command_receipts \([\s\S]*?\n\);\n/, ""));
+      expect(native.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='command_receipts'").all()).toEqual([]);
+      native.pragma("user_version=17");
+      native.prepare("INSERT INTO projects(id,name,question,inclusion,exclusion,status,created,updated) VALUES('p','kept','','','','active','old','old')").run();
+      native.prepare("INSERT INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',17,'old','v17 from #349 (fixture)')").run();
+    } finally { native.close(); }
+    const fresh = new DB(freshFile, { managed: true }); let expected: ReturnType<typeof receiptShape>;
+    try { expected = receiptShape(fresh); } finally { fresh.closeStrict(); }
+    expect(expected.columns.map((c: any) => c.name)).toEqual(RECEIPT_COLUMNS.slice().sort());
+    const db = new DB(upgradedFile, { managed: true });
+    try {
+      expect(db.get("PRAGMA user_version")).toEqual({ user_version: 18 });
+      // Final structure, not just the number: columns, nullability, key, unique index and DDL all match a fresh database.
+      expect(receiptShape(db)).toEqual(expected);
+      expect(expected.columns.filter((c: any) => c.pk).map((c: any) => c.name).sort()).toEqual(["backend","database_incarnation","namespace","operation","project_id","request_key","workspace_id"]);
+      expect(expected.indexes.some((i: any) => i.unique && /receipt_id|autoindex/i.test(i.name))).toBe(true);
+      // Pre-existing rows and the #349 ledger row survive the upgrade untouched.
+      expect(db.get("SELECT id,name FROM projects WHERE id='p'")).toEqual({ id: "p", name: "kept" });
+      expect(db.all("SELECT version,note FROM schema_migrations WHERE backend='sqlite' AND version=17")).toEqual([{ version: 17, note: "v17 from #349 (fixture)" }]);
+      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").length).toBe(1);
+    } finally { db.closeStrict(); }
+    // Reopening is idempotent: the table is created once and the ledger is not duplicated.
+    const reopened = new DB(upgradedFile, { managed: true });
+    try {
+      expect(receiptShape(reopened)).toEqual(expected);
+      expect(reopened.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").length).toBe(1);
+    } finally { reopened.closeStrict(); }
+  });
+
+  it("replaying from a v16 workspace creates both #349 v17 tables and v18 command_receipts cleanly", () => {
+    mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
+    const root = mkdtempSync(join(process.cwd(), "tmp/receipt-v16-")); roots.push(root);
+    const file = join(root, "workspace.db"), native = new Sqlite(file);
+    try {
+      const preV17 = SCHEMA_SQL
+        .replace(/CREATE TABLE IF NOT EXISTS command_receipts \([\s\S]*?\n\);\n/, "")
+        .replace(/CREATE TABLE IF NOT EXISTS verifier_leases [^\n]+\n/, "")
+        .replace(/CREATE TABLE IF NOT EXISTS verifier_op_receipts [^\n]+\n/, "")
+        .replace(/CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance [^\n]+\n/, "");
+      native.exec(preV17);
+      native.pragma("user_version=16");
+    } finally { native.close(); }
+    const db = new DB(file, { managed: true });
+    try {
+      expect(db.get("PRAGMA user_version")).toEqual({ user_version: 18 });
+      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").map((r: any) => r.version)).toEqual([18]);
+      expect(db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verifier_leases','verifier_op_receipts','command_receipts')").map((r: any) => r.name).sort()).toEqual(["command_receipts", "verifier_leases", "verifier_op_receipts"]);
+    } finally { db.closeStrict(); }
+  });
+});
