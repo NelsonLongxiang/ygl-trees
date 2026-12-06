@@ -566,7 +566,7 @@ export async function main(argv: string[]): Promise<number> {
   const PG_TECHTREE = (group === "tree" && ["new", "list", "show", "use"].includes(action || "")) || (group === "node" && (action === undefined || [...PG_TECHTREE_READS, ...PG_TECHTREE_WRITES].includes(action)));
   // #205 S2 (first slice): central PG verifier registry + lease fencing (S1 import-latest stays SQLite-only).
   const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "retire", "state", "patrol", "retention"].includes(args._[2] || "");
-  const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt"].includes(args._[2] || "");
+  const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE;
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && action === "self-check";
@@ -574,7 +574,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -1158,7 +1158,7 @@ export function generateLlmsManifest(): string {
       ["verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r>", "registry reads with last run and scope; retire keeps the row readable"],
       ["verify instance state <id> --to <state> --reason <r> [--owner <who>] | patrol [--apply] | retention [--persist|--apply --plan-sha <sha>]", "S3 lifecycle transitions, owner active quota enforcement, and persisted keep-set reclamation (#205 S3)"],
       ["verify instance import-latest <latest.json> --owner <who>", "record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true; SQLite only) (#207)"],
-      ["verify lease claim|renew|release|receipt <id> --holder <who> [--op-id <id>] [--generation <n>] [--ttl <1..3600>]", "central PG fencing leases with monotonic bigint generation and read-only lost-ACK receipt lookup (PG only, #205 S2)"],
+      ["verify lease claim|renew|release|receipt|accept|publish <id> --holder <who> [--op-id <id>] [--generation <n>] [--ttl <1..3600>]", "central PG fencing leases, transactional run hand-back, publish recovery and read-only receipt lookup (PG only, #205 S2)"],
     ]],
     ["patrol", "Boundary patrol (0.93)", [
       ["patrol add <name> --sql \"SELECT …\" [--severity S1|S2|S3]", "register assertion (violating rows)"],
