@@ -303,12 +303,17 @@ export async function acceptAndPublishRun(
   };
 
   const accepted = await verifierRunAccept(ds, acceptInput, hooks?.accept);
-  const pub = await publishAcceptedRun(
-    verifyRoot,
-    ds,
-    { instance_id: accepted.instance_id, run_id: accepted.run_id, evidence_ref: accepted.evidence_ref, actor: input.holder },
-    hooks?.publish
-  );
+  let pub: { publish_state: PublishState; report_path?: string; publish_error?: string };
+  try {
+    pub = await publishAcceptedRun(
+      verifyRoot,
+      ds,
+      { instance_id: accepted.instance_id, run_id: accepted.run_id, evidence_ref: accepted.evidence_ref, actor: input.holder },
+      hooks?.publish
+    );
+  } catch (e: any) {
+    pub = { publish_state: accepted.publish_state, publish_error: e?.message || String(e) };
+  }
 
   const out: HandbackResult = {
     ...accepted,

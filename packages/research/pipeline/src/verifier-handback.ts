@@ -38,11 +38,24 @@ export type PublishState = "pending" | "ready" | "evidence_unavailable";
 
 export interface HandbackTestHooks {
   afterLocks?: () => Promise<void>;
+  beforeSeal?: (mgr: EntityManager) => Promise<void>;
   afterLeaseSeal?: () => Promise<void>;
   afterRunWrite?: () => Promise<void>;
   afterReceiptWrite?: () => Promise<void>;
   afterAuditWrite?: () => Promise<void>;
 }
+
+/**
+ * Single authoritative conditional seal SQL (lock-after clock_timestamp() fencing,
+ * strict expires_at > t_decision, attempt_id fence, and terminal_run_id IS NULL).
+ * Exported so real-PG tests can verify exact boundary semantics on the same SQL string.
+ */
+export const SEAL_LEASE_SQL =
+  `WITH d AS MATERIALIZED (SELECT clock_timestamp() t) ` +
+  `UPDATE verifier_leases SET terminal_run_id=$4,updated=${UTC("SELECT t FROM d")} ` +
+  `WHERE instance_id=$1 AND holder=$2 AND generation=$3::bigint AND attempt_id=$5 ` +
+  `AND terminal_run_id IS NULL AND expires_at IS NOT NULL AND expires_at::timestamptz>(SELECT t FROM d) ` +
+  `RETURNING generation::text AS generation,updated`;
 
 export interface VerifierRunAcceptInput {
   instance_id: string;
@@ -258,28 +271,48 @@ export async function verifierRunAccept(
       const pre = await replayAcceptPrior(mgr, instanceId, holder, opId, reqHash, reg);
       if (pre) return pre;
 
-      // Shared lock order (§3): verifier_instances FOR UPDATE first.
+      // Shared canonical lock order (§3): verifier_instances → verifier_leases → verifier_runs.
       const inst = ((await mgr.query(`SELECT id,state,incarnation,binding_rev,pack,pack_version FROM verifier_instances WHERE id=$1 FOR UPDATE`, [instanceId])) as InstRow[])[0];
       const post = await replayAcceptPrior(mgr, instanceId, holder, opId, reqHash, reg, inst);
       if (post) return post;
 
-      // Priority 2 / 3: context & instance activity checks before sealing.
-      if (!inst || inst.state !== "active") {
-        throw new VerifierLeaseError(2, "inactive", `verifier instance ${instanceId} unavailable`);
+      const lease = ((await mgr.query(`${LEASE_LIVE_SQL} FOR UPDATE`, [instanceId])) as LeaseRow[])[0];
+      const existingRun = ((await mgr.query(`SELECT id,instance_id,tuple_sha256,op_id FROM verifier_runs WHERE id=$1 FOR UPDATE`, [runId])) as Array<{ id: string; instance_id: string; tuple_sha256: string; op_id: string }>)[0];
+      if (hooks?.afterLocks) await hooks.afterLocks();
+
+      // Exact §5 rejection priority: 1 conflict → 2 invalid_evidence → 3 inactive → 4 stale_acquisition.
+      // Priority 1: global run_id conflict & single terminal run per acquisition.
+      if (existingRun) {
+        throw new VerifierLeaseError(2, "conflict", `run_id ${runId} already exists (${inst && existingRun.instance_id === inst.id ? "duplicate/conflicting tuple" : "different instance"})`);
       }
-      if (input.pack !== undefined && input.pack !== inst.pack) {
+      if (lease && lease.holder === holder && lease.generation === genStr && lease.terminal_run_id !== null) {
+        throw new VerifierLeaseError(2, "conflict", `acquisition gen ${genStr} already has terminal_run_id ${lease.terminal_run_id}`);
+      }
+
+      // Priority 2: pack / pack_version evidence binding mismatch.
+      if (inst && input.pack !== undefined && input.pack !== inst.pack) {
         throw new VerifierLeaseError(2, "invalid_evidence", `pack mismatch: expected ${inst.pack}`);
       }
-      if (input.pack_version !== undefined && input.pack_version !== inst.pack_version) {
+      if (inst && input.pack_version !== undefined && input.pack_version !== inst.pack_version) {
         throw new VerifierLeaseError(2, "invalid_evidence", `pack_version mismatch: expected ${inst.pack_version}`);
+      }
+
+      // Priority 3: instance active & binding_rev match.
+      if (!inst || inst.state !== "active") {
+        throw new VerifierLeaseError(2, "inactive", `verifier instance ${instanceId} unavailable`);
       }
       if (input.binding_rev !== undefined && Number(inst.binding_rev) !== input.binding_rev) {
         throw new VerifierLeaseError(2, "inactive", `binding_rev mismatch: current=${inst.binding_rev}`);
       }
 
-      // Lock lease row in canonical order.
-      const lease = ((await mgr.query(`${LEASE_LIVE_SQL} FOR UPDATE`, [instanceId])) as LeaseRow[])[0];
-      if (hooks?.afterLocks) await hooks.afterLocks();
+      // Priority 4: authority identity fence (registry_id / registry_incarnation / incarnation).
+      if (
+        (input.registry_id && input.registry_id !== reg.registry_id) ||
+        (input.registry_incarnation && input.registry_incarnation !== reg.registry_incarnation) ||
+        (input.incarnation && input.incarnation !== inst.incarnation)
+      ) {
+        throw new VerifierLeaseError(2, "stale_acquisition", "authority identity mismatch");
+      }
 
       const tupleSha = canonicalExecutionTupleHash({
         registry_id: reg.registry_id,
@@ -303,29 +336,10 @@ export async function verifierRunAccept(
         evidence_ref: evidenceRef,
       });
 
-      // Priority 1: global run_id conflict check (different instance, different tuple, or different op_id).
-      const existingRun = ((await mgr.query(`SELECT id,instance_id,tuple_sha256,op_id FROM verifier_runs WHERE id=$1 FOR UPDATE`, [runId])) as Array<{ id: string; instance_id: string; tuple_sha256: string; op_id: string }>)[0];
-      if (existingRun) {
-        throw new VerifierLeaseError(2, "conflict", `run_id ${runId} already exists (${existingRun.instance_id === inst.id ? "duplicate/conflicting tuple" : "different instance"})`);
-      }
-
-      // Priority 1: single terminal run per acquisition (same holder + generation already sealed another terminal run).
-      if (lease && lease.holder === holder && lease.generation === genStr && lease.terminal_run_id !== null) {
-        throw new VerifierLeaseError(2, "conflict", `acquisition gen ${genStr} already has terminal_run_id ${lease.terminal_run_id}`);
-      }
-
-      // Priority 4: identity fence checks (registry_id / registry_incarnation / incarnation).
-      if (
-        (input.registry_id && input.registry_id !== reg.registry_id) ||
-        (input.registry_incarnation && input.registry_incarnation !== reg.registry_incarnation) ||
-        (input.incarnation && input.incarnation !== inst.incarnation)
-      ) {
-        throw new VerifierLeaseError(2, "stale_acquisition", "authority identity mismatch");
-      }
-
+      if (hooks?.beforeSeal) await hooks.beforeSeal(mgr);
       // Atomic conditional terminal seal at lock-after clock_timestamp().
       const sealed = pgRows<{ generation: string; updated: string }>(await mgr.query(
-        `WITH d AS MATERIALIZED (SELECT clock_timestamp() t) UPDATE verifier_leases SET terminal_run_id=$4,updated=${UTC("SELECT t FROM d")} WHERE instance_id=$1 AND holder=$2 AND generation=$3::bigint AND attempt_id=$5 AND terminal_run_id IS NULL AND expires_at IS NOT NULL AND expires_at::timestamptz>(SELECT t FROM d) RETURNING generation::text AS generation,updated`,
+        SEAL_LEASE_SQL,
         [instanceId, holder, genStr, runId, attemptId]
       ))[0];
       if (!sealed) {

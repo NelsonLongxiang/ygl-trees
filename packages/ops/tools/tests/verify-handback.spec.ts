@@ -18,13 +18,14 @@ import {
 } from "../../../research/pipeline/src/verifier-leases";
 import {
   canonicalExecutionTupleHash,
+  SEAL_LEASE_SQL,
   validateEvidenceRef,
   validateSha256Hex,
   verifierRunAccept,
   verifierRunPublish,
 } from "../../../research/pipeline/src/verifier-handback";
 import { acceptAndPublishRun, publishAcceptedRun, stageAndValidateReport } from "../src/verify-handback";
-import { blobPath } from "../src/blob-store";
+import { blobPath, putBlob } from "../src/blob-store";
 import { leasePreflight } from "../src/verify-lease";
 
 const ROOT = resolve(__dirname, "../../../..");
@@ -321,8 +322,14 @@ describe("#205 S2 Slice 2 staging, atomic hand-back, fault injection & publish r
     await expect(verifierRunAccept(pg.ds, { ...base, generation: "9007199254740992" })).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
     // Wrong attempt_id → stale_acquisition
     await expect(verifierRunAccept(pg.ds, { ...base, attempt_id: "att_other" })).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
-    // Wrong registry_incarnation → stale_acquisition
+    // Wrong registry_incarnation & wrong incarnation (I2) → stale_acquisition
     await expect(verifierRunAccept(pg.ds, { ...base, registry_incarnation: "rinc_old" })).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
+    await expect(verifierRunAccept(pg.ds, { ...base, incarnation: "inc_wrong" })).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
+    // SQL seal contract pins (S1–S4)
+    expect(SEAL_LEASE_SQL).toContain("clock_timestamp()");
+    expect(SEAL_LEASE_SQL).toContain("attempt_id=$5");
+    expect(SEAL_LEASE_SQL).toContain("terminal_run_id IS NULL");
+    expect(SEAL_LEASE_SQL).toContain("expires_at::timestamptz>(SELECT t FROM d)");
 
     // Happy accept
     const ok = await verifierRunAccept(pg.ds, base);
@@ -345,9 +352,25 @@ describe("#205 S2 Slice 2 staging, atomic hand-back, fault injection & publish r
     await expect(verifierRunAccept(pg.ds, { ...base, holder: "worker-b" })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
     // Second terminal run on same acquisition (new run_id + new op_id) → conflict (rc=2)
     await expect(verifierRunAccept(pg.ds, { ...base, run_id: "run_2", op_id: "op_2" })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
+    // Combined §5 priority: 1 conflict > 2 invalid_evidence > 3 inactive > 4 stale_acquisition
+    // 2nd terminal run + pack mismatch → conflict (NOT invalid_evidence)
+    await expect(verifierRunAccept(pg.ds, { ...base, run_id: "run_2", op_id: "op_2p", pack: "ygl-v-other" })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
+    // 2nd terminal run + binding_rev changed → conflict (NOT inactive)
+    await expect(verifierRunAccept(pg.ds, { ...base, run_id: "run_2", op_id: "op_2b", binding_rev: 99 })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
+    // Reuse existing run_id + pack mismatch → conflict (NOT invalid_evidence)
+    await expect(verifierRunAccept(pg.ds, { ...base, op_id: "op_reuse_p", pack: "ygl-v-other" })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
     // Global run_id conflict on another instance → conflict (rc=2)
     pg.state.leases.set("vi_s2_2", { instance_id: "vi_s2_2", generation: "1", holder: "worker-b", attempt_id: "att_2", terminal_run_id: null, is_live: true, updated: "2026-12-06T00:00:00Z" });
     await expect(verifierRunAccept(pg.ds, { ...base, instance_id: "vi_s2_2", holder: "worker-b", generation: "1", attempt_id: "att_2", op_id: "op_cross" })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
+
+    // Retired instance with fresh op_id (I1):
+    // - with existing run_id → conflict (1 > 3)
+    // - with fresh run_id + pack mismatch → invalid_evidence (2 > 3)
+    // - with fresh run_id + wrong incarnation → inactive (3 > 4)
+    pg.state.instances.get("vi_s2_2")!.state = "retired";
+    await expect(verifierRunAccept(pg.ds, { ...base, instance_id: "vi_s2_2", holder: "worker-b", generation: "1", attempt_id: "att_2", op_id: "op_ret_conf" })).rejects.toMatchObject({ rc: 2, reason: "conflict" });
+    await expect(verifierRunAccept(pg.ds, { ...base, instance_id: "vi_s2_2", run_id: "run_ret_pack", holder: "worker-b", generation: "1", attempt_id: "att_2", op_id: "op_ret_pack", pack: "ygl-v-other" })).rejects.toMatchObject({ rc: 2, reason: "invalid_evidence" });
+    await expect(verifierRunAccept(pg.ds, { ...base, instance_id: "vi_s2_2", run_id: "run_ret_i1", holder: "worker-b", generation: "1", attempt_id: "att_2", op_id: "op_ret_i1", incarnation: "inc_wrong" })).rejects.toMatchObject({ rc: 2, reason: "inactive" });
   });
 
   it("C5: fault injection after lease seal, run write, receipt write, or audit write rolls back with zero residue", async () => {
@@ -384,6 +407,11 @@ describe("#205 S2 Slice 2 staging, atomic hand-back, fault injection & publish r
     expect(dup.duplicate).toBe(true);
     expect(dup.run_id).toBe("run_ack");
     expect(pg.state.events.length).toBe(1);
+
+    // R2: lease terminal_run_id no longer matches saved.run_id → refuse stale_acquisition
+    pg.state.leases.get("vi_s2_1")!.terminal_run_id = "run_other";
+    await expect(verifierRunAccept(pg.ds, req)).rejects.toMatchObject({ rc: 2, reason: "stale_acquisition" });
+    pg.state.leases.get("vi_s2_1")!.terminal_run_id = "run_ack";
 
     // Lease expires → write replay MUST refuse stale_acquisition (no prior-first bypass!)
     pg.state.leases.get("vi_s2_1")!.is_live = false;
@@ -494,6 +522,35 @@ describe("#205 S2 Slice 2 staging, atomic hand-back, fault injection & publish r
       expect(restored.publish_state).toBe("ready");
       expect(restored.changed).toBe(true);
       expect(existsSync(join(verifyRoot, "reports", "run_pub_1.json"))).toBe(true);
+
+      // 6. V3: staged blob has matching SHA-256 & valid JSON, but invalid payload_sha256 inside report → evidence_unavailable
+      const badPayloadRep = { ...makeReport({ run_id: "run_bad_ph" }), overall: "FAIL" };
+      const stagedBadPh = putBlob(verifyRoot, Buffer.from(JSON.stringify(badPayloadRep)), "report.json", "application/json");
+      pg.state.runs.set("run_bad_ph", { id: "run_bad_ph", instance_id: "vi_s2_1", mode: "s2", publish_state: "pending", evidence_ref: `sha256:${stagedBadPh.sha256}` });
+      const badPhRes = await publishAcceptedRun(verifyRoot, pg.ds, { instance_id: "vi_s2_1", run_id: "run_bad_ph", actor: "worker-a" });
+      expect(badPhRes.publish_state).toBe("evidence_unavailable");
+      expect(badPhRes.publish_error).toContain("payload_sha256 invalid");
+      expect(existsSync(join(verifyRoot, "reports", "run_bad_ph.json"))).toBe(false);
+
+      // 7. Non-blocking resilience: PG error during publish inside acceptAndPublishRun still returns committed receipt + attempts release
+      const pg2 = createMockPg();
+      const rep2File = join(dir, "r2.json");
+      writeFileSync(rep2File, JSON.stringify(makeReport({ run_id: "run_pub_pgerr" })));
+      const origQuery = pg2.ds.query.bind(pg2.ds);
+      (pg2.ds as any).query = async (sql: string, params?: any[]) => {
+        if (sql.includes("SELECT id,instance_id,mode,publish_state,evidence_ref FROM verifier_runs")) {
+          throw new Error("ECONNRESET during publish");
+        }
+        return origQuery(sql, params);
+      };
+      const resPgErr = await acceptAndPublishRun(verifyRoot, pg2.ds, {
+        instance_id: "vi_s2_1", holder: "worker-a", op_id: "op_pgerr", generation: "9007199254740993",
+        attempt_id: "att_1", report_path: rep2File, spec_sha256: SPEC_SHA, release_op_id: "op_rel_pgerr",
+      }, ctx);
+      expect(resPgErr.run_id).toBe("run_pub_pgerr");
+      expect(resPgErr.publish_state).toBe("pending");
+      expect(resPgErr.publish_error).toContain("ECONNRESET");
+      expect(resPgErr.released).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 });
