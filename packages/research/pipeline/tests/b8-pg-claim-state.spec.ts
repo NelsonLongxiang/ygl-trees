@@ -38,9 +38,9 @@ describe.skipIf(!adminUrl)("B8 batch 3 claim state service (official PG migratio
   await closeOrm();await client?.end();if(admin){if(name)await admin.query('DROP DATABASE IF EXISTS "'+name+'" WITH (FORCE)');await admin.end();}
   if(dir)rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
  });
- it("explicit PG composition has all 15 entity metadata entries and 16 closed relations before business access",async()=>{
+ it("explicit PG composition has all 16 entity metadata entries and 16 closed relations before business access",async()=>{
   expect(ds.options.synchronize).toBe(false);
-  expect(ds.entityMetadatas.map((m:any)=>m.tableName).sort()).toEqual(["claim_evidence","claims","command_receipts","events","evidence","patrol_checks","patrol_findings","projects","queries","query_sources","sources","verifier_instances","verifier_leases","verifier_op_receipts","verifier_runs"].sort());
+  expect(ds.entityMetadatas.map((m:any)=>m.tableName).sort()).toEqual(["claim_evidence","claims","command_receipts","events","evidence","patrol_checks","patrol_findings","projects","queries","query_sources","sources","verifier_instances","verifier_leases","verifier_op_receipts","verifier_packs","verifier_runs"].sort());
   const relations=ds.entityMetadatas.flatMap((m:any)=>m.relations);expect(relations).toHaveLength(16);expect(relations.every((r:any)=>ds.entityMetadatas.includes(r.inverseEntityMetadata))).toBe(true);
  });
  it("same-target PG owners have independent pools and oneclose cannot invalidate the other",async()=>{

@@ -7,6 +7,7 @@ export const CORE_ENTITY_MANIFEST: EntityManifest = Object.freeze({
     Object.freeze({ key: "Event", table: "events" }),
     Object.freeze({ key: "PatrolCheck", table: "patrol_checks" }),
     Object.freeze({ key: "PatrolFinding", table: "patrol_findings" }),
+    Object.freeze({ key: "VerifierPack", table: "verifier_packs" }),
     Object.freeze({ key: "VerifierInstance", table: "verifier_instances" }),
     Object.freeze({ key: "VerifierRun", table: "verifier_runs" }),
     Object.freeze({ key: "VerifierLease", table: "verifier_leases" }),

@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha1, nowIso } from "../../text/src/text";
 
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 /** #51: ONE SQLite driver for every write path. The wasm driver's Node VFS
  *  implements its own lock protocol that native SQLite (better-sqlite3, used
@@ -136,6 +136,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (backend TEXT NOT NULL, version INT
 CREATE TABLE IF NOT EXISTS patrol_checks (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', sql TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'S2', enabled INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL, updated TEXT NOT NULL, UNIQUE(name));
 CREATE TABLE IF NOT EXISTS patrol_findings (id TEXT PRIMARY KEY, check_id TEXT NOT NULL REFERENCES patrol_checks(id) ON DELETE CASCADE, row_key TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT 'S2', status TEXT NOT NULL DEFAULT 'open', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, resolved TEXT, note TEXT NOT NULL DEFAULT '', UNIQUE(check_id, row_key));
 CREATE INDEX IF NOT EXISTS idx_patrol_findings_status ON patrol_findings(status);
+CREATE TABLE IF NOT EXISTS verifier_packs (id TEXT PRIMARY KEY,name TEXT NOT NULL,version TEXT NOT NULL,scope TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,engine TEXT NOT NULL,contract_version TEXT NOT NULL,tags_json TEXT NOT NULL DEFAULT '{}',specs_json TEXT NOT NULL DEFAULT '[]',signing_key_id TEXT NOT NULL DEFAULT '',signature TEXT NOT NULL DEFAULT '',signature_status TEXT NOT NULL DEFAULT 'unsigned',state TEXT NOT NULL DEFAULT 'active',note TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,updated TEXT NOT NULL,UNIQUE(name, version));
+CREATE INDEX IF NOT EXISTS idx_verifier_packs_scope ON verifier_packs(scope, state);
 CREATE TABLE IF NOT EXISTS verifier_instances (id TEXT PRIMARY KEY,identity_sha256 TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'pack',pack TEXT NOT NULL,pack_version TEXT NOT NULL,binding TEXT NOT NULL,owner TEXT NOT NULL,schedule TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT 'active',note TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,updated TEXT NOT NULL,incarnation TEXT NOT NULL DEFAULT '',binding_rev INTEGER NOT NULL DEFAULT 1,UNIQUE(identity_sha256));
 CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state);
 CREATE TABLE IF NOT EXISTS verifier_runs (id TEXT PRIMARY KEY,instance_id TEXT NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE,verdict TEXT NOT NULL,judged_at TEXT NOT NULL,target_sha TEXT NOT NULL DEFAULT '',payload_sha256 TEXT NOT NULL DEFAULT '',archive_sha256 TEXT NOT NULL DEFAULT '',executor TEXT NOT NULL DEFAULT '',engine_version TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,mode TEXT NOT NULL DEFAULT 'historical',lease_generation BIGINT NOT NULL DEFAULT 0,attempt_id TEXT NOT NULL DEFAULT '',op_id TEXT NOT NULL DEFAULT '',spec_id TEXT NOT NULL DEFAULT '',spec_version INTEGER NOT NULL DEFAULT 0,spec_sha256 TEXT NOT NULL DEFAULT '',evidence_ref TEXT NOT NULL DEFAULT '',publish_state TEXT NOT NULL DEFAULT 'ready',tuple_sha256 TEXT NOT NULL DEFAULT '');
@@ -510,7 +512,7 @@ export class DB {
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
       this.db.run(
         `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
-        [SCHEMA_VERSION, nowIso(), "v18: command_receipts (#297 success-only request receipts) · v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
+        [SCHEMA_VERSION, nowIso(), "v19: verifier_packs (#205 S4 verifier pack registry) · v18: command_receipts (#297) · v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
       );
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text)");
