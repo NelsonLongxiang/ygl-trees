@@ -5,5 +5,8 @@
     "emitDeclarationOnly": true,
     "types": ["node"]
   },
-  "include": ["packages/ops/tools/src/dsh-context.ts"]
+  "include": [
+    "packages/ops/tools/src/dsh-llm-ambient.d.ts",
+    "packages/ops/tools/src/dsh-context.ts"
+  ]
 }
