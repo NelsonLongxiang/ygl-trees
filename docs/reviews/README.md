@@ -52,9 +52,9 @@
 | `verify-list-perf-156.md`（开发诊断） | Windows 列表计时与串行性能段 | 两版同配置trace与九组pair、fs等待观测；官方G1差异具体干扰源未定，不冒充独立评审或发版验收 |
 | `dsh-context-channel-b-plan.md`（方案） | 通道 B：`ygl-trees/dsh-context` 每步推送（#333，承接 #237） | 与通道 A 的边界（固定路标 vs 按需导航）；三个待校准参数（门槛/top-k/冷却）与校准方法；八条护栏；可选 peerDependency 与版本矩阵；试点席待属主指定；一周采纳报告口径 |
 | `dsh-context-channel-b-calibration-pilot.md`（草案，补充方案） | 通道 B 检索校准、首片契约与试点运行手册（#333，承接 #334） | 不改 #334 基线原文；补齐源码级检索面核对（唯一活路径 `Store.fts()` 负向得分 `score=-hits`/`bm25` 与 `search.ts` 后端尺度区别、进程内直读而非 CLI JSON 字符串、无截断 `ngram` 风险、`kbSearch`/`skillMatch` 写回副作用与零写回只读要求）、路径 A/B/C 可执行校准与证据包、DSH 四格版本矩阵与 10 项正向 + 7 条反向突变验收对照、试点六项准入门禁、立即停机红线与一周采纳报告模板 |
-| [sdk-public-contract-adr.md](sdk-public-contract-adr.md)（ADR方案，PROPOSED） | #296 统一公开契约与最小类型化 CLI client | 同包增量子入口、七读取与能力协商；#297 收据/单复合动作接缝；设计合入不使契约生效，运行验收 NOT_RUN |
+| [archive-sdk/sdk-public-contract-adr.md](archive-sdk/sdk-public-contract-adr.md)（ADR方案，PROPOSED） | #296 统一公开契约与最小类型化 CLI client | 同包增量子入口、七读取与能力协商；#297 收据/单复合动作接缝；设计合入不使契约生效，运行验收 NOT_RUN |
 
-| `sdk-transaction-receipt-adr.md`（提案） | #297 首片事务与持久请求收据 | SQLite封闭工件+关系+收据，规范intent与原子expected；unknown不重发外部动作、PG新写拒绝；对齐PR339提案，未实施 |
+| `archive-sdk/sdk-transaction-receipt-adr.md`（提案） | #297 首片事务与持久请求收据 | SQLite封闭工件+关系+收据，规范intent与原子expected；unknown不重发外部动作、PG新写拒绝；对齐PR339提案，未实施 |
 | [adr-336-g7-sqlite-leg-timeouts.md](adr-336-g7-sqlite-leg-timeouts.md)（ADR方案，PROPOSED） | #336 G7 sqlite 腿 `unit` 段两类超时的分工与剩余范围 | 首片 #348、慢测 #357、第二片 #360 均已合入主干；剩余仅方向②（`plugin-args.spec.ts` 真实安装用例，耗时构成待取证）与③（`unit` 段 45 分钟上限，门禁参数待属主裁定）；本页仅设计，不改代码与参数 |
 
 ## 与 plan 的关系
