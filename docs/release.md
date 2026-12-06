@@ -84,6 +84,8 @@ G7 同时必跑 SQLite 字节黄金门（#132）：`node scripts/dual-backend-ma
 
 > **禁 shallow clone**：G8 的 tag 克隆必须 full clone——`--depth 1` 会让 `meta-tooling --audit --against-git` 的 chain-first 锚（pinned genesis）误红 11 项（0.116.1 复跑实测）。`scripts/post-release-check.mjs` 用的是普通 clone，符合要求。
 >
+> **Windows 一端目前没有托管入口（#178）**：G8 的修复（PR #273，随 0.126.0 发布）已在主干，但 Windows 侧的正式回执自 0.126.0 起一直缺席，#178 的关单条件（双平台 G8 rc 0）因此无法推进。是否增加 Windows 托管 runner 属属主裁定，方案、代价与首片范围见[一页设计](release-g8-windows-runner.md)。
+>
 > **0.116.1 已知红腿（如实入账）**：该版 `readme-verify` 59/60——唯一红是 unit 计数行（README=1204 基准机值 vs 非基准机实测 1168，跨平台计数差）。计数门前置（非基准机显式 SKIP 打原因）随 #107 合入 master、下一版生效；**不构成功能回归**。
 
 
