@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "a294c538f1729eb6f7b7ce8d3f8dfb48d9938c6d1a1f9e5cd6694cfe3eb83250",
+      "sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
       "role": "gate"
     },
     {
@@ -1732,6 +1732,14 @@
       "reason": "PR #378 rework: preventive scope, --warn-only pre-install, 259 usable MAX_PATH, full .pnpm scan",
       "actor": "longxiang",
       "at": "2026-12-06T19:42:08.919Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "a294c538f1729eb6f7b7ce8d3f8dfb48d9938c6d1a1f9e5cd6694cfe3eb83250",
+      "new_sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
+      "reason": "#96 G4: harden commit-claims flag/empty-range/invalid-ref handling and add auditable --json/--record evidence output",
+      "actor": "longxiang",
+      "at": "2026-12-06T22:22:29.290Z"
     }
   ],
   "kind": "engine",

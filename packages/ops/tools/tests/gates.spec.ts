@@ -48,6 +48,115 @@ describe("#96 G4 commit-claims", () => {
     expect(ok.status).toBe(0);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
+
+  it("G4 CLI parser: supports flag ordering, repeatable --allow, strict prefix boundary, and rc2 usage guards", () => {
+    const root = mkdtempSync(join(tmpdir(), "ygl-g4-cli-"));
+    try {
+      const git = (c: string) => execSync("git " + c, { cwd: root, encoding: "utf8" });
+      git("init -q"); git("config user.email t@t"); git("config user.name t");
+      mkdirSync(join(root, "docs"), { recursive: true });
+      mkdirSync(join(root, "docs-extra"), { recursive: true });
+      writeFileSync(join(root, "docs/a.md"), "a\n");
+      writeFileSync(join(root, "docs-extra/x.md"), "x\n");
+      writeFileSync(join(root, "README.md"), "r\n");
+      git("add -A"); git("commit -q -m base");
+      writeFileSync(join(root, "README.md"), "r2\n");
+      git("add -A"); git('commit -q -m "fix: mentions docs/a.md and docs-extra/x.md"');
+
+      // --allow before <target> and --root before <target> must not steal <target>
+      const siblingNotExempt = run(["scripts/commit-claims.mjs", "--allow", "docs", "--root", root, "HEAD", "--json"]);
+      expect(siblingNotExempt.status).toBe(1);
+      const j1 = JSON.parse(siblingNotExempt.stdout);
+      expect(j1.ok).toBe(false);
+      expect(j1.misses.map((m: any) => m.path)).toEqual(["docs-extra/x.md"]);
+      expect(j1.exempted).toHaveLength(1);
+      expect(j1.exempted[0]).toMatchObject({ path: "docs/a.md", via: "allow", matched: "docs" });
+
+      // Repeatable --allow covers both paths cleanly
+      const bothOk = run(["scripts/commit-claims.mjs", "--allow", "docs", "--allow", "docs-extra/x.md", "--root", root, "HEAD", "--json"]);
+      expect(bothOk.status).toBe(0);
+      const j2 = JSON.parse(bothOk.stdout);
+      expect(j2.ok).toBe(true);
+      expect(j2.exempted).toHaveLength(2);
+
+      // Bad CLI usage -> rc=2
+      const unknownOnly = run(["scripts/commit-claims.mjs", "--unknown"]);
+      expect(unknownOnly.status).toBe(2);
+      expect(unknownOnly.stderr).toMatch(/unknown option/);
+      for (const badArgs of [
+        [],
+        ["HEAD", "EXTRA"],
+        ["--unknown", "HEAD"],
+        ["--allow", "--json", "HEAD"],
+        ["--root", "--json", "HEAD"],
+        ["--record", "--json", "HEAD"],
+        ["--root", root, "--root", root, "HEAD"],
+        ["--record", join(root, "a.json"), "--record", join(root, "b.json"), "HEAD"],
+      ]) {
+        expect(run(["scripts/commit-claims.mjs", ...badArgs]).status, JSON.stringify(badArgs)).toBe(2);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("G4 --json and --record emit auditable evidence, handle empty ranges cleanly, and fail cleanly on invalid refs", () => {
+    const root = mkdtempSync(join(tmpdir(), "ygl-g4-rec-"));
+    try {
+      const git = (c: string) => execSync("git " + c, { cwd: root, encoding: "utf8" });
+      git("init -q"); git("config user.email t@t"); git("config user.name t");
+      mkdirSync(join(root, "docs"), { recursive: true });
+      writeFileSync(join(root, "docs/a.md"), "a\n");
+      writeFileSync(join(root, "README.md"), "r\n");
+      git("add -A"); git("commit -q -m base");
+      writeFileSync(join(root, "README.md"), "r2\n");
+      git("add -A"); git('commit -q -m "fix: read docs/a.md" -m "reads: docs/a.md"');
+
+      // Empty range HEAD..HEAD -> rc=0, commits=0 (never crashes on ls-tree)
+      const empty = run(["scripts/commit-claims.mjs", "HEAD..HEAD", "--root", root, "--json"]);
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(JSON.parse(empty.stdout)).toMatchObject({ gate: "G4", ok: true, commits: 0, misses: [], exempted: [] });
+
+      // Invalid ref -> clean rc=1 JSON error
+      const invalid = run(["scripts/commit-claims.mjs", "nonexistent-ref-xyz", "--root", root, "--json"]);
+      expect(invalid.status).toBe(1);
+      const invalidJson = JSON.parse(invalid.stdout);
+      expect(invalidJson).toMatchObject({ gate: "G4", ok: false, commits: 0 });
+      expect(invalidJson.error).toBeTruthy();
+
+      // reads: exemption audited in --record artifact
+      const recFile = join(root, "out/g4-evidence.json");
+      const rec = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--record", recFile, "--json"]);
+      expect(rec.status, rec.stderr).toBe(0);
+      const recorded = JSON.parse(readFileSync(recFile, "utf8"));
+      expect(recorded).toEqual(JSON.parse(rec.stdout));
+      expect(recorded.ok).toBe(true);
+      expect(recorded.exempted).toHaveLength(1);
+      expect(recorded.exempted[0]).toMatchObject({ path: "docs/a.md", via: "reads", matched: "docs/a.md" });
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("G4 release range v0.129.0..v0.130.0 audits e8600f2f read-mention cleanly with --allow verify/meta.json", (ctx) => {
+    const hasTags = spawnSync("git", ["rev-parse", "--verify", "v0.129.0^{commit}"], { cwd: REPO }).status === 0
+      && spawnSync("git", ["rev-parse", "--verify", "v0.130.0^{commit}"], { cwd: REPO }).status === 0;
+    if (!hasTags) { ctx.skip("release tags v0.129.0..v0.130.0 not present in clone"); return; }
+
+    const raw = run(["scripts/commit-claims.mjs", "v0.129.0..v0.130.0", "--json"]);
+    expect(raw.status).toBe(1);
+    const jRaw = JSON.parse(raw.stdout);
+    expect(jRaw).toMatchObject({ gate: "G4", ok: false, commits: 52 });
+    expect(jRaw.misses).toHaveLength(1);
+    expect(jRaw.misses[0]).toMatchObject({ short: "e8600f2f", path: "verify/meta.json" });
+
+    const allowed = run(["scripts/commit-claims.mjs", "--allow", "verify/meta.json", "v0.129.0..v0.130.0", "--json"]);
+    expect(allowed.status, allowed.stderr).toBe(0);
+    const jOk = JSON.parse(allowed.stdout);
+    expect(jOk).toMatchObject({ gate: "G4", ok: true, commits: 52, misses: [] });
+    expect(jOk.exempted).toHaveLength(1);
+    expect(jOk.exempted[0]).toMatchObject({ short: "e8600f2f", path: "verify/meta.json", via: "allow", matched: "verify/meta.json" });
+  });
 });
 
 describe("#96 G6 ratchet attribution", () => {
