@@ -152,7 +152,7 @@ export interface RetentionRunEntry {
   instance_id: string;
   verdict: string;
   judged_at: string;
-  action: "keep" | "prune_to_sha_pointer";
+  action: "keep" | "prune_to_sha_pointer" | "reclaimed";
   reasons: RetentionKeepReason[];
   publish_state: string;
   evidence_ref: string;
@@ -170,6 +170,7 @@ export interface RetentionInstancePlan {
   total_runs: number;
   keep_count: number;
   prune_count: number;
+  reclaimed_count: number;
   runs: RetentionRunEntry[];
 }
 
@@ -186,6 +187,7 @@ export interface RetentionPlan {
     runs_total: number;
     keep_total: number;
     prune_total: number;
+    reclaimed_total: number;
     shared_digests_protected_total: number;
     reclaimable_digests_total: number;
   };
@@ -450,6 +452,11 @@ export function planVerifierRetention(
 
     for (let i = 0; i < instRuns.length; i++) {
       const r = instRuns[i];
+      // Already intentionally reclaimed to a SHA pointer: bytes are gone; never keep, never mark pending_recovery, never protect digests.
+      if (r.publish_state === "reclaimed") {
+        reasonsByRunId.set(r.id, []);
+        continue;
+      }
       const reasons: RetentionKeepReason[] = [];
       if (i < keepLast) reasons.push("recent");
       if (flipIndexes.has(i)) reasons.push("flip");
@@ -481,14 +488,35 @@ export function planVerifierRetention(
   let runsTotal = 0;
   let keepTotal = 0;
   let pruneTotal = 0;
+  let reclaimedTotal = 0;
 
   for (const inst of filteredInsts) {
     const instRuns = sortedRunsByInst.get(inst.id) ?? [];
     const entries: RetentionRunEntry[] = [];
     let keepCount = 0;
     let pruneCount = 0;
+    let reclaimedCount = 0;
 
     for (const r of instRuns) {
+      if (r.publish_state === "reclaimed") {
+        reclaimedCount++;
+        entries.push({
+          run_id: r.id,
+          instance_id: inst.id,
+          verdict: r.verdict,
+          judged_at: r.judged_at,
+          action: "reclaimed",
+          reasons: [],
+          publish_state: "reclaimed",
+          evidence_ref: r.evidence_ref || "",
+          payload_sha256: r.payload_sha256 || "",
+          archive_sha256: r.archive_sha256 || "",
+          shared_digests_protected: [],
+          reclaimable_digests: [],
+        });
+        continue;
+      }
+
       const reasons = reasonsByRunId.get(r.id) ?? [];
       const keep = reasons.length > 0;
       const digests = runDigests(r);
@@ -519,6 +547,7 @@ export function planVerifierRetention(
     runsTotal += instRuns.length;
     keepTotal += keepCount;
     pruneTotal += pruneCount;
+    reclaimedTotal += reclaimedCount;
     planInstances.push({
       instance_id: inst.id,
       pack: inst.pack,
@@ -527,6 +556,7 @@ export function planVerifierRetention(
       total_runs: instRuns.length,
       keep_count: keepCount,
       prune_count: pruneCount,
+      reclaimed_count: reclaimedCount,
       runs: entries,
     });
   }
@@ -560,6 +590,7 @@ export function planVerifierRetention(
       runs_total: runsTotal,
       keep_total: keepTotal,
       prune_total: pruneTotal,
+      reclaimed_total: reclaimedTotal,
       shared_digests_protected_total: sharedProtectedList.length,
       reclaimable_digests_total: reclaimableList.length,
     },

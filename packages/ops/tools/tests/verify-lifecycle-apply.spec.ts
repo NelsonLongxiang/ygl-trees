@@ -164,7 +164,7 @@ describe("#205 S3 Slice 2 state machine, live-lease archive guard & owner active
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 
-  it("applyVerifierRetention enforces plan_sha256 match, persists plan before deletion, and protects shared digests", async () => {
+  it("applyVerifierRetention enforces plan_sha256 match, persists plan before deletion, marks publish_state='reclaimed' (not pending_recovery on re-plan), deletes pruned reports, and protects shared digests", async () => {
     mkdirSync(join(ROOT, "tmp"), { recursive: true });
     const dir = mkdtempSync(join(ROOT, "tmp/s3-fs-unit-"));
     try {
@@ -173,47 +173,104 @@ describe("#205 S3 Slice 2 state machine, live-lease archive guard & owner active
       const bKeep = putBlob(verifyRoot, Buffer.from('{"k":1}'), "r.json");
       const bUniq = putBlob(verifyRoot, Buffer.from('{"u":2}'), "r.json");
       const bShared = putBlob(verifyRoot, Buffer.from('{"s":3}'), "r.json");
+      const bUnavail = putBlob(verifyRoot, Buffer.from('{"e":4}'), "r.json");
+      writeFileSync(join(verifyRoot, "reports", "r_keep.json"), '{"k":1}');
+      writeFileSync(join(verifyRoot, "reports", "r_uniq.json"), '{"u":2}');
+      writeFileSync(join(verifyRoot, "reports", "r_sh.json"), '{"s":3}');
+      writeFileSync(join(verifyRoot, "reports", "r_unavail.json"), '{"e":4}');
+
       const file = join(dir, "w.db");
       const db = new DB(file);
       db.run(
         `INSERT INTO verifier_instances(id,identity_sha256,kind,pack,pack_version,binding,owner,schedule,state,note,created,updated,incarnation,binding_rev)
-         VALUES('vi_1',?, 'pack','ygl-v-pr-gate','1.0.0','{"target":"git:o/r1","rev":"main","params":{}}','alice','every:60m','active','','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z','inc1',1)`,
-        [dHex("a")]
+         VALUES
+           ('vi_1',?, 'pack','ygl-v-pr-gate','1.0.0','{"target":"git:o/r1","rev":"main","params":{}}','alice','every:60m','active','','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z','inc1',1),
+           ('vi_2',?, 'pack','ygl-v-pr-gate','1.0.0','{"target":"git:o/r2","rev":"main","params":{}}','alice','every:60m','active','','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z','inc2',1)`,
+        [dHex("a"), dHex("b")]
       );
-      const insRun = `INSERT INTO verifier_runs(id,instance_id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,executor,engine_version,created,mode,publish_state,evidence_ref) VALUES(?,?,?,?,?,?,'','n','0.130.0',?,'s2','ready',?)`;
-      db.run(insRun, ["r_keep", "vi_1", "PASS", "2026-12-10T10:03:00Z", dHex("1"), bKeep.sha256, "2026-12-10T10:03:00Z", `sha256:${bKeep.sha256}`]);
-      db.run(insRun, ["r_uniq", "vi_1", "PASS", "2026-12-10T10:02:00Z", dHex("1"), bUniq.sha256, "2026-12-10T10:02:00Z", `sha256:${bUniq.sha256}`]);
-      db.run(insRun, ["r_sh", "vi_1", "PASS", "2026-12-10T10:01:00Z", dHex("1"), bShared.sha256, "2026-12-10T10:01:00Z", `sha256:${bShared.sha256}`]);
+      const insRun = `INSERT INTO verifier_runs(id,instance_id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,executor,engine_version,created,mode,publish_state,evidence_ref) VALUES(?,?,?,?,?,?,'','n','0.130.0',?,'s2',?,?)`;
+      db.run(insRun, ["r_keep", "vi_1", "PASS", "2026-12-10T10:03:00Z", dHex("1"), bKeep.sha256, "2026-12-10T10:03:00Z", "ready", `sha256:${bKeep.sha256}`]);
+      db.run(insRun, ["r_uniq", "vi_1", "PASS", "2026-12-10T10:02:00Z", dHex("1"), bUniq.sha256, "2026-12-10T10:02:00Z", "ready", `sha256:${bUniq.sha256}`]);
+      db.run(insRun, ["r_sh", "vi_1", "PASS", "2026-12-10T10:01:00Z", dHex("1"), bShared.sha256, "2026-12-10T10:01:00Z", "ready", `sha256:${bShared.sha256}`]);
+      db.run(insRun, ["r_unavail", "vi_1", "PASS", "2026-12-10T10:00:00Z", dHex("1"), bUnavail.sha256, "2026-12-10T10:00:00Z", "evidence_unavailable", `sha256:${bUnavail.sha256}`]);
+      db.run(insRun, ["r_other", "vi_2", "PASS", "2026-12-10T10:05:00Z", dHex("1"), bShared.sha256, "2026-12-10T10:05:00Z", "ready", `sha256:${bShared.sha256}`]);
+      db.run(insRun, ["r_other_old", "vi_2", "PASS", "2026-12-10T10:04:00Z", dHex("1"), bUniq.sha256, "2026-12-10T10:04:00Z", "ready", `sha256:${bUniq.sha256}`]);
       db.close();
 
-      const plan = planVerifierRetention(
-        [
-          { id: "vi_1", kind: "pack", scope: "global", pack: "ygl-v-pr-gate", pack_version: "1.0.0", owner: "alice", schedule: "every:60m", state: "active", created: NOW, updated: NOW, last_run_id: "r_keep", last_verdict: "PASS", last_judged_at: "2026-12-10T10:03:00Z" },
-          { id: "vi_2", kind: "pack", scope: "global", pack: "ygl-v-pr-gate", pack_version: "1.0.0", owner: "alice", schedule: "every:60m", state: "active", created: NOW, updated: NOW, last_run_id: "r_other", last_verdict: "PASS", last_judged_at: "2026-12-10T10:05:00Z" },
-        ],
-        [
-          { id: "r_keep", instance_id: "vi_1", verdict: "PASS", judged_at: "2026-12-10T10:03:00Z", target_sha: dHex("1"), payload_sha256: bKeep.sha256, archive_sha256: "", created: NOW, mode: "s2", publish_state: "ready", evidence_ref: `sha256:${bKeep.sha256}` },
-          { id: "r_uniq", instance_id: "vi_1", verdict: "PASS", judged_at: "2026-12-10T10:02:00Z", target_sha: dHex("1"), payload_sha256: bUniq.sha256, archive_sha256: "", created: NOW, mode: "s2", publish_state: "ready", evidence_ref: `sha256:${bUniq.sha256}` },
-          { id: "r_sh", instance_id: "vi_1", verdict: "PASS", judged_at: "2026-12-10T10:01:00Z", target_sha: dHex("1"), payload_sha256: bShared.sha256, archive_sha256: "", created: NOW, mode: "s2", publish_state: "ready", evidence_ref: `sha256:${bShared.sha256}` },
-          { id: "r_other", instance_id: "vi_2", verdict: "PASS", judged_at: "2026-12-10T10:05:00Z", target_sha: dHex("1"), payload_sha256: bShared.sha256, archive_sha256: "", created: NOW, mode: "s2", publish_state: "ready", evidence_ref: `sha256:${bShared.sha256}` },
-        ],
-        [],
-        { keep_last: 1, instance_id: "vi_1" }
-      );
+      const insts = [
+        { id: "vi_1", kind: "pack", scope: "global", pack: "ygl-v-pr-gate", pack_version: "1.0.0", owner: "alice", schedule: "every:60m", state: "active", created: NOW, updated: NOW, last_run_id: "r_keep", last_verdict: "PASS", last_judged_at: "2026-12-10T10:03:00Z" },
+        { id: "vi_2", kind: "pack", scope: "global", pack: "ygl-v-pr-gate", pack_version: "1.0.0", owner: "alice", schedule: "every:60m", state: "active", created: NOW, updated: NOW, last_run_id: "r_other", last_verdict: "PASS", last_judged_at: "2026-12-10T10:05:00Z" },
+      ];
+      const loadRuns = () => {
+        const d = new DB(file);
+        try { return d.all(`SELECT id,instance_id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,created,mode,publish_state,evidence_ref FROM verifier_runs`) as any[]; }
+        finally { d.close(); }
+      };
+
+      const plan1 = planVerifierRetention(insts, loadRuns(), [], { keep_last: 1, instance_id: "vi_1" });
 
       const owner = createWorkspaceOrm({ dialect: "sqlite", file });
       try {
         const ds = await owner.getOrm(file);
-        await expect(applyVerifierRetention(verifyRoot, ds, plan, { expected_plan_sha256: dHex("0") }))
+        await expect(applyVerifierRetention(verifyRoot, ds, plan1, { expected_plan_sha256: dHex("0") }))
           .rejects.toMatchObject({ rc: 2, reason: "plan_mismatch" });
         expect(existsSync(blobPath(verifyRoot, bUniq.sha256))).toBe(true);
+        expect(existsSync(join(verifyRoot, "reports", "r_uniq.json"))).toBe(true);
 
-        const res = await applyVerifierRetention(verifyRoot, ds, plan, { expected_plan_sha256: plan.plan_sha256 });
+        const res = await applyVerifierRetention(verifyRoot, ds, plan1, { expected_plan_sha256: plan1.plan_sha256 });
         expect(existsSync(res.plan_path)).toBe(true);
+        expect(res.updated_db_runs).toBe(2);
+        // Pruned reports & unshared blobs deleted (kills R5); kept & shared blobs preserved
+        expect(existsSync(join(verifyRoot, "reports", "r_uniq.json"))).toBe(false);
+        expect(existsSync(join(verifyRoot, "reports", "r_sh.json"))).toBe(false);
+        expect(existsSync(join(verifyRoot, "reports", "r_keep.json"))).toBe(true);
+        expect(existsSync(join(verifyRoot, "reports", "r_unavail.json"))).toBe(true);
         expect(existsSync(blobPath(verifyRoot, bUniq.sha256))).toBe(false);
         expect(existsSync(blobPath(verifyRoot, bShared.sha256))).toBe(true);
         expect(existsSync(blobPath(verifyRoot, bKeep.sha256))).toBe(true);
+        expect(existsSync(blobPath(verifyRoot, bUnavail.sha256))).toBe(true);
       } finally { await owner.close(); }
+
+      // Verify DB publish_state='reclaimed' + audit event written (kills R3)
+      const dbCheck = new DB(file);
+      try {
+        const rows = dbCheck.all(`SELECT id,publish_state FROM verifier_runs`) as Array<{ id: string; publish_state: string }>;
+        const stateById = new Map(rows.map((r) => [r.id, r.publish_state]));
+        expect(stateById.get("r_uniq")).toBe("reclaimed");
+        expect(stateById.get("r_sh")).toBe("reclaimed");
+        expect(stateById.get("r_keep")).toBe("ready");
+        expect(stateById.get("r_unavail")).toBe("evidence_unavailable");
+        const auditRows = dbCheck.all(`SELECT kind FROM events WHERE kind='verifier.retention.apply'`);
+        expect(auditRows.length).toBe(1);
+      } finally { dbCheck.close(); }
+
+      // Second planning pass from DB: reclaimed runs stay action='reclaimed' (NEVER flipped back to keep/pending_recovery),
+      // evidence_unavailable stays keep (pending_recovery), and reclaimed r_uniq does NOT falsely protect bUniq on vi_2!
+      const plan2 = planVerifierRetention(insts, loadRuns(), [], { keep_last: 1 });
+      const vi1Plan = plan2.instances.find((i) => i.instance_id === "vi_1")!;
+      const vi2Plan = plan2.instances.find((i) => i.instance_id === "vi_2")!;
+      const byRun1 = new Map(vi1Plan.runs.map((r) => [r.run_id, r]));
+      expect(byRun1.get("r_uniq")).toMatchObject({ action: "reclaimed", reasons: [], publish_state: "reclaimed" });
+      expect(byRun1.get("r_sh")).toMatchObject({ action: "reclaimed", reasons: [], publish_state: "reclaimed" });
+      expect(byRun1.get("r_keep")).toMatchObject({ action: "keep", reasons: ["recent", "release"] });
+      expect(byRun1.get("r_unavail")).toMatchObject({ action: "keep", reasons: ["pending_recovery"] });
+      expect(vi1Plan).toMatchObject({ keep_count: 2, prune_count: 0, reclaimed_count: 2 });
+      // vi_2's pruned r_other_old shares bUniq with reclaimed r_uniq → MUST stay reclaimable, NOT protected!
+      const rOtherOld = vi2Plan.runs.find((r) => r.run_id === "r_other_old")!;
+      expect(rOtherOld.action).toBe("prune_to_sha_pointer");
+      expect(rOtherOld.reclaimable_digests).toEqual([`sha256:${bUniq.sha256}`]);
+      expect(rOtherOld.shared_digests_protected).toEqual([]);
+
+      // Even if keep_last increases later (e.g. 10), already-reclaimed r_uniq cannot re-enter globalKeptDigests
+      const planWide = planVerifierRetention(insts, loadRuns(), [], { keep_last: 10, instance_id: "vi_2" });
+      expect(planWide.instances[0].runs.find((r) => r.run_id === "r_other_old")!.action).toBe("keep");
+      const planWideSplit = planVerifierRetention(
+        insts,
+        [...loadRuns(), { id: "r_vi2_extra", instance_id: "vi_2", verdict: "PASS", judged_at: "2026-12-10T10:06:00Z", target_sha: dHex("1"), payload_sha256: bKeep.sha256, archive_sha256: "", created: NOW, mode: "s2", publish_state: "ready", evidence_ref: `sha256:${bKeep.sha256}` }],
+        [],
+        { keep_last: 2, instance_id: "vi_2" }
+      );
+      expect(planWideSplit.instances[0].runs.find((r) => r.run_id === "r_other_old")!.reclaimable_digests).toEqual([`sha256:${bUniq.sha256}`]);
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 });
@@ -354,11 +411,17 @@ describe("#205 S3 Slice 2 bundled CLI E2E — patrol --apply, create --quota, an
       try {
         const rows = dbAfter.all(`SELECT id,payload_sha256,evidence_ref,publish_state FROM verifier_runs ORDER BY id`) as Array<Record<string, any>>;
         const byId = new Map(rows.map((r) => [r.id, r]));
-        expect(byId.get("run_prune_u")).toMatchObject({ payload_sha256: bUnique.sha256, evidence_ref: `sha256:${bUnique.sha256}`, publish_state: "evidence_unavailable" });
-        expect(byId.get("run_prune_s")).toMatchObject({ payload_sha256: bShared.sha256, evidence_ref: `sha256:${bShared.sha256}`, publish_state: "evidence_unavailable" });
+        expect(byId.get("run_prune_u")).toMatchObject({ payload_sha256: bUnique.sha256, evidence_ref: `sha256:${bUnique.sha256}`, publish_state: "reclaimed" });
+        expect(byId.get("run_prune_s")).toMatchObject({ payload_sha256: bShared.sha256, evidence_ref: `sha256:${bShared.sha256}`, publish_state: "reclaimed" });
         expect(byId.get("run_keep")!.publish_state).toBe("ready");
         expect(byId.get("run_pending")!.publish_state).toBe("pending");
       } finally { dbAfter.close(); }
+
+      // 4. Second CLI retention pass: reclaimed runs stay action='reclaimed', prune_total=0, keep_total unchanged
+      const pReplan = spawnSync(process.execPath, [BIN, "verify", "instance", "retention", "--instance", "vi_1", "--keep-last", "1", "--json"], { cwd: ROOT, encoding: "utf8", env });
+      expect(pReplan.status).toBe(0);
+      const replan = JSON.parse(pReplan.stdout);
+      expect(replan.summary).toMatchObject({ instances_planned: 1, runs_total: 6, keep_total: 4, prune_total: 0, reclaimed_total: 2 });
     } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 });

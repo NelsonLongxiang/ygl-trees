@@ -319,8 +319,9 @@ export async function applyVerifierLifecyclePatrol(
 }
 
 /**
- * Record pruned runs as SHA pointers (`publish_state='evidence_unavailable'`) and audit the
- * persisted keep-set reclamation plan inside one transaction.
+ * Record pruned runs as SHA pointers (`publish_state='reclaimed'`, distinct from S2's
+ * `evidence_unavailable` awaiting recovery) and audit the persisted keep-set reclamation
+ * plan inside one transaction.
  */
 export async function markRunsReclaimedToSha(
   ds: DataSource,
@@ -339,8 +340,8 @@ export async function markRunsReclaimedToSha(
     for (const runId of input.pruned_run_ids) {
       const rows = await q(mgr, isPg, `SELECT id,publish_state FROM verifier_runs WHERE id=?${isPg ? " FOR UPDATE" : ""}`, [runId]);
       if (!rows.length) continue;
-      if (rows[0].publish_state !== "evidence_unavailable") {
-        await q(mgr, isPg, `UPDATE verifier_runs SET publish_state='evidence_unavailable' WHERE id=?`, [runId]);
+      if (rows[0].publish_state !== "reclaimed") {
+        await q(mgr, isPg, `UPDATE verifier_runs SET publish_state='reclaimed' WHERE id=?`, [runId]);
         updatedRuns++;
       }
     }

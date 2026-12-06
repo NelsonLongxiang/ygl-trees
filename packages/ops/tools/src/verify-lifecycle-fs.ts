@@ -6,8 +6,9 @@
  *     (zero writes/deletes on drift).
  *  2. Persist the keep-set plan atomically under `$YGL_HOME/verify/retention-plans/`
  *     and verify on-disk integrity BEFORE modifying DB or deleting any byte.
- *  3. Mark pruned `verifier_runs` rows as SHA pointers (`publish_state='evidence_unavailable'`)
- *     and audit in DB BEFORE deleting bytes (crash-safe: DB never falsely claims `ready`).
+ *  3. Mark pruned `verifier_runs` rows as SHA pointers (`publish_state='reclaimed'`,
+ *     distinct from S2's `evidence_unavailable`) and audit in DB BEFORE deleting bytes
+ *     (crash-safe: DB never falsely claims `ready`).
  *  4. Delete `reports/<run_id>.json` and ONLY unshared content-addressed blobs in
  *     `reclaimable_digests` (never touching any digest in `shared_digests_protected`).
  */
