@@ -40,6 +40,16 @@ export class PatrolFinding {
 }
 bind(PatrolFinding, "patrol_findings", "id", "check_id row_key first_seen last_seen", [["detail", ""], ["severity", "S2"], ["status", "open"], ["resolved", null], ["note", ""]]);
 
+export class VerifierPack {
+  declare id: string; declare name: string; declare version: string; declare scope: string; declare manifestSha256: string;
+  declare engine: string; declare contractVersion: string; declare tagsJson: string; declare specsJson: string;
+  declare signingKeyId: string; declare signature: string; declare signatureStatus: string; declare state: string;
+  declare note: string; declare created: string; declare updated: string;
+}
+bind(VerifierPack, "verifier_packs", "id", "name version scope manifest_sha256 engine contract_version created updated", [
+  ["tags_json", "{}"], ["specs_json", "[]"], ["signing_key_id", ""], ["signature", ""], ["signature_status", "unsigned"], ["state", "active"], ["note", ""],
+]);
+
 export class VerifierInstance {
   declare id: string; declare identitySha256: string; declare kind: string; declare pack: string; declare packVersion: string;
   declare binding: string; declare owner: string; declare schedule: string; declare state: string; declare note: string;
@@ -75,5 +85,5 @@ export class VerifierOpReceipt {
 }
 bind(VerifierOpReceipt, "verifier_op_receipts", "op_id", "instance_id kind actor request_sha256 outcome result_json created", [["generation", "bigint", 0]]);
 
-export const CORE_ENTITY_REGISTRATIONS = registerEntityOwner(CORE_ENTITY_MANIFEST, { Event, PatrolCheck, PatrolFinding, VerifierInstance, VerifierRun, VerifierLease, VerifierOpReceipt });
+export const CORE_ENTITY_REGISTRATIONS = registerEntityOwner(CORE_ENTITY_MANIFEST, { Event, PatrolCheck, PatrolFinding, VerifierPack, VerifierInstance, VerifierRun, VerifierLease, VerifierOpReceipt });
 export const CORE_ENTITIES = Object.freeze(CORE_ENTITY_REGISTRATIONS.map(registration => registration.target));

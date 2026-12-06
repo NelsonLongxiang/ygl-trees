@@ -45,6 +45,8 @@ Schema v17 (#205 S2 first slice) adds durable per-instance fencing leases (`veri
 
 Schema v18 (#297 internal SQLite slice) adds `command_receipts` (composite request-key primary key + unique `receipt_id`, deliberately without business foreign keys) for success-only canonical-intent receipts; SQLite upgrades in place from v17, and PG gains the explicit v18 `PG_UPGRADES` step without enabling PG receipt writes.
 
+Schema v19 (#205 S4 second slice) adds `verifier_packs` (unique `(name, version)` + `idx_verifier_packs_scope(scope, state)`) for immutable verifier pack registration, signature status, pinned specs, and tags across SQLite and PostgreSQL (`MIRROR_TABLES`, `MIGRATE_DDL`, `PG_UPGRADES`, `db export`, and `db stats`).
+
 ## Further Exploration
 
 - [docs/plan.md](../../../docs/plan.md) — architecture decisions and version history

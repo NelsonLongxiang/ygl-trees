@@ -40,7 +40,7 @@ describe("#176 W5b PG upgrade track", () => {
       expect(versions, `missing PG step for v${v}`).toContain(v);
     }
     expect(versions.every((v) => v > PG_BASELINE_VERSION && v <= SCHEMA_VERSION)).toBe(true);
-    expect(SCHEMA_VERSION).toBe(18);
+    expect(SCHEMA_VERSION).toBe(19);
   });
 
   it("v14 to v15 applies only the two additive grant columns and records version 15", async () => {
@@ -66,12 +66,24 @@ describe("#176 W5b PG upgrade track", () => {
     expect(c.log.at(-1)).toBe("COMMIT");
   });
 
-  it("a v16 database upgrades continuously through v17 (S2) and v18 (command_receipts) in order", async () => {
+  it("a v16 database upgrades continuously through v17 (S2), v18 (command_receipts), and v19 (verifier_packs) in order", async () => {
     const c = fakeClient({ version: 16 });
-    const r = await upgradePgSchema(c, 18);
-    expect(r.steps).toEqual([17, 18]);
+    const r = await upgradePgSchema(c, 19);
+    expect(r.steps).toEqual([17, 18, 19]);
     expect(c.log.at(-1)).toBe("COMMIT");
     expect(c.log).not.toContain("ROLLBACK");
+  });
+
+  it("v18 to v19 creates verifier_packs table and scope index without altering older tables", async () => {
+    const c = fakeClient({ version: 18, indexes: migrateIndexNames().filter((n) => n !== "idx_verifier_packs_scope") });
+    const r = await upgradePgSchema(c, 19);
+    expect(r.steps).toEqual([19]);
+    expect(r.indexes_created).toContain("idx_verifier_packs_scope");
+    const step = PG_UPGRADES.find(s => s.version === 19)!;
+    expect(step.sql).toContain("CREATE TABLE IF NOT EXISTS verifier_packs");
+    expect(step.sql).toContain("UNIQUE(name, version)");
+    expect(c.log.filter(l => /ALTER TABLE/.test(l))).toEqual([]);
+    expect(c.log.at(-1)).toBe("COMMIT");
   });
 
   it("MIGRATE_INDEXES names are unique and include the W5a events index", () => {
