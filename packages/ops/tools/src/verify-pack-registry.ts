@@ -1,10 +1,11 @@
 /**
- * #205 S4 (Slice 3): DB-backed verifier pack registry CLI (`verify pack register|list|show|retire`).
+ * #205 S4 (Slice 3–4): DB-backed verifier pack registry CLI (`verify pack register|list|show|resolve|retire`).
  *
  * Kept separate from `verify-pack.ts` so DB-free `verify pack lint|inspect|discover` never loads
  * ORM/pipeline modules. Works identically on SQLite and Central PG (Schema v19 `verifier_packs`).
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { workspaceOrm } from "../../../core/database/src/orm-access";
 import type { Env } from "../../../core/database/src/types";
 import { bad, C, emitJson, head, out, paint, table } from "../../../core/text/src/fmt";
@@ -13,6 +14,7 @@ import {
   VerifierPackError,
   verifierPackList,
   verifierPackRegister,
+  verifierPackResolve,
   verifierPackRetire,
   verifierPackShow,
   type VerifierPackSignatureStatus,
@@ -23,13 +25,14 @@ import {
   loadSigningKeyTable,
   manifestDigest,
   packPreflight,
+  parseExpectSpecFlags,
   parsePackRef,
   parseTagFilter,
 } from "./verify-pack";
 
 const list = (v: unknown): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 
-/** #205 S4 Slice 3: DB-backed pack registry CLI (`verify pack register|list|show|retire`, SQLite + Central PG). */
+/** #205 S4 Slice 3–4: DB-backed pack registry CLI (`verify pack register|list|show|resolve|retire`, SQLite + Central PG). */
 export async function runPackRegistry(env: Env, rest: string[], flags: Record<string, any>): Promise<number> {
   const { ctx } = env;
   const usage = packPreflight(rest, flags);
@@ -141,6 +144,75 @@ export async function runPackRegistry(env: Env, rest: string[], flags: Record<st
       for (const [k, v] of Object.entries(row)) {
         out(ctx, `  ${k.padEnd(18)} ${typeof v === "object" && v !== null ? JSON.stringify(v) : String(v || "—")}`);
       }
+      return 0;
+    }
+
+    if (sub === "resolve") {
+      const ref = parsePackRef(rest[1]) as { name: string; version: string };
+      const allowUnsigned = flags["allow-unsigned"] === true;
+      let keyTable: SigningKeyTable | null = null;
+      if (flags.keys) {
+        try { keyTable = loadSigningKeyTable(String(flags.keys).trim()); }
+        catch (e: any) { bad(ctx, `signing key table error: ${e?.message || e}`); return 1; }
+      }
+      let canonical: Buffer | undefined;
+      let manifestSha: string | undefined;
+      if (flags.manifest !== undefined) {
+        try {
+          const abs = resolve(String(flags.manifest).trim());
+          const file = statSync(abs).isDirectory() ? join(abs, "pack.json") : abs;
+          const raw = JSON.parse(readFileSync(file, "utf8"));
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("manifest must be a JSON object");
+          const digest = manifestDigest(raw as Record<string, unknown>);
+          canonical = digest.canonical;
+          manifestSha = digest.sha256;
+        } catch (e: any) {
+          bad(ctx, `manifest read error: ${e?.message || e}`);
+          return 1;
+        }
+      }
+      const expectedManifest = flags["expect-manifest"] !== undefined ? String(flags["expect-manifest"]).trim().toLowerCase() : undefined;
+      const expectedEngine = flags["expect-engine"] !== undefined ? String(flags["expect-engine"]).trim() : undefined;
+      const parsedSpecs = parseExpectSpecFlags(flags["expect-spec"]) as Record<string, string>;
+      const specKeys = Object.keys(parsedSpecs).sort();
+      const target = flags.target !== undefined ? String(flags.target).trim() : undefined;
+
+      const ds = await workspaceOrm(env);
+      const pack = await verifierPackResolve(ds, {
+        name: ref.name,
+        version: ref.version,
+        target,
+        require_signed: !allowUnsigned,
+        key_table: keyTable,
+        canonical_manifest: canonical,
+        expected_manifest_sha256: expectedManifest,
+        expected_engine: expectedEngine,
+        expected_spec_digests: specKeys.length ? parsedSpecs : undefined,
+      });
+      // When --allow-unsigned is combined with --manifest, still verify canonical manifest digest matches registry.
+      if (allowUnsigned && manifestSha && pack.manifest_sha256 !== manifestSha) {
+        throw new VerifierPackError(
+          2,
+          "digest_mismatch",
+          `verifier pack ${ref.name}@${ref.version} local manifest sha256 mismatch (${manifestSha.slice(0, 12)} != ${pack.manifest_sha256.slice(0, 12)})`
+        );
+      }
+      const checks = {
+        require_signed: !allowUnsigned,
+        key_table: Boolean(keyTable),
+        manifest_verified: Boolean(canonical),
+        target: target ?? null,
+        expected_manifest: Boolean(expectedManifest),
+        expected_engine: Boolean(expectedEngine),
+        expected_specs: specKeys,
+      };
+      if (ctx.json) { emitJson(ctx, { ok: true, pack, checks }, 2); return 0; }
+      out(
+        ctx,
+        `  ✓ verifier pack resolved: ${pack.name}@${pack.version}  scope=${pack.scope}  sig=${pack.signature_status}  engine=${pack.engine}  sha=${pack.manifest_sha256.slice(0, 12)}` +
+          (canonical ? "  [manifest verified]" : "") +
+          (specKeys.length ? `  [specs=${specKeys.join(",")}]` : "")
+      );
       return 0;
     }
 
