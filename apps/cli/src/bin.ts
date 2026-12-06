@@ -565,7 +565,7 @@ export async function main(argv: string[]): Promise<number> {
   const PG_TECHTREE_COND_WRITE = group === "node" && action === "cond" && ["add", "rm", "remove"].includes(args._[2] || "");
   const PG_TECHTREE = (group === "tree" && ["new", "list", "show", "use"].includes(action || "")) || (group === "node" && (action === undefined || [...PG_TECHTREE_READS, ...PG_TECHTREE_WRITES].includes(action)));
   // #205 S2 (first slice): central PG verifier registry + lease fencing (S1 import-latest stays SQLite-only).
-  const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "retire"].includes(args._[2] || "");
+  const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "retire", "state", "patrol", "retention"].includes(args._[2] || "");
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE;
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
@@ -574,7 +574,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire | verify lease claim/renew/release/receipt/accept/publish`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export (no --eval, no cond --due, no import) | research query add/attach/list | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -635,11 +635,11 @@ export async function main(argv: string[]): Promise<number> {
             verifier_instances: "id identity_sha256 kind pack pack_version binding owner schedule state note created updated incarnation binding_rev".split(" "),
             verifier_leases: "instance_id generation holder attempt_id expires_at claimed_at claim_op_id terminal_run_id updated".split(" "),
             verifier_op_receipts: "op_id instance_id kind actor request_sha256 generation outcome result_json created".split(" "),
-            verifier_runs: "id instance_id verdict judged_at mode lease_generation attempt_id op_id publish_state".split(" "),
+            verifier_runs: "id instance_id verdict judged_at target_sha payload_sha256 archive_sha256 created mode lease_generation attempt_id op_id evidence_ref publish_state".split(" "),
             events: eventColumns,
           });
         }
-        const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && ["create", "retire"].includes(args._[2] || "")) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || ""));
+        const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (["create", "retire", "state"].includes(args._[2] || "") || (["patrol", "retention"].includes(args._[2] || "") && args.flags?.apply === true))) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || ""));
         if (PG_VERIFY_WRITE || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use"].includes(action || ""))) {
           await bindPgWorkspace(ds, home, pgUrl, appVersion());
         } else {
@@ -1156,6 +1156,7 @@ export function generateLlmsManifest(): string {
       ["verify collect archive <file.tgz> --out <snapshot.sqlite> [--max-entries N] [--max-bytes N] [--max-path N]", "read-only, deterministic tar/tgz observations → a new SQLite snapshot (archive_entries / archive_errors / archive_meta; contract 1.3, #80)"],
       ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who>", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213)"],
       ["verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r>", "registry reads with last run and scope; retire keeps the row readable"],
+      ["verify instance state <id> --to <state> --reason <r> [--owner <who>] | patrol [--apply] | retention [--persist|--apply --plan-sha <sha>]", "S3 lifecycle transitions, owner active quota enforcement, and persisted keep-set reclamation (#205 S3)"],
       ["verify instance import-latest <latest.json> --owner <who>", "record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true; SQLite only) (#207)"],
       ["verify lease claim|renew|release|receipt|accept|publish <id> --holder <who> [--op-id <id>] [--generation <n>] [--ttl <1..3600>]", "central PG fencing leases, transactional run hand-back, publish recovery and read-only receipt lookup (PG only, #205 S2)"],
     ]],
