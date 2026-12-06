@@ -93,4 +93,4 @@ techtree/verify/lifecycle）无需经 MCP 分发。
 
 `theta=-3`（词元命中数取负，越小越相关）、`topK=1` 是保守初值，**待试点实测校准**。冷却 10 轮、准备时限 500 ms。仅输出净化标题、来源 ID 与得分，失败或超时静默。
 
-宿主接线、只读验证、版本矩阵及试点均未完成，见 [#351 的校准与验收方案](reviews/dsh-context-channel-b-calibration-pilot.md)。
+宿主接线、只读验证、版本矩阵及试点均未完成，见 [#351 的校准与验收方案](reviews/dsh-context-channel-b-calibration-pilot.md)。余项与待裁定点见 [一页设计](dsh-context-channel-b-remainder.md)。
