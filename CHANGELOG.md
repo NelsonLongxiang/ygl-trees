@@ -1,6 +1,15 @@
-## Unreleased
+## 0.130.0
 
-- **导出数组改为显式排序**（Refs #176，契约定义）：`node export` 的 `edges` 按 parent、child、rel、mode、id 排序，`conditions` 按 node、kind、op、value、name、id 排序（`nodes` 仍按 tier、key）；SQLite 与 PG 共用排序与投影；导出往返对照覆盖定义数组，不承诺索引时间戳等派生信息相同。既有导出里这两组的顺序可能变化，字段与取值不变。同时 PG 模式开放只读 `node export`（#176 W1-T4a：同一只读快照内选择并读取，清理成功后才发布输出；`node import` 仍拒绝）。
+发布候选（Draft，未 tag／publish）。范围是 `v0.129.0` 标签（`8078080`）之后已进入 `master` 的改动，切点 `master` `e8600f2`。本区间含 schema 升版（v16→v17）且不能自动降级，按 0.127.0 的先例取次版本 0.130.0（统筹 2026-12-06 定）。区间内的 #331 是上一版候选的重冻结，属上一版发版事务，不单列条目。
+
+- **中央 PG 租约围栏、操作回执与 schema v17**（#349，Refs #205 S2 第一片）：schema 升到 v17（新增租约与操作回执表，补实例／运行的租约相关列），中央 PG registry 上的租约围栏、操作回执和共享纯报告校验接缝落地。SQLite 工作区首次用本版打开时自动升级并写入迁移记录，仓内没有自动降级路径，升级前先备份；PG 镜像仍由运营者显式执行 `db upgrade`，业务命令不自动升级。只是 S2 第一片，不代表完整回交或发行验收。
+- **下游消费绑定核验**（#359，Closes #310）：`@ygl/ops-tools` 新增只读函数 `evaluateVerificationConsumption()`：接收独立测得的冻结对象、既有只读 CLI 输出和可信原回执，重算摘要并返回 `MATCHED_PASS`／`MISMATCH`／`UNKNOWN`／`NOT_PASS`／`INVALID`，只有 `MATCHED_PASS` 可推进；区分数据源、报告载荷、归档清单与 zip 四类摘要，拒绝跨类混用。未接 CLI／MCP／SDK，调用方自报的字段记为未认证。新增 10 组真实 CLI 端到端用例。
+- **默认关闭的 B1 上下文候选**（#354，Refs #237）：包新增 `ygl-trees/dsh-context` 导出（`B1_DEFAULTS`、`createB1Context`），`enabled` 默认为 false；匹配阈值与 top-k 是保守初值，待试点实测校准。尚未接宿主授权接缝，不改现有 MCP instructions。
+- **W1 科技树命令覆盖表与离线拒收回归**（#345，Refs #176）：`docs/pg-compat.md` 新增 PG 下科技树命令的覆盖表（已接入、仍拒绝的命令与参数）；`node timeline`／`import`／`search` 在 PG 模式返回 rc2、单一 JSON 错误且不建工作区，各有一条离线回归。离线拒收不代表真 PG 对照已通过。
+- **G5 变异钉选自动执行器**（#356，Refs #96）：`scripts/mutation-pins.mjs` 把已登记的 3 条关键断言钉选做成自动变异检查（基线须先过、变异体须被杀、原字节按 SHA-256 还原），缺失或歧义锚点一律失败关闭。只用于开发门禁，不改产品。
+- **门禁与审计脚本**：#346 新建分支推送要求 GitHub master 是其祖先（pre-push G9，`YGL_SKIP_HOOKS` 也不能跳过）；#355 棘轮显式重锁必须带裁定号归因，否则 rc2 且不写基线；#362 `verify meta` 的提交链审计接受 squash 合并后的首锚登记链；#347 新增仅手动触发的 Windows 诊断工作流，#353 把它改为完整历史检出。
+- **测试与文档（不改产品行为）**：#348、#357、#360、#335、#332、#341、#342、#343 调整测试时序、夹具与进程清理（lock-admission 可中断栅栏、慢任务孙进程清理、CLI／MCP 测试改用打包入口等），#363 把 meta-audit 第 4 项的重登记探针放到临时仓里跑；#330、#334、#338、#339、#340、#344、#351 为设计稿、ADR、校准手册与发布文档；#358 把 17 个已结小节移入 `plan-archive-2026-12-05.md`，恢复 G11 文档体量门。
+- **导出数组改为显式排序**（#337，Refs #176，契约定义）：`node export` 的 `edges` 按 parent、child、rel、mode、id 排序，`conditions` 按 node、kind、op、value、name、id 排序（`nodes` 仍按 tier、key）；SQLite 与 PG 共用排序与投影；导出往返对照覆盖定义数组，不承诺索引时间戳等派生信息相同。既有导出里这两组的顺序可能变化，字段与取值不变。同时 PG 模式开放只读 `node export`（#176 W1-T4a：同一只读快照内选择并读取，清理成功后才发布输出；`node import` 仍拒绝）。
 
 ## 0.129.0
 
