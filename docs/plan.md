@@ -30,7 +30,7 @@
 > 现行工作见 GitHub issues（#80 谓词 1.3 提案 / #94 A 簇）与 docs/reviews/contract-1.3-proposal.md。
 
 
-## 0.129.1 发布候选（Draft，未 tag／publish）
+## 0.130.0 发布候选（Draft，未 tag／publish）
 
 发布范围为 `v0.129.0`（`8078080964c012cd7f305c2e0038cd27099b0716`）到 `master` `e8600f2fd0a3683d06ee3bb133c9816b921a5164`，含 #337、#349（schema v17）、#354、#356、#359、#345 及其间合入的门禁、测试与文档改动，逐项见[变更记录](../CHANGELOG.md)。只改根版本、变更记录、[能力清单](../llms.txt)与本计划，不带新产品或基线变化。区间含 schema 升版，版本号按起草派单的口径先取补丁号，发布前由发版方确认。
 
