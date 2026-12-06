@@ -56,6 +56,7 @@ import { validateReportArtifact } from "./verify-report-validate";
 import { AsOfError, normalizeAsOf } from "./as-of";
 import { PRUNE_FLAGS, prunePreflight, runPruneCommand } from "./verify-prune";
 import { PACK_FLAGS, packPreflight } from "./verify-pack";
+import { runPackRegistry } from "./verify-pack-registry";
 
 const KINDS = ["materials", "specs", "reports", "registrations", "binaries", "trees", "tree-reports"] as const;
 
@@ -1255,9 +1256,10 @@ export function run(env: Env, action: string, rest: string[], args: any): number
     bad(ctx, `unknown flag${unknown.length > 1 ? "s" : ""} for verify ${action}: ${unknown.map((k) => `--${k}`).join(" ")}`);
     return 2;
   }
-  // #206 / #205 S2: registry & lease commands never touch $YGL_HOME/verify/* directories
+  // #206 / #205 S2 & S4: registry & lease commands never touch $YGL_HOME/verify/* directories
   if (action === "instance") return runInstance(env, rest, args);
   if (action === "lease") return runLease(env, rest, args);
+  if (action === "pack") return runPackRegistry(env, rest, args.flags ?? {});
   const p = paths(env);
 
   switch (action) {

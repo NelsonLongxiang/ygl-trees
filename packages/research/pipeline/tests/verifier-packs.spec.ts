@@ -770,4 +770,60 @@ describe("PostgreSQL dialect & row-locking SQL verification (mock PG)", () => {
     expect(queries.some((s) => s.includes("UPDATE verifier_leases SET generation=generation+1"))).toBe(true);
     expect(insertedEvents.map((e) => e.kind)).toEqual(["verifier.pack.register", "verifier.lease.revoke", "verifier.instance.update"]);
   });
+
+  it("unifies #366 D3 owner_active_quota inside verifierInstanceCreateBound transaction", async () => {
+    const { db, ds } = await openFixture();
+    const fx = signedPackFixture();
+    await verifierPackRegister(ds, fx.input, { key_table: TRUSTED_KEY_TABLE });
+
+    const inst = (tag: string, owner: string, state: string) => ({
+      ...instanceInput("ygl-v-core-aggregate", "1.0.0", `git:org/${tag}`),
+      id: `vi_quota_${tag}`,
+      identity_sha256: createHash("sha256").update(`quota:${tag}`).digest("hex"),
+      owner,
+      state,
+    });
+
+    await expect(
+      verifierInstanceCreateBound(ds, inst("q0", "alice", "active"), {
+        key_table: TRUSTED_KEY_TABLE,
+        owner_active_quota: 0,
+      })
+    ).rejects.toMatchObject({ rc: 2, reason: "invalid" });
+
+    const first = await verifierInstanceCreateBound(ds, inst("q1", "alice", "active"), {
+      key_table: TRUSTED_KEY_TABLE,
+      owner_active_quota: 1,
+    });
+    expect(first.dup).toBe(false);
+
+    // Second distinct active instance for alice hits quota (rc=1, quota_exceeded) with zero row written
+    await expect(
+      verifierInstanceCreateBound(ds, inst("q2", "alice", "active"), {
+        key_table: TRUSTED_KEY_TABLE,
+        owner_active_quota: 1,
+      })
+    ).rejects.toMatchObject({ rc: 1, reason: "quota_exceeded" });
+
+    // Draft instance is not blocked by active quota
+    const draft = await verifierInstanceCreateBound(ds, inst("q2", "alice", "draft"), {
+      key_table: TRUSTED_KEY_TABLE,
+      owner_active_quota: 1,
+    });
+    expect(draft.row.state).toBe("draft");
+
+    // Reassigning an active instance to bob when bob is already at quota=1 fails closed
+    await verifierInstanceCreateBound(ds, inst("q3", "bob", "active"), {
+      key_table: TRUSTED_KEY_TABLE,
+      owner_active_quota: 1,
+    });
+    await expect(
+      verifierInstanceCreateBound(ds, inst("q1", "bob", "active"), {
+        key_table: TRUSTED_KEY_TABLE,
+        owner_active_quota: 1,
+      })
+    ).rejects.toMatchObject({ rc: 1, reason: "quota_exceeded" });
+
+    expect(db.all("SELECT id,owner,state FROM verifier_instances ORDER BY created ASC")).toHaveLength(3);
+  });
 });

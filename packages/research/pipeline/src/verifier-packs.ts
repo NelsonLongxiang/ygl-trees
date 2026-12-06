@@ -25,6 +25,8 @@ import type { DataSource, EntityManager } from "typeorm";
 import { ormDialect } from "../../../core/database/src/orm";
 import { nowIso } from "../../../core/text/src/text";
 import { logEvent, runTx, type VerifierInstanceInput, type WriteResult } from "./writes";
+import { S3_D3_DEFAULTS } from "./verifier-lifecycle";
+import { assertOwnerActiveQuota, VerifierLifecycleError } from "./verifier-lifecycle-apply";
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved exclusively for these global packs. */
 export const GLOBAL_VERIFIER_PACKS = [
@@ -185,6 +187,8 @@ export interface VerifierInstanceBoundOptions {
   key_table?: VerifierPackKeyTable | null;
   /** Optional canonical manifest bytes for full Ed25519 re-verification at bind time. */
   canonical_manifest?: Buffer | string;
+  /** Optional D3 owner active quota override (defaults to S3_D3_DEFAULTS.owner_active_quota). */
+  owner_active_quota?: number;
 }
 
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -876,6 +880,11 @@ export async function verifierInstanceCreateBound(
     throw new VerifierPackError(2, "invalid", "binding must be valid JSON containing a non-empty target");
   }
 
+  const limit = opts?.owner_active_quota ?? S3_D3_DEFAULTS.owner_active_quota;
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new VerifierLifecycleError(2, "invalid", "owner_active_quota must be a positive integer");
+  }
+
   return runTx(ds, async (mgr) => {
     const pack = await verifierPackResolveIn(
       mgr,
@@ -897,6 +906,9 @@ export async function verifierInstanceCreateBound(
     const selSql = `SELECT * FROM verifier_instances WHERE identity_sha256=?${isPg ? " FOR UPDATE" : ""}`;
     let ex = await q(selSql, [o.identity_sha256]);
     if (!ex.length) {
+      if (o.state === "active") {
+        await assertOwnerActiveQuota(mgr, isPg, o.owner, limit);
+      }
       const now = nowIso();
       const params = [o.id, o.identity_sha256, o.kind, o.pack, o.pack_version, o.binding, o.owner, o.schedule || "manual", o.state, now, now, incarnation];
       const ins = await q(
@@ -926,6 +938,9 @@ export async function verifierInstanceCreateBound(
     if (o.schedule && o.schedule !== row.schedule) updated.push("schedule");
     if (updated.length) {
       const ownerChanged = updated.includes("owner");
+      if (ownerChanged && row.state === "active") {
+        await assertOwnerActiveQuota(mgr, isPg, o.owner, limit, row.id);
+      }
       await q(`UPDATE verifier_instances SET owner=?,schedule=?,updated=?,binding_rev=binding_rev+? WHERE id=?`, [
         ownerChanged ? o.owner : row.owner,
         updated.includes("schedule") ? o.schedule : row.schedule,
