@@ -6,12 +6,17 @@
  *    different `manifest_sha256` for an existing `(name, version)` is refused (`conflict`, rc=2).
  *  - Two-tier naming (#213 G2/P1): unscoped `ygl-v-*` is reserved for `GLOBAL_VERIFIER_PACKS`;
  *    project packs `@<project>/ygl-v-*` verify only their own repository when bound to a `git:` target.
- *  - Signature gate (D5 / S4): registration and resolution require `signature_status === "verified"` with
- *    non-empty `signing_key_id` + `signature` by default (`allow_unsigned` / `require_signed: false` for local dev).
+ *  - Cryptographic signature gate (D5 / S4, aligned with #368 `YGLVERIFY-PACK-v1\0` & key tables):
+ *    `verifierPackRegister` NEVER trusts a caller-claimed `signature_status`. Signed packs are verified
+ *    with Node `node:crypto` Ed25519 against the supplied trusted `key_table` over the domain-separated
+ *    canonical manifest bytes (`YGLVERIFY-PACK-v1\0` + u32le(len) + canonical_manifest) whose SHA-256
+ *    must equal `manifest_sha256`. Unknown keys, retired keys, malformed/forged signatures, or tampered
+ *    manifests are refused fail-closed (rc=2). Unsigned packs are refused unless `allow_unsigned: true`.
  *  - Bound instance creation (`verifierInstanceCreateBound`): resolves and validates the registered pack
- *    inside the same transaction before creating or updating `verifier_instances` (fail-closed, zero partial writes).
+ *    (including optional live key-table trust and Ed25519 re-verification) inside the same transaction
+ *    before creating or updating `verifier_instances` (fail-closed, zero partial writes).
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, verify } from "node:crypto";
 import type { DataSource, EntityManager } from "typeorm";
 import { ormDialect } from "../../../core/database/src/orm";
 import { nowIso } from "../../../core/text/src/text";
@@ -41,9 +46,15 @@ export type VerifierPackSignatureStatus = (typeof VERIFIER_PACK_SIGNATURE_STATUS
 export const VERIFIER_PACK_STATES = ["active", "retired"] as const;
 export type VerifierPackState = (typeof VERIFIER_PACK_STATES)[number];
 
+/** Domain separation & scheme byte-for-byte identical to #368 (`verify-pack.ts`) and `verify/core/signature.ts`. */
+export const PACK_SIGNING_SCHEME = "ed25519";
+export const PACK_SIGNATURE_DOMAIN = "YGLVERIFY-PACK-v1\0";
+
 export type VerifierPackReason =
   | "invalid"
   | "unsigned"
+  | "untrusted"
+  | "invalid_signature"
   | "conflict"
   | "not_registered"
   | "retired"
@@ -59,6 +70,19 @@ export class VerifierPackError extends Error {
     this.rc = rc;
     this.reason = reason;
   }
+}
+
+export interface VerifierPackSigningKeyEntry {
+  /** Raw 32-byte Ed25519 public key encoded as 64 lowercase hex characters. */
+  public_key: string;
+  created?: string;
+  retired_at?: string;
+  note?: string;
+}
+
+export interface VerifierPackKeyTable {
+  scheme: string;
+  keys: Record<string, VerifierPackSigningKeyEntry>;
 }
 
 export interface VerifierPackTags {
@@ -83,14 +107,18 @@ export interface VerifierPackRegisterInput {
   contract_version: string;
   tags: VerifierPackTags;
   specs: VerifierPackSpecPin[];
+  /** Exact canonical manifest bytes (without `"signature"`) required whenever registering a signed pack. */
+  canonical_manifest?: Buffer | string;
+  signing_scheme?: string;
   signing_key_id?: string;
   signature?: string;
-  signature_status?: VerifierPackSignatureStatus;
   note?: string;
 }
 
 export interface VerifierPackRegisterOptions {
-  /** Allow registering an unsigned pack (e.g. local-only dev pack). `invalid`/`untrusted` remain refused. */
+  /** Trusted signing key table (`scheme: "ed25519"`). Required to cryptographically verify signed packs. */
+  key_table?: VerifierPackKeyTable | null;
+  /** Allow registering an unsigned pack (e.g. local-only dev pack). Signed packs are STILL verified fail-closed. */
   allow_unsigned?: boolean;
 }
 
@@ -101,8 +129,12 @@ export interface VerifierPackResolveInput {
   expected_manifest_sha256?: string;
   expected_engine?: string;
   expected_spec_digests?: Record<string, string>;
-  /** Default `true` (S4 / D5 gate): refuse unsigned or unverified packs unless explicitly opted out. */
+  /** Default `true` (S4 / D5 gate): refuse unsigned packs unless explicitly opted out. */
   require_signed?: boolean;
+  /** Optional live key table: re-checks stored `signing_key_id` is trusted and unretired at resolve time. */
+  key_table?: VerifierPackKeyTable | null;
+  /** Optional canonical manifest bytes: when supplied alongside `key_table`, re-verifies Ed25519 signature at resolve time. */
+  canonical_manifest?: Buffer | string;
 }
 
 export interface VerifierPackRetireInput {
@@ -145,6 +177,10 @@ export interface VerifierInstanceBoundOptions {
   expected_spec_digests?: Record<string, string>;
   /** Default `true`: bound instance creation refuses unsigned packs unless explicitly overridden. */
   require_signed?: boolean;
+  /** Optional live key table for re-checking pack key trust & non-retirement at bind time. */
+  key_table?: VerifierPackKeyTable | null;
+  /** Optional canonical manifest bytes for full Ed25519 re-verification at bind time. */
+  canonical_manifest?: Buffer | string;
 }
 
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -155,10 +191,12 @@ const TAG_TOKEN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const SPEC_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const SPEC_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const TARGET_RE = /^[a-z][a-z0-9-]{0,31}:\S+$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const GLOBAL_SET = new Set<string>(GLOBAL_VERIFIER_PACKS);
 const MODE_SET = new Set<string>(VERIFIER_PACK_MODES);
 const CONTRACT_SET = new Set<string>(VERIFIER_PACK_CONTRACTS);
-const SIG_STATUS_SET = new Set<string>(VERIFIER_PACK_SIGNATURE_STATUSES);
+const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const SPKI_ED25519_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 function queryAdapter(mgr: EntityManager | DataSource) {
   const isPg = ormDialect(mgr) === "postgres";
@@ -168,6 +206,131 @@ function queryAdapter(mgr: EntityManager | DataSource) {
     return mgr.query(text, p) as Promise<any[]>;
   };
   return { isPg, q };
+}
+
+/** Domain-separated Ed25519 signing payload: `YGLVERIFY-PACK-v1\0` + u32le(len) + canonical manifest bytes. */
+export function packSignaturePayload(canonicalWithoutSignature: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(canonicalWithoutSignature.length, 0);
+  return Buffer.concat([Buffer.from(PACK_SIGNATURE_DOMAIN, "binary"), len, canonicalWithoutSignature]);
+}
+
+/** SHA-256 hex fingerprint of a raw 32-byte Ed25519 public key (matches `verify signature` key tables). */
+export function fingerprintRawEd25519PublicKey(rawPublicKey: Buffer): string {
+  if (rawPublicKey.length !== 32) {
+    throw new VerifierPackError(2, "invalid", `ed25519 public key must be 32 bytes, got ${rawPublicKey.length}`);
+  }
+  return createHash("sha256").update(rawPublicKey).digest("hex");
+}
+
+function publicKeyFromRaw(raw: Buffer): ReturnType<typeof createPublicKey> {
+  if (raw.length !== 32) {
+    throw new VerifierPackError(2, "invalid", `ed25519 public key must be 32 bytes, got ${raw.length}`);
+  }
+  return createPublicKey({ key: Buffer.concat([SPKI_ED25519_PREFIX, raw]), format: "der", type: "spki" });
+}
+
+/** Derive Ed25519 keypair + sign canonical pack bytes using a 32-byte seed (compatible with #368 `signPackManifest`). */
+export function signPackCanonicalBytes(
+  canonicalWithoutSignature: Buffer | string,
+  seed: Buffer
+): { signing_scheme: string; signing_key_id: string; signature: string; public_key_hex: string; manifest_sha256: string } {
+  if (seed.length !== 32) throw new VerifierPackError(2, "invalid", `ed25519 seed must be 32 bytes, got ${seed.length}`);
+  const canonical = Buffer.isBuffer(canonicalWithoutSignature)
+    ? canonicalWithoutSignature
+    : Buffer.from(canonicalWithoutSignature, "utf8");
+  if (!canonical.length) throw new VerifierPackError(2, "invalid", "canonical_manifest must be non-empty");
+  const privateKey = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]), format: "der", type: "pkcs8" });
+  const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  const rawPub = spki.subarray(spki.length - 32);
+  const sig = sign(null, packSignaturePayload(canonical), privateKey);
+  return {
+    signing_scheme: PACK_SIGNING_SCHEME,
+    signing_key_id: fingerprintRawEd25519PublicKey(rawPub),
+    signature: sig.toString("base64"),
+    public_key_hex: rawPub.toString("hex"),
+    manifest_sha256: createHash("sha256").update(canonical).digest("hex"),
+  };
+}
+
+function lookupTrustedKey(keyId: string, keyTable?: VerifierPackKeyTable | null): Buffer {
+  if (!SHA256_RE.test(keyId)) {
+    throw new VerifierPackError(2, "invalid_signature", `signing_key_id must be 64 lowercase hex chars — got: ${keyId || "(empty)"}`);
+  }
+  if (!keyTable || typeof keyTable !== "object" || keyTable.scheme !== PACK_SIGNING_SCHEME || !keyTable.keys || typeof keyTable.keys !== "object") {
+    throw new VerifierPackError(2, "untrusted", `trusted Ed25519 key_table (scheme=${PACK_SIGNING_SCHEME}) is required to verify key ${keyId}`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(keyTable.keys, keyId)) {
+    throw new VerifierPackError(2, "untrusted", `pack signing key ${keyId} is not in the trusted key table`);
+  }
+  const entry = keyTable.keys[keyId];
+  if (!entry || typeof entry !== "object") {
+    throw new VerifierPackError(2, "untrusted", `key table entry for ${keyId} is malformed`);
+  }
+  if (entry.retired_at) {
+    throw new VerifierPackError(2, "untrusted", `pack signing key ${keyId} was retired at ${entry.retired_at}`);
+  }
+  const pubHex = typeof entry.public_key === "string" ? entry.public_key.trim().toLowerCase() : "";
+  if (!SHA256_RE.test(pubHex)) {
+    throw new VerifierPackError(2, "untrusted", `key table entry ${keyId} has invalid public_key hex`);
+  }
+  const rawPub = Buffer.from(pubHex, "hex");
+  if (fingerprintRawEd25519PublicKey(rawPub) !== keyId) {
+    throw new VerifierPackError(2, "untrusted", `key table entry ${keyId} failed public key fingerprint self-check`);
+  }
+  return rawPub;
+}
+
+/** Cryptographically verify an Ed25519 pack signature against a trusted key table (D5 / S4). */
+export function verifyPackCanonicalSignature(
+  canonicalWithoutSignature: Buffer,
+  parts: { signing_scheme?: string; signing_key_id?: string; signature?: string },
+  keyTable?: VerifierPackKeyTable | null
+): void {
+  const scheme = typeof parts.signing_scheme === "string" && parts.signing_scheme.trim()
+    ? parts.signing_scheme.trim().toLowerCase()
+    : PACK_SIGNING_SCHEME;
+  if (scheme !== PACK_SIGNING_SCHEME) {
+    throw new VerifierPackError(2, "invalid_signature", `unsupported signing_scheme: ${scheme} (expected ${PACK_SIGNING_SCHEME})`);
+  }
+  const keyId = typeof parts.signing_key_id === "string" ? parts.signing_key_id.trim().toLowerCase() : "";
+  const sigStr = typeof parts.signature === "string" ? parts.signature.trim() : "";
+  if (!sigStr || sigStr.length % 4 !== 0 || !BASE64_RE.test(sigStr)) {
+    throw new VerifierPackError(2, "invalid_signature", "pack signature must be valid base64-encoded Ed25519 bytes");
+  }
+  const sigBytes = Buffer.from(sigStr, "base64");
+  if (sigBytes.length !== 64) {
+    throw new VerifierPackError(2, "invalid_signature", `Ed25519 signature must decode to 64 bytes, got ${sigBytes.length}`);
+  }
+  const rawPub = lookupTrustedKey(keyId, keyTable);
+  let ok = false;
+  try {
+    ok = verify(null, packSignaturePayload(canonicalWithoutSignature), publicKeyFromRaw(rawPub), sigBytes);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    throw new VerifierPackError(2, "invalid_signature", `Ed25519 signature verification failed for key ${keyId}`);
+  }
+}
+
+function toCanonicalBuffer(raw: Buffer | string | undefined, expectedSha256: string): Buffer {
+  if (raw === undefined || raw === null) {
+    throw new VerifierPackError(2, "invalid", "canonical_manifest bytes are required to verify pack signature");
+  }
+  const buf = Buffer.isBuffer(raw) ? raw : typeof raw === "string" ? Buffer.from(raw, "utf8") : null;
+  if (!buf || buf.length === 0) {
+    throw new VerifierPackError(2, "invalid", "canonical_manifest must be non-empty Buffer or string");
+  }
+  const actualSha = createHash("sha256").update(buf).digest("hex");
+  if (actualSha !== expectedSha256) {
+    throw new VerifierPackError(
+      2,
+      "digest_mismatch",
+      `canonical_manifest sha256 mismatch (${actualSha.slice(0, 12)} != ${expectedSha256.slice(0, 12)})`
+    );
+  }
+  return buf;
 }
 
 /** Content-addressed deterministic pack row id for `(name, version)`. */
@@ -321,8 +484,11 @@ function hydratePackRow(row: Record<string, any>): VerifierPackRecord {
   };
 }
 
-/** Register an immutable verifier pack in `verifier_packs`. Same `(name, version)` with identical
- *  `manifest_sha256` is idempotent (`dup: true`); a different `manifest_sha256` is refused (`conflict`). */
+/** Register an immutable verifier pack in `verifier_packs`.
+ *  `signature_status` is NEVER accepted from callers: signed packs are cryptographically verified via
+ *  Ed25519 against `opts.key_table` over `canonical_manifest` (whose SHA-256 must match `manifest_sha256`).
+ *  Same `(name, version)` with identical `manifest_sha256` is idempotent (`dup: true`); a different
+ *  `manifest_sha256` is refused (`conflict`, rc=2). */
 export async function verifierPackRegister(
   ds: DataSource,
   input: VerifierPackRegisterInput,
@@ -339,24 +505,32 @@ export async function verifierPackRegister(
   }
   const tags = canonicalVerifierPackTags(input?.tags);
   const specs = canonicalVerifierPackSpecs(input?.specs);
-  const signature_status = (typeof input?.signature_status === "string" && input.signature_status.trim()
-    ? input.signature_status.trim().toLowerCase()
-    : "unsigned") as VerifierPackSignatureStatus;
-  if (!SIG_STATUS_SET.has(signature_status)) {
-    throw new VerifierPackError(2, "invalid", `signature_status invalid: ${signature_status}`);
-  }
-  const signing_key_id = typeof input?.signing_key_id === "string" ? input.signing_key_id.trim() : "";
-  const signature = typeof input?.signature === "string" ? input.signature.trim() : "";
-  if (signature_status === "invalid" || signature_status === "untrusted") {
-    throw new VerifierPackError(2, "unsigned", `refusing verifier pack ${name}@${version}: signature_status=${signature_status}`);
-  }
-  if (signature_status === "verified") {
-    if (!signing_key_id || !signature) {
-      throw new VerifierPackError(2, "invalid", `verified pack ${name}@${version} requires non-empty signing_key_id and signature`);
+
+  const rawKeyId = typeof input?.signing_key_id === "string" ? input.signing_key_id.trim().toLowerCase() : "";
+  const rawSig = typeof input?.signature === "string" ? input.signature.trim() : "";
+  const hasSigMaterial = Boolean(rawKeyId || rawSig);
+
+  let signature_status: VerifierPackSignatureStatus;
+  let signing_key_id = "";
+  let signature = "";
+  if (hasSigMaterial) {
+    // Cryptographic Ed25519 verification against trusted key_table (even when allow_unsigned=true).
+    const canonicalBuf = toCanonicalBuffer(input?.canonical_manifest, manifest_sha256);
+    verifyPackCanonicalSignature(
+      canonicalBuf,
+      { signing_scheme: input?.signing_scheme, signing_key_id: rawKeyId, signature: rawSig },
+      opts?.key_table
+    );
+    signature_status = "verified";
+    signing_key_id = rawKeyId;
+    signature = rawSig;
+  } else {
+    if (opts?.allow_unsigned !== true) {
+      throw new VerifierPackError(2, "unsigned", `refusing unsigned verifier pack ${name}@${version}: Ed25519 signature verified against key_table required`);
     }
-  } else if (opts?.allow_unsigned !== true) {
-    throw new VerifierPackError(2, "unsigned", `refusing unsigned verifier pack ${name}@${version}: verified signature required`);
+    signature_status = "unsigned";
   }
+
   const note = typeof input?.note === "string" ? input.note.trim() : "";
   const id = verifierPackId(name, version);
   const tagsJson = JSON.stringify(tags);
@@ -448,12 +622,25 @@ export async function verifierPackResolveIn(
     throw new VerifierPackError(2, "retired", `verifier pack ${name}@${version} is ${pack.state} and cannot be bound`);
   }
   const requireSigned = input?.require_signed !== false;
-  if (requireSigned && (pack.signature_status !== "verified" || !pack.signing_key_id || !pack.signature)) {
-    throw new VerifierPackError(
-      2,
-      "unsigned",
-      `verifier pack ${name}@${version} has signature_status=${pack.signature_status}; verified signature required`
-    );
+  if (requireSigned) {
+    if (pack.signature_status !== "verified" || !pack.signing_key_id || !pack.signature) {
+      throw new VerifierPackError(
+        2,
+        "unsigned",
+        `verifier pack ${name}@${version} has signature_status=${pack.signature_status}; verified Ed25519 signature required`
+      );
+    }
+    if (input?.canonical_manifest !== undefined) {
+      const canonicalBuf = toCanonicalBuffer(input.canonical_manifest, pack.manifest_sha256);
+      verifyPackCanonicalSignature(
+        canonicalBuf,
+        { signing_scheme: PACK_SIGNING_SCHEME, signing_key_id: pack.signing_key_id, signature: pack.signature },
+        input.key_table
+      );
+    } else if (input?.key_table !== undefined) {
+      // Re-check live key table trust and non-retirement even when canonical manifest bytes are not passed.
+      lookupTrustedKey(pack.signing_key_id, input.key_table);
+    }
   }
   if (expectedManifest && pack.manifest_sha256 !== expectedManifest) {
     throw new VerifierPackError(
@@ -592,8 +779,9 @@ async function revokeLeaseOnOwnerChangePg(mgr: EntityManager, instanceId: string
 }
 
 /** S4 bound instance creation: atomically validates the registered pack in `verifier_packs`
- *  (active, signed by default, digest/engine/spec pins, and #213 P1 project scope) inside the same
- *  transaction before creating or updating `verifier_instances`. Refusals leave zero partial writes. */
+ *  (active, Ed25519-verified by default, optional live key_table / canonical_manifest re-check,
+ *  digest/engine/spec pins, and #213 P1 project scope) inside the same transaction before creating
+ *  or updating `verifier_instances`. Refusals leave zero partial writes. */
 export async function verifierInstanceCreateBound(
   ds: DataSource,
   o: VerifierInstanceInput,
@@ -622,6 +810,8 @@ export async function verifierInstanceCreateBound(
         expected_engine: opts?.expected_engine,
         expected_spec_digests: opts?.expected_spec_digests,
         require_signed: opts?.require_signed,
+        key_table: opts?.key_table,
+        canonical_manifest: opts?.canonical_manifest,
       },
       true
     );

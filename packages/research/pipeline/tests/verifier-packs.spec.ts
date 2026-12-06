@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Sqlite from "better-sqlite3";
@@ -10,9 +11,11 @@ import { Store } from "../src/reads";
 import { AsyncResearchStore } from "../src/async-store";
 import { createWorkspaceOrm } from "../../../../apps/cli/src/workspace-orm";
 import {
+  PACK_SIGNING_SCHEME,
   VerifierPackError,
   extractGitRepoName,
   parseVerifierPackScope,
+  signPackCanonicalBytes,
   verifierInstanceCreateBound,
   verifierPackId,
   verifierPackList,
@@ -20,14 +23,83 @@ import {
   verifierPackResolve,
   verifierPackRetire,
   verifierPackShow,
+  type VerifierPackKeyTable,
   type VerifierPackRegisterInput,
 } from "../src/verifier-packs";
 
-const SHA_A = "a".repeat(64);
-const SHA_B = "b".repeat(64);
-const SHA_C = "c".repeat(64);
 const SPEC_SHA_1 = "1".repeat(64);
 const SPEC_SHA_2 = "2".repeat(64);
+
+// Deterministic 32-byte test Ed25519 seeds (test fixtures only).
+const SEED_TRUSTED = Buffer.alloc(32, 0x11);
+const SEED_OTHER = Buffer.alloc(32, 0x22);
+const SEED_RETIRED = Buffer.alloc(32, 0x33);
+
+function makeKeyTable(entries: Array<{ seed: Buffer; retired_at?: string; tamperPub?: boolean }>): VerifierPackKeyTable {
+  const keys: VerifierPackKeyTable["keys"] = {};
+  for (const e of entries) {
+    const sample = signPackCanonicalBytes(Buffer.from("{}"), e.seed);
+    keys[sample.signing_key_id] = {
+      public_key: e.tamperPub ? "f".repeat(64) : sample.public_key_hex,
+      created: "2026-12-06T00:00:00.000Z",
+      ...(e.retired_at ? { retired_at: e.retired_at } : {}),
+    };
+  }
+  return { scheme: PACK_SIGNING_SCHEME, keys };
+}
+
+const TRUSTED_KEY_TABLE = makeKeyTable([
+  { seed: SEED_TRUSTED },
+  { seed: SEED_RETIRED, retired_at: "2026-12-05T00:00:00.000Z" },
+]);
+
+function signedPackFixture(
+  overrides: Partial<VerifierPackRegisterInput> = {},
+  seed: Buffer = SEED_TRUSTED,
+  canonicalPayload?: string
+): { input: VerifierPackRegisterInput; canonical: Buffer; manifest_sha256: string; key_id: string } {
+  const name = overrides.name ?? "ygl-v-core-aggregate";
+  const version = overrides.version ?? "1.0.0";
+  const engine = overrides.engine ?? "0.130.0";
+  const contract_version = overrides.contract_version ?? "1.3";
+  const tags = overrides.tags ?? { mode: ["tree", "gate"], domain: ["verification-infra"], business: ["any"] };
+  const specs = overrides.specs ?? [{ name: "aggregate", spec_id: "spec_agg001", spec_version: 2, sha256: SPEC_SHA_1 }];
+  const canonical = Buffer.from(
+    canonicalPayload ?? JSON.stringify({ contract: "ygl-verifier-pack/1", contract_version, engine, pack: name, specs, tags, version }),
+    "utf8"
+  );
+  const signed = signPackCanonicalBytes(canonical, seed);
+  const input: VerifierPackRegisterInput = {
+    name,
+    version,
+    manifest_sha256: signed.manifest_sha256,
+    engine,
+    contract_version,
+    tags,
+    specs,
+    canonical_manifest: canonical,
+    signing_scheme: signed.signing_scheme,
+    signing_key_id: signed.signing_key_id,
+    signature: signed.signature,
+    note: "official signed pack",
+    ...overrides,
+  };
+  return { input, canonical, manifest_sha256: signed.manifest_sha256, key_id: signed.signing_key_id };
+}
+
+function unsignedPackInput(overrides: Partial<VerifierPackRegisterInput> = {}): VerifierPackRegisterInput {
+  const canonical = Buffer.from(JSON.stringify({ pack: overrides.name ?? "@demo/ygl-v-local-check", version: overrides.version ?? "0.1.0" }), "utf8");
+  return {
+    name: "@demo/ygl-v-local-check",
+    version: "0.1.0",
+    manifest_sha256: createHash("sha256").update(canonical).digest("hex"),
+    engine: "0.130.0",
+    contract_version: "1.3",
+    tags: { mode: ["patrol"], domain: ["frontend"], business: ["nightly"] },
+    specs: [{ name: "local", spec_id: "spec_local", spec_version: 1, sha256: SPEC_SHA_1 }],
+    ...overrides,
+  };
+}
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -45,25 +117,6 @@ async function openFixture() {
   cleanups.push(() => owner.close());
   const ds = await owner.getOrm(file);
   return { root, file, db, ds, owner };
-}
-
-function signedPackInput(overrides: Partial<VerifierPackRegisterInput> = {}): VerifierPackRegisterInput {
-  return {
-    name: "ygl-v-core-aggregate",
-    version: "1.0.0",
-    manifest_sha256: SHA_A,
-    engine: "0.126.0",
-    contract_version: "1.3",
-    tags: { mode: ["tree", "gate"], domain: ["verification-infra"], business: ["any"] },
-    specs: [
-      { name: "aggregate", spec_id: "spec_agg001", spec_version: 2, sha256: SPEC_SHA_1 },
-    ],
-    signing_key_id: "key-prod-1",
-    signature: "ed25519:deadbeef01",
-    signature_status: "verified",
-    note: "official aggregate pack",
-    ...overrides,
-  };
 }
 
 function instanceInput(pack: string, version: string, target: string, overrides: Record<string, any> = {}) {
@@ -102,7 +155,6 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
     const upgradedFile = join(root, "upgraded.db");
     const freshFile = join(root, "fresh.db");
 
-    // Seed a realistic v18 database (no verifier_packs table or index, user_version=18).
     const native = new Sqlite(upgradedFile);
     try {
       const v18Sql = SCHEMA_SQL
@@ -136,7 +188,6 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
       upgraded.closeStrict();
     }
 
-    // Reopening is idempotent.
     const reopened = new DB(upgradedFile, { managed: true });
     try {
       expect(packShape(reopened)).toEqual(expected);
@@ -146,21 +197,21 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
     }
   });
 
-  it("includes verifier_packs in MIRROR_TABLES, CORE_ENTITY_MANIFEST, Store/AsyncStore stats, and db export round-trip", async () => {
+  it("includes verifier_packs in MIRROR_TABLES, CORE_ENTITY_MANIFEST, Store/AsyncResearchStore stats, and db export round-trip", async () => {
     expect(MIRROR_TABLES).toContain("verifier_packs");
     expect(CORE_ENTITY_MANIFEST.entities).toContainEqual({ key: "VerifierPack", table: "verifier_packs" });
 
     const { root, db, ds } = await openFixture();
-    const reg = await verifierPackRegister(ds, signedPackInput());
+    const fx = signedPackFixture();
+    const reg = await verifierPackRegister(ds, fx.input, { key_table: TRUSTED_KEY_TABLE });
     expect(reg.dup).toBe(false);
+    expect(reg.row.signature_status).toBe("verified");
 
-    // Sync Store.stats() and AsyncResearchStore.stats() both count verifier_packs accurately.
     const store = new Store(db);
     expect(store.stats().verifier_packs).toBe(1);
     const astore = new AsyncResearchStore(db);
     expect((await astore.stats()).verifier_packs).toBe(1);
 
-    // db export dumps both DDL and verifier_packs rows, and replays cleanly into a fresh SQLite DB.
     const dumpPath = join(root, "dump.sql");
     const rc = await runDbCmd(
       {
@@ -184,19 +235,117 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
     const replayed = new Sqlite(replayedFile);
     try {
       replayed.exec(dumpSql);
-      const rows = replayed.prepare("SELECT id,name,version,scope,manifest_sha256,signature_status,state FROM verifier_packs").all();
+      const rows = replayed.prepare("SELECT id,name,version,scope,manifest_sha256,signing_key_id,signature_status,state FROM verifier_packs").all();
       expect(rows).toEqual([{
         id: reg.row.id,
         name: "ygl-v-core-aggregate",
         version: "1.0.0",
         scope: "global",
-        manifest_sha256: SHA_A,
+        manifest_sha256: fx.manifest_sha256,
+        signing_key_id: fx.key_id,
         signature_status: "verified",
         state: "active",
       }]);
     } finally {
       replayed.close();
     }
+  });
+});
+
+describe("Cryptographic Ed25519 & key-table signature gate (D5 / S4)", () => {
+  it("refuses forged/self-reported signatures, unknown keys, retired keys, missing key table, and tampered manifests", async () => {
+    const { db, ds } = await openFixture();
+    const validFx = signedPackFixture();
+
+    // Attack 1 (#376 review probe): arbitrary key_id + forged signature + caller attempting to self-report signature_status='verified'.
+    await expect(verifierPackRegister(ds, {
+      ...validFx.input,
+      signing_key_id: "no-such-key-in-any-table",
+      signature: "ed25519:" + "0".repeat(128),
+      signature_status: "verified",
+    } as any, { key_table: TRUSTED_KEY_TABLE })).rejects.toMatchObject({ rc: 2, reason: "invalid_signature" });
+
+    // Attack 2: valid 64-byte base64 signature from an UNTRUSTED Ed25519 keypair not in key_table.
+    const untrustedFx = signedPackFixture({}, SEED_OTHER);
+    await expect(verifierPackRegister(ds, untrustedFx.input, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "untrusted" });
+
+    // Attack 3: missing key_table when registering a signed pack.
+    await expect(verifierPackRegister(ds, validFx.input))
+      .rejects.toMatchObject({ rc: 2, reason: "untrusted" });
+
+    // Attack 4: signed by a RETIRED key in key_table.
+    const retiredFx = signedPackFixture({}, SEED_RETIRED);
+    await expect(verifierPackRegister(ds, retiredFx.input, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "untrusted" });
+
+    // Attack 5: key table entry whose public_key fingerprint does not match its key_id.
+    const tamperedTable = makeKeyTable([{ seed: SEED_TRUSTED, tamperPub: true }]);
+    await expect(verifierPackRegister(ds, validFx.input, { key_table: tamperedTable }))
+      .rejects.toMatchObject({ rc: 2, reason: "untrusted" });
+
+    // Attack 6: valid signature over bytes A, but canonical_manifest tampered to bytes B (same sha256 mismatch).
+    await expect(verifierPackRegister(ds, {
+      ...validFx.input,
+      canonical_manifest: Buffer.from("{\"tampered\":true}", "utf8"),
+    }, { key_table: TRUSTED_KEY_TABLE })).rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
+
+    // Attack 7: tampered signature bytes (valid 64-byte base64, wrong Ed25519 signature) — refused EVEN with allow_unsigned=true!
+    const badSig = Buffer.from(validFx.input.signature!, "base64");
+    badSig[0] ^= 0xff;
+    await expect(verifierPackRegister(ds, {
+      ...validFx.input,
+      signature: badSig.toString("base64"),
+    }, { key_table: TRUSTED_KEY_TABLE, allow_unsigned: true })).rejects.toMatchObject({ rc: 2, reason: "invalid_signature" });
+
+    // Attack 8: signed pack missing canonical_manifest bytes.
+    const { canonical_manifest: _drop, ...withoutCanonical } = validFx.input;
+    await expect(verifierPackRegister(ds, withoutCanonical, { key_table: TRUSTED_KEY_TABLE }))
+      .rejects.toMatchObject({ rc: 2, reason: "invalid" });
+
+    // Attack 9: unsigned pack refused by default; allowed ONLY with explicit allow_unsigned=true.
+    await expect(verifierPackRegister(ds, unsignedPackInput()))
+      .rejects.toMatchObject({ rc: 2, reason: "unsigned" });
+
+    // Confirm ZERO rows were written by any of the refused attempts above.
+    expect(db.all("SELECT id FROM verifier_packs")).toEqual([]);
+
+    // Local unsigned pack succeeds only with allow_unsigned=true and stores signature_status='unsigned'.
+    const local = await verifierPackRegister(ds, unsignedPackInput(), { allow_unsigned: true });
+    expect(local.dup).toBe(false);
+    expect(local.row.signature_status).toBe("unsigned");
+    expect(local.row.signing_key_id).toBe("");
+    expect(local.row.signature).toBe("");
+  });
+
+  it("re-checks live key_table trust and optional Ed25519 re-verification at resolve and bound-instance time", async () => {
+    const { db, ds } = await openFixture();
+    const fx = signedPackFixture({ name: "@alpha/ygl-v-sec", version: "1.0.0" });
+    await verifierPackRegister(ds, fx.input, { key_table: TRUSTED_KEY_TABLE });
+
+    // Resolve & bind succeed against active key table + matching canonical manifest.
+    const ok = await verifierPackResolve(ds, {
+      name: "@alpha/ygl-v-sec",
+      version: "1.0.0",
+      target: "git:org/alpha",
+      key_table: TRUSTED_KEY_TABLE,
+      canonical_manifest: fx.canonical,
+    });
+    expect(ok.signing_key_id).toBe(fx.key_id);
+
+    // Later key retirement in the live key table immediately blocks resolve AND bound instance creation!
+    const retiredNowTable = makeKeyTable([{ seed: SEED_TRUSTED, retired_at: "2026-12-06T12:00:00.000Z" }]);
+    await expect(verifierPackResolve(ds, {
+      name: "@alpha/ygl-v-sec",
+      version: "1.0.0",
+      key_table: retiredNowTable,
+    })).rejects.toMatchObject({ rc: 2, reason: "untrusted" });
+
+    await expect(verifierInstanceCreateBound(ds, instanceInput("@alpha/ygl-v-sec", "1.0.0", "git:org/alpha"), {
+      key_table: retiredNowTable,
+    })).rejects.toMatchObject({ rc: 2, reason: "untrusted" });
+
+    expect(db.all("SELECT id FROM verifier_instances")).toEqual([]);
   });
 });
 
@@ -219,119 +368,82 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
 
   it("registers signed packs idempotently, canonicalizes tags/specs, and refuses conflicting digest for same name@version", async () => {
     const { db, ds } = await openFixture();
-    const first = await verifierPackRegister(ds, signedPackInput({
+    const fx1 = signedPackFixture({
       tags: { mode: ["tree", "gate", "tree"], domain: ["Frontend", "infra"], business: ["pr-review"] },
       specs: [
         { name: "z-leaf", spec_id: "spec_z", spec_version: 1, sha256: SPEC_SHA_2 },
         { name: "a-leaf", spec_id: "spec_a", spec_version: 3, sha256: SPEC_SHA_1 },
       ],
-    }));
+    });
+    const first = await verifierPackRegister(ds, fx1.input, { key_table: TRUSTED_KEY_TABLE });
     expect(first.dup).toBe(false);
     expect(first.row.id).toBe(verifierPackId("ygl-v-core-aggregate", "1.0.0"));
     expect(first.row.scope).toBe("global");
     expect(first.row.tags).toEqual({ mode: ["gate", "tree"], domain: ["frontend", "infra"], business: ["pr-review"] });
     expect(first.row.specs.map((s) => s.name)).toEqual(["a-leaf", "z-leaf"]);
-
-    const eventsAfterFirst = db.all("SELECT kind,entity_id FROM events WHERE kind='verifier.pack.register'");
-    expect(eventsAfterFirst).toHaveLength(1);
+    expect(db.all("SELECT kind,entity_id FROM events WHERE kind='verifier.pack.register'")).toHaveLength(1);
 
     // Same name@version + same manifest_sha256 => idempotent dup: true, no duplicate audit event.
-    const second = await verifierPackRegister(ds, signedPackInput());
+    const second = await verifierPackRegister(ds, fx1.input, { key_table: TRUSTED_KEY_TABLE });
     expect(second.dup).toBe(true);
     expect(second.row.id).toBe(first.row.id);
     expect(db.all("SELECT kind FROM events WHERE kind='verifier.pack.register'")).toHaveLength(1);
 
-    // Same name@version + different manifest_sha256 => refused conflict (rc=2), original preserved.
-    await expect(verifierPackRegister(ds, signedPackInput({ manifest_sha256: SHA_B })))
+    // Same name@version + validly signed DIFFERENT canonical manifest => refused conflict (rc=2), original preserved.
+    const fxConflict = signedPackFixture({}, SEED_TRUSTED, JSON.stringify({ different: true }));
+    await expect(verifierPackRegister(ds, fxConflict.input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "conflict" });
     const stored = await verifierPackShow(ds, { name: "ygl-v-core-aggregate", version: "1.0.0" });
-    expect(stored?.manifest_sha256).toBe(SHA_A);
-  });
-
-  it("enforces signature gate on registration (unsigned refused by default; invalid/untrusted always refused)", async () => {
-    const { ds } = await openFixture();
-    // Default rejects unsigned.
-    await expect(verifierPackRegister(ds, signedPackInput({
-      signature_status: "unsigned", signing_key_id: "", signature: "",
-    }))).rejects.toMatchObject({ rc: 2, reason: "unsigned" });
-
-    // Verified without key_id or signature is invalid.
-    await expect(verifierPackRegister(ds, signedPackInput({
-      signature_status: "verified", signing_key_id: "", signature: "sig",
-    }))).rejects.toMatchObject({ rc: 2, reason: "invalid" });
-
-    // invalid / untrusted are refused EVEN when allow_unsigned=true.
-    await expect(verifierPackRegister(ds, signedPackInput({ signature_status: "invalid" }), { allow_unsigned: true }))
-      .rejects.toMatchObject({ rc: 2, reason: "unsigned" });
-    await expect(verifierPackRegister(ds, signedPackInput({ signature_status: "untrusted" }), { allow_unsigned: true }))
-      .rejects.toMatchObject({ rc: 2, reason: "unsigned" });
-
-    // Explicit allow_unsigned=true permits local unsigned registration.
-    const local = await verifierPackRegister(ds, signedPackInput({
-      name: "@demo/ygl-v-local-check",
-      signature_status: "unsigned",
-      signing_key_id: "",
-      signature: "",
-    }), { allow_unsigned: true });
-    expect(local.dup).toBe(false);
-    expect(local.row.signature_status).toBe("unsigned");
-    expect(local.row.scope).toBe("demo");
+    expect(stored?.manifest_sha256).toBe(fx1.manifest_sha256);
   });
 
   it("rejects malformed inputs (unknown mode, bad semver, duplicate spec names, bad contract)", async () => {
     const { ds } = await openFixture();
-    await expect(verifierPackRegister(ds, signedPackInput({ name: "ygl-v-not-global" })))
+    await expect(verifierPackRegister(ds, signedPackFixture({ name: "ygl-v-not-global" }).input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "invalid" });
-    await expect(verifierPackRegister(ds, signedPackInput({ version: "1.0" })))
+    await expect(verifierPackRegister(ds, signedPackFixture({ version: "1.0" }).input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "invalid" });
-    await expect(verifierPackRegister(ds, signedPackInput({ contract_version: "9.9" })))
+    await expect(verifierPackRegister(ds, signedPackFixture({ contract_version: "9.9" }).input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "invalid" });
-    await expect(verifierPackRegister(ds, signedPackInput({ tags: { mode: ["unknown-mode" as any] } })))
+    await expect(verifierPackRegister(ds, signedPackFixture({ tags: { mode: ["unknown-mode" as any] } }).input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "invalid" });
-    await expect(verifierPackRegister(ds, signedPackInput({
+    await expect(verifierPackRegister(ds, signedPackFixture({
       specs: [
         { name: "dup", spec_id: "s1", spec_version: 1, sha256: SPEC_SHA_1 },
         { name: "dup", spec_id: "s2", spec_version: 1, sha256: SPEC_SHA_2 },
       ],
-    }))).rejects.toMatchObject({ rc: 2, reason: "invalid" });
-    await expect(verifierPackRegister(ds, signedPackInput({ specs: [] })))
+    }).input, { key_table: TRUSTED_KEY_TABLE })).rejects.toMatchObject({ rc: 2, reason: "invalid" });
+    await expect(verifierPackRegister(ds, signedPackFixture({ specs: [] }).input, { key_table: TRUSTED_KEY_TABLE }))
       .rejects.toMatchObject({ rc: 2, reason: "invalid" });
   });
 
   it("resolves packs enforcing registration, active state, signature, manifest/engine/spec digests, and #213 P1 project scope", async () => {
     const { ds } = await openFixture();
-    await verifierPackRegister(ds, signedPackInput({
+    const uiFx = signedPackFixture({
       name: "@alpha/ygl-v-ui-check",
       version: "2.0.0",
-      manifest_sha256: SHA_A,
-      engine: "0.126.0",
+      engine: "0.130.0",
       specs: [{ name: "views", spec_id: "spec_views", spec_version: 4, sha256: SPEC_SHA_1 }],
-    }));
-    await verifierPackRegister(ds, signedPackInput({
+    });
+    await verifierPackRegister(ds, uiFx.input, { key_table: TRUSTED_KEY_TABLE });
+    await verifierPackRegister(ds, unsignedPackInput({
       name: "@alpha/ygl-v-dev-unsigned",
       version: "0.1.0",
-      manifest_sha256: SHA_B,
-      signature_status: "unsigned",
-      signing_key_id: "",
-      signature: "",
     }), { allow_unsigned: true });
 
-    // Happy path with all pins + matching project target.
     const ok = await verifierPackResolve(ds, {
       name: "@alpha/ygl-v-ui-check",
       version: "2.0.0",
       target: "git:org/alpha.git",
-      expected_manifest_sha256: SHA_A,
-      expected_engine: "0.126.0",
+      expected_manifest_sha256: uiFx.manifest_sha256,
+      expected_engine: "0.130.0",
       expected_spec_digests: { views: SPEC_SHA_1 },
     });
     expect(ok.scope).toBe("alpha");
 
-    // Unregistered pack => rc=1 not_registered.
     await expect(verifierPackResolve(ds, { name: "ygl-v-pr-gate", version: "1.0.0" }))
       .rejects.toMatchObject({ rc: 1, reason: "not_registered" });
 
-    // Unsigned pack => refused by default, allowed when require_signed=false.
     await expect(verifierPackResolve(ds, { name: "@alpha/ygl-v-dev-unsigned", version: "0.1.0" }))
       .rejects.toMatchObject({ rc: 2, reason: "unsigned" });
     const dev = await verifierPackResolve(ds, {
@@ -339,9 +451,8 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
     });
     expect(dev.signature_status).toBe("unsigned");
 
-    // Digest / engine / spec pin mismatches => rc=2 digest_mismatch.
     await expect(verifierPackResolve(ds, {
-      name: "@alpha/ygl-v-ui-check", version: "2.0.0", expected_manifest_sha256: SHA_C,
+      name: "@alpha/ygl-v-ui-check", version: "2.0.0", expected_manifest_sha256: "c".repeat(64),
     })).rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
     await expect(verifierPackResolve(ds, {
       name: "@alpha/ygl-v-ui-check", version: "2.0.0", expected_engine: "0.125.0",
@@ -353,7 +464,6 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
       name: "@alpha/ygl-v-ui-check", version: "2.0.0", expected_spec_digests: { missing: SPEC_SHA_1 },
     })).rejects.toMatchObject({ rc: 2, reason: "digest_mismatch" });
 
-    // #213 P1 cross-project refusal + malformed git target fail-closed refusal.
     await expect(verifierPackResolve(ds, {
       name: "@alpha/ygl-v-ui-check", version: "2.0.0", target: "git:org/beta",
     })).rejects.toMatchObject({ rc: 2, reason: "cross_project" });
@@ -361,7 +471,6 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
       name: "@alpha/ygl-v-ui-check", version: "2.0.0", target: "git:org/..",
     })).rejects.toMatchObject({ rc: 2, reason: "invalid" });
 
-    // Retire => subsequent resolve refuses with rc=2 retired; repeat retire is idempotent.
     const r1 = await verifierPackRetire(ds, { name: "@alpha/ygl-v-ui-check", version: "2.0.0", reason: "superseded by 3.0.0" });
     expect(r1.dup).toBe(false);
     expect(r1.row.state).toBe("retired");
@@ -378,25 +487,20 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
 
   it("lists and filters packs by scope, state, signature_status, mode, domain, and business", async () => {
     const { ds } = await openFixture();
-    await verifierPackRegister(ds, signedPackInput({
+    await verifierPackRegister(ds, signedPackFixture({
       name: "ygl-v-core-aggregate",
       version: "1.0.0",
       tags: { mode: ["tree"], domain: ["infra"], business: ["fleet"] },
-    }));
-    await verifierPackRegister(ds, signedPackInput({
+    }).input, { key_table: TRUSTED_KEY_TABLE });
+    await verifierPackRegister(ds, signedPackFixture({
       name: "@web/ygl-v-views",
       version: "1.0.0",
-      manifest_sha256: SHA_B,
       tags: { mode: ["gate"], domain: ["frontend"], business: ["pr-review"] },
-    }));
-    await verifierPackRegister(ds, signedPackInput({
+    }).input, { key_table: TRUSTED_KEY_TABLE });
+    await verifierPackRegister(ds, unsignedPackInput({
       name: "@web/ygl-v-draft",
       version: "0.1.0",
-      manifest_sha256: SHA_C,
       tags: { mode: ["patrol"], domain: ["frontend"], business: ["nightly"] },
-      signature_status: "unsigned",
-      signing_key_id: "",
-      signature: "",
     }), { allow_unsigned: true });
     await verifierPackRetire(ds, { name: "@web/ygl-v-draft", version: "0.1.0", reason: "obsolete" });
 
@@ -413,25 +517,26 @@ describe("verifierPackRegister, verifierPackResolve, verifierPackRetire, list/sh
 describe("verifierInstanceCreateBound (atomic S4 pack-bound instance creation)", () => {
   it("creates and idempotently updates an instance only when the registered pack passes all S4 checks", async () => {
     const { db, ds } = await openFixture();
-    await verifierPackRegister(ds, signedPackInput({
+    const fx = signedPackFixture({
       name: "@alpha/ygl-v-ui",
       version: "1.0.0",
-      manifest_sha256: SHA_A,
-      engine: "0.126.0",
+      engine: "0.130.0",
       specs: [{ name: "views", spec_id: "spec_v1", spec_version: 1, sha256: SPEC_SHA_1 }],
-    }));
+    });
+    await verifierPackRegister(ds, fx.input, { key_table: TRUSTED_KEY_TABLE });
 
     const inp = instanceInput("@alpha/ygl-v-ui", "1.0.0", "git:org/alpha");
     const first = await verifierInstanceCreateBound(ds, inp, {
-      expected_manifest_sha256: SHA_A,
-      expected_engine: "0.126.0",
+      expected_manifest_sha256: fx.manifest_sha256,
+      expected_engine: "0.130.0",
       expected_spec_digests: { views: SPEC_SHA_1 },
+      key_table: TRUSTED_KEY_TABLE,
+      canonical_manifest: fx.canonical,
     });
     expect(first.dup).toBe(false);
     expect(first.pack.id).toBe(verifierPackId("@alpha/ygl-v-ui", "1.0.0"));
     expect(first.row.binding_rev).toBe(1);
 
-    // Idempotent repeat updates mutable owner & bumps binding_rev.
     const second = await verifierInstanceCreateBound(ds, { ...inp, owner: "node-b", schedule: "every:15m" });
     expect(second.dup).toBe(true);
     expect(second.updated).toEqual(["owner", "schedule"]);
@@ -442,26 +547,20 @@ describe("verifierInstanceCreateBound (atomic S4 pack-bound instance creation)",
 
   it("fails closed with zero rows and zero events on unregistered, unsigned, retired, digest-mismatch, cross-project, or bad-binding inputs", async () => {
     const { db, ds } = await openFixture();
-    await verifierPackRegister(ds, signedPackInput({
+    await verifierPackRegister(ds, unsignedPackInput({
       name: "@alpha/ygl-v-unsigned",
       version: "1.0.0",
-      manifest_sha256: SHA_A,
-      signature_status: "unsigned",
-      signing_key_id: "",
-      signature: "",
     }), { allow_unsigned: true });
-    await verifierPackRegister(ds, signedPackInput({
+    await verifierPackRegister(ds, signedPackFixture({
       name: "@alpha/ygl-v-retired",
       version: "1.0.0",
-      manifest_sha256: SHA_B,
-    }));
+    }).input, { key_table: TRUSTED_KEY_TABLE });
     await verifierPackRetire(ds, { name: "@alpha/ygl-v-retired", version: "1.0.0", reason: "old" });
-    await verifierPackRegister(ds, signedPackInput({
+    await verifierPackRegister(ds, signedPackFixture({
       name: "@alpha/ygl-v-active",
       version: "1.0.0",
-      manifest_sha256: SHA_C,
       specs: [{ name: "views", spec_id: "spec_v1", spec_version: 1, sha256: SPEC_SHA_1 }],
-    }));
+    }).input, { key_table: TRUSTED_KEY_TABLE });
 
     const eventsBefore = db.all("SELECT id FROM events WHERE kind LIKE 'verifier.instance%'").length;
 
@@ -489,18 +588,22 @@ describe("verifierInstanceCreateBound (atomic S4 pack-bound instance creation)",
 describe("PostgreSQL dialect & row-locking SQL verification (mock PG)", () => {
   it("uses $N placeholders, FOR UPDATE / ON CONFLICT on register, and FOR SHARE + lease revocation on bound instance create", async () => {
     const queries: string[] = [];
+    const fx = signedPackFixture({
+      name: "ygl-v-pr-gate",
+      specs: [{ name: "gate", spec_id: "spec_g1", spec_version: 1, sha256: SPEC_SHA_1 }],
+    });
     const packRow = {
       id: verifierPackId("ygl-v-pr-gate", "1.0.0"),
       name: "ygl-v-pr-gate",
       version: "1.0.0",
       scope: "global",
-      manifest_sha256: SHA_A,
-      engine: "0.126.0",
+      manifest_sha256: fx.manifest_sha256,
+      engine: "0.130.0",
       contract_version: "1.3",
       tags_json: JSON.stringify({ mode: ["gate"], domain: [], business: [] }),
       specs_json: JSON.stringify([{ name: "gate", spec_id: "spec_g1", spec_version: 1, sha256: SPEC_SHA_1 }]),
-      signing_key_id: "key-1",
-      signature: "ed25519:sig",
+      signing_key_id: fx.key_id,
+      signature: fx.input.signature!,
       signature_status: "verified",
       state: "active",
       note: "",
@@ -509,7 +612,7 @@ describe("PostgreSQL dialect & row-locking SQL verification (mock PG)", () => {
     };
     const existingInst = {
       id: "vi_existing",
-      identity_sha256: SHA_B,
+      identity_sha256: "b".repeat(64),
       kind: "pack",
       pack: "ygl-v-pr-gate",
       pack_version: "1.0.0",
@@ -566,20 +669,17 @@ describe("PostgreSQL dialect & row-locking SQL verification (mock PG)", () => {
       transaction: (fn: (m: any) => Promise<any>) => fn(mgr),
     };
 
-    const reg = await verifierPackRegister(fakePgDs, signedPackInput({
-      name: "ygl-v-pr-gate",
-      specs: [{ name: "gate", spec_id: "spec_g1", spec_version: 1, sha256: SPEC_SHA_1 }],
-    }));
+    const reg = await verifierPackRegister(fakePgDs, fx.input, { key_table: TRUSTED_KEY_TABLE });
     expect(reg.dup).toBe(false);
     expect(queries.some((s) => s.includes("ON CONFLICT (name, version) DO NOTHING RETURNING *"))).toBe(true);
 
     const bound = await verifierInstanceCreateBound(fakePgDs, {
       ...instanceInput("ygl-v-pr-gate", "1.0.0", "git:org/app"),
       id: "vi_existing",
-      identity_sha256: SHA_B,
+      identity_sha256: "b".repeat(64),
       owner: "node-new",
       schedule: "manual",
-    });
+    }, { key_table: TRUSTED_KEY_TABLE, canonical_manifest: fx.canonical });
     expect(bound.dup).toBe(true);
     expect(bound.updated).toEqual(["owner"]);
     expect(queries.some((s) => s.includes("verifier_packs WHERE name=$1 AND version=$2 FOR SHARE"))).toBe(true);
