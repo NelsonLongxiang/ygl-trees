@@ -1,0 +1,601 @@
+/**
+ * #205 S3 (Slice 1): Read-only verifier registry lifecycle patrol, owner quota audit,
+ * and deterministic retention keep-set planner.
+ *
+ * Implements docs/reviews/verifier-scale-plan.md §§5, 7, 8 (D3) as a strictly read-only
+ * planning slice (zero DB mutations, zero filesystem deletes, zero schema changes):
+ *  - D3 defaults: draft TTL 7d, stale SLA 3x schedule interval (fallback 7d),
+ *    orphan grace 7d, retention K=20 newest runs, owner active quota 50.
+ *  - Patrol detects: expired_draft, missing_owner, owner_gone, no_runs_over_sla,
+ *    run_overdue_sla, stale_past_grace, and per-owner active quota violations
+ *    (excluding draft/retired/archived instances per §9).
+ *  - Keep-set planner preserves: recent (newest K), flip (both sides of every verdict
+ *    transition), release (pinned release runs + instance last_run_id),
+ *    pending_recovery (publish_state in pending/evidence_unavailable or lease
+ *    terminal_run_id), and cross-instance shared_ref digest protection before marking
+ *    any digest reclaimable.
+ */
+import { createHash } from "node:crypto";
+
+export const S3_D3_DEFAULTS = {
+  draft_ttl_days: 7,
+  sla_multiplier: 3,
+  default_stale_days: 7,
+  orphan_grace_days: 7,
+  keep_last: 20,
+  owner_active_quota: 50,
+} as const;
+
+export const IRREVERSIBLE_SHA_NOTE =
+  "reducing runs to sha pointers deletes report/archive bytes; sha digests cannot reconstruct deleted bytes";
+
+const DAY_MS = 86_400_000;
+const MIN_MS = 60_000;
+const EVERY_RE = /^every:([1-9]\d{0,5})m$/;
+
+export type PatrolReason =
+  | "expired_draft"
+  | "missing_owner"
+  | "owner_gone"
+  | "no_runs_over_sla"
+  | "run_overdue_sla"
+  | "stale_past_grace";
+
+export type RetentionKeepReason = "recent" | "flip" | "release" | "pending_recovery";
+
+export interface LifecycleInstanceRow {
+  id: string;
+  kind: string;
+  scope: string;
+  pack: string;
+  pack_version: string;
+  owner: string;
+  schedule: string;
+  state: string;
+  created: string;
+  updated: string;
+  last_run_id: string | null;
+  last_verdict: string | null;
+  last_judged_at: string | null;
+}
+
+export interface LifecycleRunRow {
+  id: string;
+  instance_id: string;
+  verdict: string;
+  judged_at: string;
+  target_sha: string;
+  payload_sha256: string;
+  archive_sha256: string;
+  created: string;
+  mode: string;
+  publish_state: string;
+  evidence_ref: string;
+}
+
+export interface LifecycleLeaseRow {
+  instance_id: string;
+  holder: string | null;
+  expires_at: string | null;
+  terminal_run_id: string | null;
+}
+
+export interface PatrolOptions {
+  now?: string;
+  draft_ttl_days?: number;
+  sla_multiplier?: number;
+  default_stale_days?: number;
+  orphan_grace_days?: number;
+  owner_active_quota?: number;
+  active_owners?: Iterable<string>;
+  scope?: string;
+  owner?: string;
+}
+
+export interface PatrolFinding {
+  instance_id: string;
+  pack: string;
+  pack_version: string;
+  scope: string;
+  owner: string;
+  current_state: string;
+  recommended_state: "stale" | "orphaned" | "archived";
+  reason: PatrolReason;
+  active_lease_live: boolean;
+  blocked_by_lease: boolean;
+  age_ms: number;
+  threshold_ms: number;
+  last_judged_at: string | null;
+}
+
+export interface OwnerQuotaAudit {
+  owner: string;
+  active_count: number;
+  limit: number;
+  exceeded: boolean;
+  excess: number;
+  instance_ids: string[];
+  oldest_excess_ids: string[];
+}
+
+export interface PatrolPlan {
+  read_only: true;
+  evaluated_at: string;
+  policy: {
+    draft_ttl_days: number;
+    sla_multiplier: number;
+    default_stale_days: number;
+    orphan_grace_days: number;
+    owner_active_quota: number;
+    active_owners_checked: boolean;
+  };
+  summary: {
+    instances_total: number;
+    by_state: Record<string, number>;
+    findings_total: number;
+    by_reason: Record<PatrolReason, number>;
+    quota_exceeded_owners: number;
+  };
+  findings: PatrolFinding[];
+  owner_quotas: OwnerQuotaAudit[];
+}
+
+export interface RetentionOptions {
+  keep_last?: number;
+  release_run_ids?: Iterable<string>;
+  instance_id?: string;
+  scope?: string;
+}
+
+export interface RetentionRunEntry {
+  run_id: string;
+  instance_id: string;
+  verdict: string;
+  judged_at: string;
+  action: "keep" | "prune_to_sha_pointer" | "reclaimed";
+  reasons: RetentionKeepReason[];
+  publish_state: string;
+  evidence_ref: string;
+  payload_sha256: string;
+  archive_sha256: string;
+  shared_digests_protected: string[];
+  reclaimable_digests: string[];
+}
+
+export interface RetentionInstancePlan {
+  instance_id: string;
+  pack: string;
+  scope: string;
+  state: string;
+  total_runs: number;
+  keep_count: number;
+  prune_count: number;
+  reclaimed_count: number;
+  runs: RetentionRunEntry[];
+}
+
+export interface RetentionPlan {
+  read_only: true;
+  plan_sha256: string;
+  irreversible_note: string;
+  policy: {
+    keep_last: number;
+    release_run_ids: string[];
+  };
+  summary: {
+    instances_planned: number;
+    runs_total: number;
+    keep_total: number;
+    prune_total: number;
+    reclaimed_total: number;
+    shared_digests_protected_total: number;
+    reclaimable_digests_total: number;
+  };
+  reclaimable_digests: string[];
+  shared_digests_protected: string[];
+  instances: RetentionInstancePlan[];
+}
+
+const parseMs = (iso: string | null | undefined): number | null => {
+  if (!iso || typeof iso !== "string") return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** Schedule SLA window in ms: 3x `every:<N>m`, else fallback `default_stale_days`. */
+export function scheduleSlaMs(schedule: string, slaMultiplier: number, defaultStaleDays: number): number {
+  const m = EVERY_RE.exec((schedule || "").trim());
+  if (m) return Number(m[1]) * MIN_MS * slaMultiplier;
+  return defaultStaleDays * DAY_MS;
+}
+
+function normalizeDigest(raw: string | null | undefined): string {
+  const s = (raw || "").trim().toLowerCase().replace(/^sha256:/, "");
+  return /^[0-9a-f]{64}$/.test(s) ? `sha256:${s}` : "";
+}
+
+function runDigests(r: LifecycleRunRow): string[] {
+  const out = new Set<string>();
+  for (const raw of [r.evidence_ref, r.payload_sha256, r.archive_sha256]) {
+    const d = normalizeDigest(raw);
+    if (d) out.add(d);
+  }
+  return [...out].sort();
+}
+
+function canonicalSha256(val: unknown): string {
+  const canon = (v: any): string => {
+    if (v === null || typeof v !== "object") return JSON.stringify(v);
+    if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`;
+  };
+  return createHash("sha256").update(canon(val), "utf8").digest("hex");
+}
+
+function compareRunsDesc(a: LifecycleRunRow, b: LifecycleRunRow): number {
+  const ta = parseMs(a.judged_at) ?? 0;
+  const tb = parseMs(b.judged_at) ?? 0;
+  if (tb !== ta) return tb - ta;
+  return b.id.localeCompare(a.id);
+}
+
+/**
+ * Pure read-only lifecycle patrol & owner quota audit.
+ */
+export function planVerifierLifecyclePatrol(
+  instances: LifecycleInstanceRow[],
+  leases: LifecycleLeaseRow[],
+  opts: PatrolOptions = {}
+): PatrolPlan {
+  const nowIso = opts.now ?? new Date().toISOString();
+  const nowMs = parseMs(nowIso);
+  if (nowMs === null) throw new Error(`invalid now timestamp: ${nowIso}`);
+
+  const draftTtlDays = opts.draft_ttl_days ?? S3_D3_DEFAULTS.draft_ttl_days;
+  const slaMultiplier = opts.sla_multiplier ?? S3_D3_DEFAULTS.sla_multiplier;
+  const defaultStaleDays = opts.default_stale_days ?? S3_D3_DEFAULTS.default_stale_days;
+  const orphanGraceDays = opts.orphan_grace_days ?? S3_D3_DEFAULTS.orphan_grace_days;
+  const ownerQuota = opts.owner_active_quota ?? S3_D3_DEFAULTS.owner_active_quota;
+  const activeOwners = opts.active_owners ? new Set([...opts.active_owners].map((s) => s.trim()).filter(Boolean)) : null;
+
+  const draftTtlMs = draftTtlDays * DAY_MS;
+  const orphanGraceMs = orphanGraceDays * DAY_MS;
+
+  const leaseByInst = new Map<string, LifecycleLeaseRow>();
+  for (const l of leases) leaseByInst.set(l.instance_id, l);
+
+  const byState: Record<string, number> = {};
+  const byReason: Record<PatrolReason, number> = {
+    expired_draft: 0,
+    missing_owner: 0,
+    owner_gone: 0,
+    no_runs_over_sla: 0,
+    run_overdue_sla: 0,
+    stale_past_grace: 0,
+  };
+  const findings: PatrolFinding[] = [];
+  const activeByOwner = new Map<string, LifecycleInstanceRow[]>();
+
+  const scopeFilter = opts.scope?.trim() || null;
+  const ownerFilter = opts.owner?.trim() || null;
+
+  const sortedInsts = [...instances].sort((a, b) => a.id.localeCompare(b.id));
+  // Compute global per-owner active counts across ALL instances so scope filters never undercount quota.
+  for (const inst of sortedInsts) {
+    if (inst.state === "active") {
+      const ownerKey = (inst.owner || "").trim() || "(unassigned)";
+      const bucket = activeByOwner.get(ownerKey) ?? [];
+      bucket.push(inst);
+      activeByOwner.set(ownerKey, bucket);
+    }
+  }
+
+  const scopedInsts = sortedInsts.filter((inst) => {
+    if (scopeFilter && inst.scope !== scopeFilter) return false;
+    if (ownerFilter && (inst.owner || "").trim() !== ownerFilter) return false;
+    return true;
+  });
+
+  for (const inst of scopedInsts) {
+    byState[inst.state] = (byState[inst.state] ?? 0) + 1;
+
+    if (inst.state === "retired" || inst.state === "archived") continue;
+
+    const lease = leaseByInst.get(inst.id);
+    const leaseExpMs = parseMs(lease?.expires_at);
+    const activeLeaseLive = Boolean(lease?.holder && leaseExpMs !== null && leaseExpMs > nowMs);
+    const createdMs = parseMs(inst.created) ?? nowMs;
+    const updatedMs = parseMs(inst.updated) ?? createdMs;
+    const owner = (inst.owner || "").trim();
+
+    const pushFinding = (recommended_state: PatrolFinding["recommended_state"], reason: PatrolReason, age_ms: number, threshold_ms: number) => {
+      byReason[reason]++;
+      findings.push({
+        instance_id: inst.id,
+        pack: inst.pack,
+        pack_version: inst.pack_version,
+        scope: inst.scope,
+        owner,
+        current_state: inst.state,
+        recommended_state,
+        reason,
+        active_lease_live: activeLeaseLive,
+        blocked_by_lease: activeLeaseLive && recommended_state === "archived",
+        age_ms,
+        threshold_ms,
+        last_judged_at: inst.last_judged_at,
+      });
+    };
+
+    if (inst.state === "draft") {
+      const age = nowMs - createdMs;
+      if (age > draftTtlMs) pushFinding("archived", "expired_draft", age, draftTtlMs);
+      continue;
+    }
+
+    if (inst.state === "stale") {
+      const staleAge = nowMs - updatedMs;
+      if (staleAge > orphanGraceMs) {
+        const reason: PatrolReason = !owner ? "missing_owner" : activeOwners && !activeOwners.has(owner) ? "owner_gone" : "stale_past_grace";
+        pushFinding("orphaned", reason, staleAge, orphanGraceMs);
+      }
+      continue;
+    }
+
+    if (inst.state === "active" || inst.state === "graduated") {
+      if (!owner) {
+        pushFinding("stale", "missing_owner", nowMs - createdMs, 0);
+        continue;
+      }
+      if (activeOwners && !activeOwners.has(owner)) {
+        pushFinding("stale", "owner_gone", nowMs - updatedMs, 0);
+        continue;
+      }
+      const slaMs = scheduleSlaMs(inst.schedule, slaMultiplier, defaultStaleDays);
+      const lastMs = parseMs(inst.last_judged_at);
+      if (lastMs === null) {
+        const age = nowMs - createdMs;
+        if (age > slaMs) pushFinding("stale", "no_runs_over_sla", age, slaMs);
+      } else {
+        const elapsed = nowMs - lastMs;
+        if (elapsed > slaMs) pushFinding("stale", "run_overdue_sla", elapsed, slaMs);
+      }
+    }
+  }
+
+  const ownerQuotas: OwnerQuotaAudit[] = [...activeByOwner.entries()]
+    .filter(([owner]) => !ownerFilter || owner === ownerFilter)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([owner, rows]) => {
+      const oldestFirst = [...rows].sort((a, b) => {
+        const ca = parseMs(a.created) ?? 0;
+        const cb = parseMs(b.created) ?? 0;
+        return ca !== cb ? ca - cb : a.id.localeCompare(b.id);
+      });
+      const ids = oldestFirst.map((r) => r.id);
+      const excess = Math.max(0, ids.length - ownerQuota);
+      return {
+        owner,
+        active_count: ids.length,
+        limit: ownerQuota,
+        exceeded: excess > 0,
+        excess,
+        instance_ids: ids,
+        oldest_excess_ids: excess > 0 ? ids.slice(0, excess) : [],
+      };
+    });
+
+  return {
+    read_only: true,
+    evaluated_at: nowIso,
+    policy: {
+      draft_ttl_days: draftTtlDays,
+      sla_multiplier: slaMultiplier,
+      default_stale_days: defaultStaleDays,
+      orphan_grace_days: orphanGraceDays,
+      owner_active_quota: ownerQuota,
+      active_owners_checked: activeOwners !== null,
+    },
+    summary: {
+      instances_total: scopedInsts.length,
+      by_state: byState,
+      findings_total: findings.length,
+      by_reason: byReason,
+      quota_exceeded_owners: ownerQuotas.filter((q) => q.exceeded).length,
+    },
+    findings,
+    owner_quotas: ownerQuotas,
+  };
+}
+
+/**
+ * Pure read-only retention keep-set planner.
+ * Always computes cross-instance shared-digest protection across ALL registry runs before
+ * filtering output to a single instance or scope, so shared blobs are never falsely marked reclaimable.
+ */
+export function planVerifierRetention(
+  instances: LifecycleInstanceRow[],
+  runs: LifecycleRunRow[],
+  leases: LifecycleLeaseRow[],
+  opts: RetentionOptions = {}
+): RetentionPlan {
+  const keepLast = opts.keep_last ?? S3_D3_DEFAULTS.keep_last;
+  const releaseSet = new Set([...(opts.release_run_ids ?? [])].map((s) => s.trim()).filter(Boolean));
+
+  const leaseByInst = new Map<string, LifecycleLeaseRow>();
+  for (const l of leases) leaseByInst.set(l.instance_id, l);
+
+  const runsByInst = new Map<string, LifecycleRunRow[]>();
+  for (const r of runs) {
+    const arr = runsByInst.get(r.instance_id) ?? [];
+    arr.push(r);
+    runsByInst.set(r.instance_id, arr);
+  }
+
+  // Pass 1: classify every run across ALL instances to build the global protected-digest set.
+  const allInsts = [...instances].sort((a, b) => a.id.localeCompare(b.id));
+  const reasonsByRunId = new Map<string, RetentionKeepReason[]>();
+  const sortedRunsByInst = new Map<string, LifecycleRunRow[]>();
+  const globalKeptDigests = new Set<string>();
+
+  for (const inst of allInsts) {
+    const instRuns = [...(runsByInst.get(inst.id) ?? [])].sort(compareRunsDesc);
+    sortedRunsByInst.set(inst.id, instRuns);
+    const lease = leaseByInst.get(inst.id);
+    const flipIndexes = new Set<number>();
+    for (let i = 0; i < instRuns.length - 1; i++) {
+      if (instRuns[i].verdict !== instRuns[i + 1].verdict) {
+        flipIndexes.add(i);
+        flipIndexes.add(i + 1);
+      }
+    }
+
+    for (let i = 0; i < instRuns.length; i++) {
+      const r = instRuns[i];
+      // Already intentionally reclaimed to a SHA pointer: bytes are gone; never keep, never mark pending_recovery, never protect digests.
+      if (r.publish_state === "reclaimed") {
+        reasonsByRunId.set(r.id, []);
+        continue;
+      }
+      const reasons: RetentionKeepReason[] = [];
+      if (i < keepLast) reasons.push("recent");
+      if (flipIndexes.has(i)) reasons.push("flip");
+      if (releaseSet.has(r.id) || (inst.last_run_id !== null && r.id === inst.last_run_id)) reasons.push("release");
+      if (
+        r.publish_state === "pending" ||
+        r.publish_state === "evidence_unavailable" ||
+        (lease?.terminal_run_id && lease.terminal_run_id === r.id)
+      ) {
+        reasons.push("pending_recovery");
+      }
+      reasonsByRunId.set(r.id, reasons);
+      if (reasons.length > 0) {
+        for (const d of runDigests(r)) globalKeptDigests.add(d);
+      }
+    }
+  }
+
+  // Pass 2: project filtered instances & compute per-run shared-ref vs reclaimable digests.
+  const filteredInsts = allInsts.filter((inst) => {
+    if (opts.instance_id && inst.id !== opts.instance_id) return false;
+    if (opts.scope && inst.scope !== opts.scope) return false;
+    return true;
+  });
+
+  const planInstances: RetentionInstancePlan[] = [];
+  const reclaimableAll = new Set<string>();
+  const sharedProtectedAll = new Set<string>();
+  let runsTotal = 0;
+  let keepTotal = 0;
+  let pruneTotal = 0;
+  let reclaimedTotal = 0;
+
+  for (const inst of filteredInsts) {
+    const instRuns = sortedRunsByInst.get(inst.id) ?? [];
+    const entries: RetentionRunEntry[] = [];
+    let keepCount = 0;
+    let pruneCount = 0;
+    let reclaimedCount = 0;
+
+    for (const r of instRuns) {
+      if (r.publish_state === "reclaimed") {
+        reclaimedCount++;
+        entries.push({
+          run_id: r.id,
+          instance_id: inst.id,
+          verdict: r.verdict,
+          judged_at: r.judged_at,
+          action: "reclaimed",
+          reasons: [],
+          publish_state: "reclaimed",
+          evidence_ref: r.evidence_ref || "",
+          payload_sha256: r.payload_sha256 || "",
+          archive_sha256: r.archive_sha256 || "",
+          shared_digests_protected: [],
+          reclaimable_digests: [],
+        });
+        continue;
+      }
+
+      const reasons = reasonsByRunId.get(r.id) ?? [];
+      const keep = reasons.length > 0;
+      const digests = runDigests(r);
+      const sharedProtected = keep ? [] : digests.filter((d) => globalKeptDigests.has(d));
+      const reclaimable = keep ? [] : digests.filter((d) => !globalKeptDigests.has(d));
+      for (const d of sharedProtected) sharedProtectedAll.add(d);
+      for (const d of reclaimable) reclaimableAll.add(d);
+
+      if (keep) keepCount++;
+      else pruneCount++;
+
+      entries.push({
+        run_id: r.id,
+        instance_id: inst.id,
+        verdict: r.verdict,
+        judged_at: r.judged_at,
+        action: keep ? "keep" : "prune_to_sha_pointer",
+        reasons,
+        publish_state: r.publish_state || "ready",
+        evidence_ref: r.evidence_ref || "",
+        payload_sha256: r.payload_sha256 || "",
+        archive_sha256: r.archive_sha256 || "",
+        shared_digests_protected: sharedProtected,
+        reclaimable_digests: reclaimable,
+      });
+    }
+
+    runsTotal += instRuns.length;
+    keepTotal += keepCount;
+    pruneTotal += pruneCount;
+    reclaimedTotal += reclaimedCount;
+    planInstances.push({
+      instance_id: inst.id,
+      pack: inst.pack,
+      scope: inst.scope,
+      state: inst.state,
+      total_runs: instRuns.length,
+      keep_count: keepCount,
+      prune_count: pruneCount,
+      reclaimed_count: reclaimedCount,
+      runs: entries,
+    });
+  }
+
+  const reclaimableList = [...reclaimableAll].sort();
+  const sharedProtectedList = [...sharedProtectedAll].sort();
+  const policy = { keep_last: keepLast, release_run_ids: [...releaseSet].sort() };
+  const planSha = canonicalSha256({
+    policy,
+    reclaimable_digests: reclaimableList,
+    shared_digests_protected: sharedProtectedList,
+    instances: planInstances.map((i) => ({
+      instance_id: i.instance_id,
+      runs: i.runs.map((r) => ({
+        run_id: r.run_id,
+        action: r.action,
+        reasons: r.reasons,
+        shared_digests_protected: r.shared_digests_protected,
+        reclaimable_digests: r.reclaimable_digests,
+      })),
+    })),
+  });
+
+  return {
+    read_only: true,
+    plan_sha256: planSha,
+    irreversible_note: IRREVERSIBLE_SHA_NOTE,
+    policy,
+    summary: {
+      instances_planned: planInstances.length,
+      runs_total: runsTotal,
+      keep_total: keepTotal,
+      prune_total: pruneTotal,
+      reclaimed_total: reclaimedTotal,
+      shared_digests_protected_total: sharedProtectedList.length,
+      reclaimable_digests_total: reclaimableList.length,
+    },
+    reclaimable_digests: reclaimableList,
+    shared_digests_protected: sharedProtectedList,
+    instances: planInstances,
+  };
+}
