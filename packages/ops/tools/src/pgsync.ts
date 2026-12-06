@@ -27,7 +27,7 @@ export const MIRROR_TABLES = [
   "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
   "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
   "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings",
-  "verifier_instances", "verifier_runs",
+  "verifier_packs", "verifier_instances", "verifier_runs",
 ];
 
 /** Central-PG-authoritative tables migrated once via `db migrate pg`, never wiped by `db sync pg`. */
@@ -225,6 +225,7 @@ CREATE TABLE events (id text PRIMARY KEY, ts text NOT NULL, actor text NOT NULL 
 CREATE TABLE schema_migrations (backend text NOT NULL, version integer NOT NULL, applied_at text NOT NULL, note text NOT NULL DEFAULT '', PRIMARY KEY (backend, version));
 CREATE TABLE patrol_checks (id text PRIMARY KEY, name text NOT NULL, description text NOT NULL DEFAULT '', sql text NOT NULL, severity text NOT NULL DEFAULT 'S2', enabled integer NOT NULL DEFAULT 1, created text NOT NULL, updated text NOT NULL, UNIQUE(name));
 CREATE TABLE patrol_findings (id text PRIMARY KEY, check_id text NOT NULL REFERENCES patrol_checks(id) ON DELETE CASCADE, row_key text NOT NULL, detail text NOT NULL DEFAULT '', severity text NOT NULL DEFAULT 'S2', status text NOT NULL DEFAULT 'open', first_seen text NOT NULL, last_seen text NOT NULL, resolved text, note text NOT NULL DEFAULT '', UNIQUE(check_id, row_key));
+CREATE TABLE verifier_packs (id text PRIMARY KEY, name text NOT NULL, version text NOT NULL, scope text NOT NULL, manifest_sha256 text NOT NULL, engine text NOT NULL, contract_version text NOT NULL, tags_json text NOT NULL DEFAULT '{}', specs_json text NOT NULL DEFAULT '[]', signing_key_id text NOT NULL DEFAULT '', signature text NOT NULL DEFAULT '', signature_status text NOT NULL DEFAULT 'unsigned', state text NOT NULL DEFAULT 'active', note text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL, UNIQUE(name, version));
 CREATE TABLE verifier_instances (id text PRIMARY KEY, identity_sha256 text NOT NULL, kind text NOT NULL DEFAULT 'pack', pack text NOT NULL, pack_version text NOT NULL, binding text NOT NULL, owner text NOT NULL, schedule text NOT NULL DEFAULT '', state text NOT NULL DEFAULT 'active', note text NOT NULL DEFAULT '', created text NOT NULL, updated text NOT NULL, incarnation text NOT NULL DEFAULT '', binding_rev integer NOT NULL DEFAULT 1, UNIQUE(identity_sha256));
 CREATE TABLE verifier_runs (id text PRIMARY KEY, instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE, verdict text NOT NULL, judged_at text NOT NULL, target_sha text NOT NULL DEFAULT '', payload_sha256 text NOT NULL DEFAULT '', archive_sha256 text NOT NULL DEFAULT '', executor text NOT NULL DEFAULT '', engine_version text NOT NULL DEFAULT '', created text NOT NULL, mode text NOT NULL DEFAULT 'historical', lease_generation bigint NOT NULL DEFAULT 0, attempt_id text NOT NULL DEFAULT '', op_id text NOT NULL DEFAULT '', spec_id text NOT NULL DEFAULT '', spec_version integer NOT NULL DEFAULT 0, spec_sha256 text NOT NULL DEFAULT '', evidence_ref text NOT NULL DEFAULT '', publish_state text NOT NULL DEFAULT 'ready', tuple_sha256 text NOT NULL DEFAULT '');
 CREATE TABLE verifier_leases (instance_id text PRIMARY KEY REFERENCES verifier_instances(id) ON DELETE CASCADE, generation bigint NOT NULL DEFAULT 0, holder text, attempt_id text, expires_at text, claimed_at text, claim_op_id text, terminal_run_id text, updated text NOT NULL);
@@ -255,6 +256,7 @@ CREATE INDEX IF NOT EXISTS idx_state_status ON node_state(tree_id, context, stat
 CREATE INDEX IF NOT EXISTS idx_verifier_instances_owner ON verifier_instances(owner, state); -- v13
 CREATE INDEX IF NOT EXISTS idx_verifier_runs_instance ON verifier_runs(instance_id, judged_at); -- v13
 CREATE INDEX IF NOT EXISTS idx_verifier_op_receipts_instance ON verifier_op_receipts(instance_id, created); -- v17
+CREATE INDEX IF NOT EXISTS idx_verifier_packs_scope ON verifier_packs(scope, state); -- v19
 `;
 
 export interface MigrateResult {
@@ -468,6 +470,7 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
     ].join("\n"),
   },
   { version: 18, note: "v18: command_receipts (#297 historical success receipts)", sql: migrateTableDdl(["command_receipts"]) },
+  { version: 19, note: "v19: verifier_packs (#205 S4 verifier pack registry)", sql: migrateTableDdl(["verifier_packs"]) },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an

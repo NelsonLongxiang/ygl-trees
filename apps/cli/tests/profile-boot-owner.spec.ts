@@ -26,7 +26,7 @@ describe("Cordis workspace owner composition", () => {
       expect(ctx.workspace.orm.close).toBeUndefined();
     } });
     const app = await bootApp(s.options);
-    expect(app.db.path).toBe(s.file); expect(seen).toBe(15); expect(app.ctx.research.store.db).toBe(app.db);
+    expect(app.db.path).toBe(s.file); expect(seen).toBe(16); expect(app.ctx.research.store.db).toBe(app.db);
     await s.invocation.close(); expect(() => app.db.get("SELECT 1")).toThrow();
   });
   it("collects a failing managed plugin's own resources while leaving application ORM usable", async () => {

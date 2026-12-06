@@ -59,7 +59,7 @@ describe("command_receipts schema18 migration (v17 owned by #349, #205 S2)", () 
     expect(expected.columns.map((c: any) => c.name)).toEqual(RECEIPT_COLUMNS.slice().sort());
     const db = new DB(upgradedFile, { managed: true });
     try {
-      expect(db.get("PRAGMA user_version")).toEqual({ user_version: 18 });
+      expect(db.get("PRAGMA user_version")).toEqual({ user_version: SCHEMA_VERSION });
       // Final structure, not just the number: columns, nullability, key, unique index and DDL all match a fresh database.
       expect(receiptShape(db)).toEqual(expected);
       expect(expected.columns.filter((c: any) => c.pk).map((c: any) => c.name).sort()).toEqual(["backend","database_incarnation","namespace","operation","project_id","request_key","workspace_id"]);
@@ -67,13 +67,13 @@ describe("command_receipts schema18 migration (v17 owned by #349, #205 S2)", () 
       // Pre-existing rows and the #349 ledger row survive the upgrade untouched.
       expect(db.get("SELECT id,name FROM projects WHERE id='p'")).toEqual({ id: "p", name: "kept" });
       expect(db.all("SELECT version,note FROM schema_migrations WHERE backend='sqlite' AND version=17")).toEqual([{ version: 17, note: "v17 from #349 (fixture)" }]);
-      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").length).toBe(1);
+      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=?", [SCHEMA_VERSION]).length).toBe(1);
     } finally { db.closeStrict(); }
     // Reopening is idempotent: the table is created once and the ledger is not duplicated.
     const reopened = new DB(upgradedFile, { managed: true });
     try {
       expect(receiptShape(reopened)).toEqual(expected);
-      expect(reopened.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").length).toBe(1);
+      expect(reopened.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=?", [SCHEMA_VERSION]).length).toBe(1);
     } finally { reopened.closeStrict(); }
   });
 
@@ -92,9 +92,9 @@ describe("command_receipts schema18 migration (v17 owned by #349, #205 S2)", () 
     } finally { native.close(); }
     const db = new DB(file, { managed: true });
     try {
-      expect(db.get("PRAGMA user_version")).toEqual({ user_version: 18 });
-      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=18").map((r: any) => r.version)).toEqual([18]);
-      expect(db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verifier_leases','verifier_op_receipts','command_receipts')").map((r: any) => r.name).sort()).toEqual(["command_receipts", "verifier_leases", "verifier_op_receipts"]);
+      expect(db.get("PRAGMA user_version")).toEqual({ user_version: SCHEMA_VERSION });
+      expect(db.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=?", [SCHEMA_VERSION]).map((r: any) => r.version)).toEqual([SCHEMA_VERSION]);
+      expect(db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verifier_leases','verifier_op_receipts','command_receipts','verifier_packs')").map((r: any) => r.name).sort()).toEqual(["command_receipts", "verifier_leases", "verifier_op_receipts", "verifier_packs"]);
     } finally { db.closeStrict(); }
   });
 });
