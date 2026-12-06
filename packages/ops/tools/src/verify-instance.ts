@@ -33,6 +33,12 @@ import {
   VerifierLifecycleError,
   type LifecycleState,
 } from "../../../research/pipeline/src/verifier-lifecycle-apply";
+import {
+  verifierInstanceCreateBound,
+  VerifierPackError,
+} from "../../../research/pipeline/src/verifier-packs";
+import { loadSigningKeyTable } from "./verify-pack";
+import type { SigningKeyTable } from "../../../verify/core/src/signature";
 import { applyVerifierRetention, persistRetentionPlan } from "./verify-lifecycle-fs";
 import { jcsCanonical } from "./jcs";
 import { strictIsoTimestamp } from "./as-of";
@@ -51,7 +57,8 @@ const SHOW_RUNS = 20;
 const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner", "apply"];
 const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
 const STATE_FLAGS = ["to", "reason", "owner", "quota"];
-export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "quota", ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
+const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine"];
+export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "quota", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -218,7 +225,7 @@ const fileSha = (p: string): string => (p && existsSync(p) ? createHash("sha256"
 
 /** Which instance flags each subcommand reads; any other instance flag is a usage error, not silently ignored. */
 const SUB_FLAGS: Record<string, string[]> = {
-  create: ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota"],
+  create: ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota", ...CREATE_PACK_FLAGS],
   list: ["owner", "state", "pack", "scope"],
   show: [],
   retire: ["reason"],
@@ -250,6 +257,30 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
   if (sub === "create") {
     const qErr = posIntFlag(flags, "quota");
     if (qErr) return qErr;
+    for (const b of ["require-registered-pack", "allow-unsigned"]) {
+      const bErr = boolFlagErr(flags, b);
+      if (bErr) return bErr;
+    }
+    const requirePack = flags["require-registered-pack"] === true;
+    if (!requirePack) {
+      for (const k of ["keys", "allow-unsigned", "expect-manifest", "expect-engine"]) {
+        if (flags[k] !== undefined) return `--${k} only applies with --require-registered-pack`;
+      }
+    } else {
+      const allowUnsigned = flags["allow-unsigned"] === true;
+      for (const k of ["keys", "expect-manifest", "expect-engine"]) {
+        if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+      }
+      if (!allowUnsigned && !flags.keys) {
+        return "--require-registered-pack requires --keys <signing-keys.json> to verify live key trust (or pass --allow-unsigned for unsigned local packs)";
+      }
+      if (flags["expect-manifest"] !== undefined && !/^[0-9a-f]{64}$/i.test(String(flags["expect-manifest"]).trim())) {
+        return "--expect-manifest must be 64 hex chars (sha256)";
+      }
+      if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
+        return "--expect-engine must be MAJOR.MINOR.PATCH";
+      }
+    }
     const p = parseCreate(flags);
     return typeof p === "string" ? p : null;
   }
@@ -356,6 +387,11 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
       else bad(ctx, e.message);
       return e.rc;
     }
+    if (e instanceof VerifierPackError) {
+      if (ctx.json) emitJson(ctx, { error: e.message, reason: e.reason });
+      else bad(ctx, e.message);
+      return e.rc;
+    }
     bad(ctx, e?.message || String(e));
     return 1;
   };
@@ -367,11 +403,36 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
     const p = parseCreate(f) as Exclude<ReturnType<typeof parseCreate>, string>;
     const ids = instanceIdentity(p.pack, p.version, p.binding);
     const quota = f.quota !== undefined ? Number(f.quota) : undefined;
+    const input = {
+      ...ids, kind: "pack", pack: p.pack, pack_version: p.version, binding: jcsCanonical(p.binding),
+      owner: p.owner, schedule: p.schedule, state: p.state,
+    };
+    if (f["require-registered-pack"] === true) {
+      let keyTable: SigningKeyTable | null = null;
+      if (f.keys) {
+        try { keyTable = loadSigningKeyTable(String(f.keys).trim()); }
+        catch (e: any) { bad(ctx, `signing key table error: ${e?.message || e}`); return 1; }
+      }
+      return workspaceOrm(env)
+        .then((ds) => verifierInstanceCreateBound(ds, input, {
+          require_signed: f["allow-unsigned"] !== true,
+          key_table: keyTable,
+          expected_manifest_sha256: f["expect-manifest"] !== undefined ? String(f["expect-manifest"]).trim().toLowerCase() : undefined,
+          expected_engine: f["expect-engine"] !== undefined ? String(f["expect-engine"]).trim() : undefined,
+          owner_active_quota: quota,
+        }))
+        .then(async (r): Promise<number> => {
+          const base = present((await queryInstanceRow(env, r.row.id)) ?? r.row);
+          const row: Record<string, any> = { ...base, pack_id: r.pack.id, pack_manifest_sha256: r.pack.manifest_sha256 };
+          if (ctx.json) emitJson(ctx, r.dup ? { ...row, duplicate: true, updated: r.updated } : row, 2);
+          else if (r.dup) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${row.id} already registered (${row.pack}@${row.pack_version})${r.updated.length ? ` — updated: ${r.updated.join(", ")}` : ""}`, ctx.color));
+          else out(ctx, `  ✓ verifier instance registered: ${row.id}  ${row.pack}@${row.pack_version} → ${p.binding.target}  [${row.state} · pack=${r.pack.id}]`);
+          return 0;
+        })
+        .catch(fail);
+    }
     return workspaceOrm(env)
-      .then((ds) => verifierInstanceCreateWithQuota(ds, {
-        ...ids, kind: "pack", pack: p.pack, pack_version: p.version, binding: jcsCanonical(p.binding),
-        owner: p.owner, schedule: p.schedule, state: p.state,
-      }, { owner_active_quota: quota }))
+      .then((ds) => verifierInstanceCreateWithQuota(ds, input, { owner_active_quota: quota }))
       .then(async (r): Promise<number> => {
         const row = present((await queryInstanceRow(env, r.row.id)) ?? r.row);
         if (ctx.json) emitJson(ctx, r.dup ? { ...row, duplicate: true, updated: r.updated } : row, 2);

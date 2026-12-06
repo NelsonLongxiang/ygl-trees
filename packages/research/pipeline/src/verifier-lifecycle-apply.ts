@@ -116,7 +116,7 @@ async function hasLiveLease(mgr: EntityManager, isPg: boolean, instanceId: strin
  * Only `state='active'` rows count (§9); draft, retired, archived, etc. are excluded.
  * Refuses with rc=1 naming the oldest active instances to retire (§7).
  */
-async function assertOwnerActiveQuota(
+export async function assertOwnerActiveQuota(
   mgr: EntityManager,
   isPg: boolean,
   owner: string,
