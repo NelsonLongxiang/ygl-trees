@@ -40,7 +40,6 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
 
   it.each([
     { action: "timeline", args: [] },
-    { action: "import", args: ["--file", "unopened.json"] },
     { action: "search", args: ["fixture"] },
   ])("W1: node $action is refused before workspace setup on PG", ({ action, args }) => {
     const home = join(HOME, "refused-" + action);
@@ -50,6 +49,19 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(r.rc, r.raw).toBe(2);
     expect(JSON.parse(r.out)).toEqual({ error: expect.stringContaining("this command needs the SQLite workspace face") });
     expect(existsSync(home)).toBe(false);
+  });
+
+  it("#176 W1-T4b: node import is an opened face on PG — it reaches the connection instead of being refused", () => {
+    // Import used to be rc2 before any connection. T4b opened it, so the failure is now the masked
+    // driver error (rc1) and still no SQLite workspace is created behind the caller s back.
+    const home = join(HOME, "import-opened");
+    const r = run(["node", "import", "--file", "unopened.json", "--json"], {
+      YGL_HOME: home, YGL_DB_URL: PG, YGL_SESSION: "w1-import", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(r.rc, r.raw).toBe(1);
+    expect(JSON.parse(r.out).error).toMatch(/PG operation failed/);
+    expect(r.raw).not.toMatch(/this command needs the SQLite workspace face/);
+    expect(r.raw).not.toMatch(/secret/);
   });
 
   it("db stats in PG mode → pg connection error (not sqlite no-database)", () => {

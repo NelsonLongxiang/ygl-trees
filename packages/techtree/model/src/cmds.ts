@@ -1249,8 +1249,14 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
         bad(ctx, `cannot parse ${file}: ${e?.message || e}`);
         return 1;
       }
+      // #176 W1-T4b: a new tree joins the session-selected project on both backends (`tree new` rule);
+      // --merge keeps the target tree's existing ownership.
+      const importTarget = flagStr("tree") || undefined;
+      const importProject = importTarget && !flagBool("merge") ? "" : env.pgUrl
+        ? (await trees.pgProjectSelection(flagStr("project") || undefined)).id
+        : (resolveProject(db, flagStr("project") || undefined)?.id || "");
       return runTreeWrite(
-        (ds) => treeWrites_importTree(ds, spec, { name: flagStr("tree") || undefined, merge: flagBool("merge") }),
+        (ds) => treeWrites_importTree(ds, spec, { name: importTarget, merge: flagBool("merge"), projectId: importProject }),
         async (r): Promise<number> => {
           // #233: an imported model arrives with its unlocked state but none of the evidence behind it. Say how many,
           // so the importer attaches the source or records the tree as an unverified model (lifecycle skill, import row).
@@ -1268,8 +1274,13 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
           );
           printNext(next);
           // R16.2: import re-points the SESSION selection, not the global.
-          db.metaSet(`current_tree@${sessionId()}`, r.tree.name);
-          logSelectionEvent(db, "tree.use", r.tree.name);
+          if (env.pgUrl) {
+            await trees.metaSet(`current_tree@${sessionId()}`, r.tree.name);
+            await pgLogSelection("tree.use", r.tree.name);
+          } else {
+            db.metaSet(`current_tree@${sessionId()}`, r.tree.name);
+            logSelectionEvent(db, "tree.use", r.tree.name);
+          }
           if (!ctx.json) out(ctx, paint(C.dim, `  index rebuilt; now using tree: ${r.tree.name}`, ctx.color));
           return 0;
         }

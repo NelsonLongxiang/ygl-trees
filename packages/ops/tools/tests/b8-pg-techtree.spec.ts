@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { assertNoPgPassword } from "./fixtures/pg-output-guard";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -150,20 +150,56 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     both(["node", "ready", "--all"]);
   }, 300000);
 
-  it("faces outside T1–T4a stay refused on PG with rc 2: --eval, cond --due, unopened commands, --global", () => {
+  it("faces outside T1–T4b stay refused on PG with rc 2: --eval, cond --due, unopened commands, --global", () => {
     const evalR = cli("pg", ["node", "can", "B", "--eval", "--json"]);
     expect(evalR.rc).toBe(2);
     expect(JSON.parse(evalR.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
     const due = cli("pg", ["node", "cond", "--due", "--json"]);
     expect(due.rc).toBe(2);
     expect(JSON.parse(due.out).error).toMatch(/cond --due needs the SQLite workspace face/);
-    for (const args of [["node", "import", "--file", "x.json", "--json"], ["node", "search", "q", "--json"]]) {
+    for (const args of [["node", "search", "q", "--json"]]) {
       const other = cli("pg", args);
       expect(other.rc, other.text).toBe(2);
-      expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export \(no --eval, no cond --due, no import\)/);
+      expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export \(no --eval, no cond --due\)/);
     }
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
   });
+
+  it("node import writes the same tree on PG as on SQLite, and re-points only the session selection", () => {
+    // #176 W1-T4b: import rides one transaction on both backends; PG has no nodes_fts shadow, so the
+    // search input must land in nodes.ngram and read-back parity must survive the extra column.
+    mkdirSync(pgHome, { recursive: true });
+    mkdirSync(sqliteHome, { recursive: true });
+    const spec = join(pgHome, "t4b-import.json");
+    writeFileSync(spec, JSON.stringify({
+      tree: { name: "t4b", note: "import parity" },
+      nodes: [{ key: "root" }, { key: "a", name: "Alpha", tier: 2 }, { key: "b", tags: "x,y" }],
+      edges: [{ parent: "root", child: "a", rel: "prereq", mode: "AND" }, { parent: "root", child: "b", rel: "unlock", mode: "OR" }],
+      conditions: [{ node: "a", name: "level", kind: "flag", op: ">=", value: "3" }],
+    }), "utf8");
+    const sqliteSpec = join(sqliteHome, "t4b-import.json");
+    copyFileSync(spec, sqliteSpec);
+
+    const s = cli("sqlite", ["node", "import", "--file", sqliteSpec, "--json"]);
+    expect(s.rc, s.text).toBe(0);
+    const g = cli("pg", ["node", "import", "--file", spec, "--json"]);
+    expect(g.rc, g.text).toBe(0);
+    const sj = JSON.parse(s.out), gj = JSON.parse(g.out);
+    expect(gj.tree).toBe("t4b");
+    expect([gj.nodes, gj.edges, gj.conditions]).toEqual([sj.nodes, sj.edges, sj.conditions]);
+
+    expect(cli("pg", ["tree", "use", "t4b", "--json"]).rc).toBe(0);
+    expect(cli("sqlite", ["tree", "use", "t4b", "--json"]).rc).toBe(0);
+    const pgNodes = JSON.parse(cli("pg", ["node", "list", "--json"]).out);
+    const liteNodes = JSON.parse(cli("sqlite", ["node", "list", "--json"]).out);
+    expect(pgNodes.map((n: any) => n.key)).toEqual(liteNodes.map((n: any) => n.key));
+    expect(pgNodes.find((n: any) => n.key === "a").tier).toBe(2);
+
+    // A second import without --merge is a service refusal on PG too, not a masked driver error.
+    const again = cli("pg", ["node", "import", "--file", spec, "--json"]);
+    expect(again.rc).toBe(1);
+    expect(JSON.parse(again.out).error).toMatch(/tree already exists: t4b/);
+  }, 120000);
 
   it("concurrent links into one tree serialise on the tree lock: no errors, closure stays valid", async () => {
     for (const k of ["p0", "p1", "p2", "p3", "p4", "p5"]) expect(cli("pg", ["node", "add", k, "--json"]).rc).toBe(0);

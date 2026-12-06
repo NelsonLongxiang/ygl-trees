@@ -790,7 +790,7 @@ function gatingCycle(nodes: string[], edges: Array<{ parent: string; child: stri
 export async function importTree(
   ds: DataSource,
   spec: any,
-  opts: { name?: string; merge?: boolean } = {}
+  opts: { name?: string; merge?: boolean; projectId?: string } = {}
 ): Promise<{ tree: Record<string, any>; nodes: number; edges: number; conditions: number }> {
   const errs: string[] = [];
   const name = opts.name || spec?.tree?.name;
@@ -830,16 +830,35 @@ export async function importTree(
 
   return runTx(ds, async (mgr) => {
     let tid: string;
-    if (existing.length) tid = existing[0].id;
-    else {
+    if (existing.length) {
+      tid = existing[0].id;
+      // #176 W1-T4b: --merge rebuilds the whole closure of a live tree — serialise it per tree on PG.
+      await lockTree(mgr, tid);
+    } else {
       tid = shortId(["tree", name], 10);
-      await mgr.query(`INSERT INTO trees(id,project_id,name,note,created) VALUES(?,?,?,?,?)`, [
-        tid,
-        null,
-        name,
-        String(spec.tree?.note || ""),
-        nowIso(),
-      ]);
+      // #176 W1-T4b: on PG the tree joins the session-selected project when there is one (same
+      // ownership rule as `tree new`), and a concurrent import of the same name must land on one
+      // row (B4 rule): insert-or-nothing, then adopt whichever row won.
+      if (isPgMgr(mgr)) {
+        const ins = (await mgr.query(
+          `INSERT INTO trees(id,project_id,name,note,created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`,
+          [tid, opts.projectId || null, name, String(spec.tree?.note || ""), nowIso()]
+        )) as any[];
+        if (ins.length) await lockTree(mgr, tid);
+        else {
+          const won = (await mgr.query(`SELECT id FROM trees WHERE name=?`, [name])) as any[];
+          if (!won.length) throw new Error("tree not found: " + name);
+          tid = won[0].id;
+        }
+      } else {
+        await mgr.query(`INSERT INTO trees(id,project_id,name,note,created) VALUES(?,?,?,?,?)`, [
+          tid,
+          null,
+          name,
+          String(spec.tree?.note || ""),
+          nowIso(),
+        ]);
+      }
     }
     const nodeId = new Map<string, string>();
     for (const n of nodes) {
@@ -851,20 +870,30 @@ export async function importTree(
       const id = shortId(["node", tid, String(n.key)], 10);
       nodeId.set(String(n.key), id);
       const nm = n.name === undefined ? String(n.key) : String(n.name);
-      await mgr.query(
-        `INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          id, tid, String(n.key), nm, n.kind === undefined ? "tech" : String(n.kind),
-          n.tier === undefined ? 0 : Number(n.tier), n.cost === undefined ? 0 : Number(n.cost),
-          n.cost_unit === undefined ? "" : String(n.cost_unit),
-          n.payload === undefined || n.payload === null ? "" : typeof n.payload === "object" ? JSON.stringify(n.payload) : String(n.payload),
-          n.tags === undefined ? "" : String(n.tags), nowIso(),
-        ]
-      );
-      await mgr.query(`INSERT INTO nodes_fts(id,key,name,tags,ngram) VALUES(?,?,?,?,?)`, [
-        id, String(n.key), nm, n.tags === undefined ? "" : String(n.tags),
-        ngram(`${n.key} ${nm} ${n.tags || ""}`),
-      ]);
+      const row = [
+        id, tid, String(n.key), nm, n.kind === undefined ? "tech" : String(n.kind),
+        n.tier === undefined ? 0 : Number(n.tier), n.cost === undefined ? 0 : Number(n.cost),
+        n.cost_unit === undefined ? "" : String(n.cost_unit),
+        n.payload === undefined || n.payload === null ? "" : typeof n.payload === "object" ? JSON.stringify(n.payload) : String(n.payload),
+        n.tags === undefined ? "" : String(n.tags), nowIso(),
+      ];
+      const search = ngram(`${n.key} ${nm} ${n.tags || ""}`);
+      if (isPgMgr(mgr)) {
+        // #176 W1-T4b: PG has no nodes_fts shadow — the search input rides in nodes.ngram
+        // (generated tsvector + GIN), exactly as `node add` writes it.
+        await mgr.query(
+          `INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created,ngram) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [...row, search]
+        );
+      } else {
+        await mgr.query(
+          `INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          row
+        );
+        await mgr.query(`INSERT INTO nodes_fts(id,key,name,tags,ngram) VALUES(?,?,?,?,?)`, [
+          id, String(n.key), nm, n.tags === undefined ? "" : String(n.tags), search,
+        ]);
+      }
     }
     for (const e of edges) {
       const pid = nodeId.get(String(e.parent))!;

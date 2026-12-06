@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { isDomainError, pgPlaceholders, withoutSearchCols } from "../src/writes";
+import { importTree, isDomainError, pgPlaceholders, withoutSearchCols } from "../src/writes";
 
 describe("#176 W1-T1 pgPlaceholders", () => {
   it.each([
@@ -50,14 +50,14 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       return { rc: r.status, out: r.stdout || "", text: (r.stdout || "") + (r.stderr || "") };
     } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   };
-  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"]])(
+  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"], ["node", "import", "--file", "x.json"]])(
     "opened face %s %s reaches PG (rc 1 masked failure, not the rc 2 refusal)", (...args) => {
       const r = run(args);
       expect(r.rc, r.text).toBe(1);
       expect(JSON.parse(r.out).error).not.toMatch(/needs the SQLite workspace face/);
       expect(r.text).not.toMatch(/127\.0\.0\.1:1/);
     }, 60_000);
-  it.each([["node", "search", "q"], ["node", "import", "--file", "x.json"]])(
+  it.each([["node", "search", "q"]])(
     "face outside T1 %s %s is refused with rc 2", (...args) => {
       const r = run(args);
       expect(r.rc).toBe(2);
@@ -73,4 +73,69 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
   it("tree use --global is a usage error on PG before any connection", () => {
     expect(run(["tree", "use", "x", "--global"]).rc).toBe(2);
   }, 60_000);
+});
+
+
+describe("#176 W1-T4b importTree PG branch (fake manager, no database)", () => {
+  /** Records every statement and answers the few SELECTs the service issues. */
+  function fakePg(spec: any) {
+    const seen: { sql: string; params: any[] }[] = [];
+    const mgr: any = {
+      connection: { options: { type: "postgres" } },
+      query: async (sql: string, params: any[] = []) => {
+        seen.push({ sql: sql.trim(), params });
+        if (/^SELECT \* FROM trees WHERE name=\? OR id=\?/.test(sql.trim())) return [];
+        if (/^SELECT id FROM nodes WHERE tree_id=\? AND key=\?/.test(sql.trim())) return [];
+        if (/^SELECT id FROM trees WHERE name=\?/.test(sql.trim())) return [];
+        if (/^INSERT INTO trees\(.*ON CONFLICT DO NOTHING RETURNING id/.test(sql.trim())) return [{ id: params[0] }];
+        if (/^SELECT \* FROM trees WHERE id=\?/.test(sql.trim())) return [{ id: params[0], name: spec.tree.name }];
+        if (/^SELECT id FROM nodes WHERE tree_id=\?$/.test(sql.trim())) return [];
+        if (/^SELECT parent_id, child_id FROM node_edges/.test(sql.trim())) return [];
+        return [];
+      },
+    };
+    const ds: any = { query: async () => [], transaction: async (fn: any) => fn(mgr) };
+    return { ds, seen };
+  }
+
+  it("writes nodes.ngram and never the SQLite-only nodes_fts shadow", async () => {
+    const spec = {
+      tree: { name: "t" },
+      nodes: [{ key: "root" }, { key: "a", name: "Alpha", tags: "x" }],
+      edges: [],
+      conditions: [],
+    };
+    const { ds, seen } = fakePg(spec);
+    const out = await importTree(ds, spec, { projectId: "p1" });
+    const sql = seen.map((s) => s.sql).join("\n");
+    expect(sql).not.toMatch(/nodes_fts/);
+    const nodeInserts = seen.filter((s) => /^INSERT INTO nodes\(/.test(s.sql));
+    expect(nodeInserts.length).toBe(2);
+    for (const ins of nodeInserts) {
+      expect(ins.sql).toMatch(/ngram\)\s*VALUES/);
+      // runTx rewrote the placeholders before this manager saw them: count $n, not ?.
+      expect(ins.params.length).toBe(Math.max(...ins.sql.split(/\$(\d+)/).filter((_, i) => i % 2 === 1).map(Number)));
+    }
+    // Ownership rides on the tree row, same rule as `tree new`.
+    const treeIns = seen.find((s) => /^INSERT INTO trees\(/.test(s.sql))!;
+    expect(treeIns.params[1]).toBe("p1");
+    expect(treeIns.sql).toMatch(/ON CONFLICT DO NOTHING RETURNING id/);
+    expect(out.nodes).toBe(2);
+  });
+
+  it("keeps the SQLite shape: nodes_fts is written when the manager is not PG", async () => {
+    const seen: string[] = [];
+    const mgr: any = {
+      connection: { options: { type: "sqlite" } },
+      query: async (sql: string) => {
+        seen.push(sql.trim());
+        if (/^SELECT id FROM nodes WHERE tree_id=\? AND key=\?/.test(sql.trim())) return [];
+        if (/^SELECT \* FROM trees WHERE id=\?/.test(sql.trim())) return [{ id: "t1", name: "t" }];
+        return [];
+      },
+    };
+    const ds: any = { query: async () => [], transaction: async (fn: any) => fn(mgr) };
+    await importTree(ds, { tree: { name: "t" }, nodes: [{ key: "a" }], edges: [], conditions: [] });
+    expect(seen.join("\n")).toMatch(/INSERT INTO nodes_fts/);
+  });
 });
