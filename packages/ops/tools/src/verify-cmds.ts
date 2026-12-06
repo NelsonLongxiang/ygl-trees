@@ -55,6 +55,7 @@ import { LEASE_FLAGS, leasePreflight, runLease } from "./verify-lease";
 import { validateReportArtifact } from "./verify-report-validate";
 import { AsOfError, normalizeAsOf } from "./as-of";
 import { PRUNE_FLAGS, prunePreflight, runPruneCommand } from "./verify-prune";
+import { PACK_FLAGS, packPreflight } from "./verify-pack";
 
 const KINDS = ["materials", "specs", "reports", "registrations", "binaries", "trees", "tree-reports"] as const;
 
@@ -1100,6 +1101,7 @@ const ACTION_FLAGS: Record<string, string[]> = {
   instance: INSTANCE_FLAGS,
   lease: LEASE_FLAGS,
   prune: PRUNE_FLAGS,
+  pack: PACK_FLAGS,
   archive: ["with", "out", "snapshot"],
   "self-check": ["corpus", "cases", "no-cases", "limit"],
   "lint-candidates": ["text", "db", "reviews", "coverage-exempt", "clause-pattern"],
@@ -1165,6 +1167,12 @@ export function preflightUsage(action: string, rest: string[], args: any): strin
     if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify prune: ${unknown.map((k) => `--${k}`).join(" ")}`;
     if (rest.length) return `verify prune takes no positional arguments (got ${rest.join(" ")})`;
     return prunePreflight(args.flags ?? {});
+  }
+  if (action === "pack") {
+    // #205 S4: pure-data pack usage errors are rc=2 before any disk or DB access
+    const unknown = Object.keys(args.flags ?? {}).filter((k) => !PACK_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
+    if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify pack: ${unknown.map((k) => `--${k}`).join(" ")}`;
+    return packPreflight(rest, args.flags ?? {});
   }
   if ((action === "run" || (action === "tree" && rest[0] === "run")) && args.flags.provenance !== undefined && (typeof args.flags.provenance !== "string" || !args.flags.provenance.trim())) return "--provenance needs a JSON file path";
   if (action !== "prepare") return null;
