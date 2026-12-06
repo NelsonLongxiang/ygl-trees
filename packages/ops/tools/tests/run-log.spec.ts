@@ -7,12 +7,14 @@
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { openLog } from "../../../../scripts/lib/run-log.mjs";
+import { hashFileSha256, needsCmdShim, openLog, sanitizeG8Env } from "../../../../scripts/lib/run-log.mjs";
 
 const REPO = resolve(__dirname, "../../../..");
+const BIN = join(REPO, "dist/bundle/bin.cjs");
+const G8_SCRIPT = join(REPO, "scripts/post-release-check.mjs");
 const bash = process.platform === "win32" ? process.env.GIT_BASH || "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
 const dir = mkdtempSync(join(tmpdir(), "ygl-run-log-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -40,8 +42,110 @@ describe("G8 log handle (#178)", () => {
   });
 
   it("post-release-check opens its logs through openLog, never an append handle", () => {
-    const src = readFileSync(join(REPO, "scripts/post-release-check.mjs"), "utf8");
+    const src = readFileSync(G8_SCRIPT, "utf8");
     expect(src).toMatch(/const fd = openLog\(logFile\)/);
     expect(src).not.toMatch(/openSync\([^)]*,\s*["']a\+?["']\)/);
+  });
+
+  it("sanitizeG8Env drops caller toolchain/YGL/B8 keys, optionally keeps npm_config_registry, and pins YGL_HOME", () => {
+    const srcEnv = {
+      PATH: "/usr/bin",
+      HOME: "/tmp/h",
+      npm_lifecycle_event: "test",
+      npm_config_registry: "https://registry.npmjs.org/",
+      pnpm_config_store_dir: "/tmp/store",
+      PNPM_HOME: "/tmp/pnpm",
+      INIT_CWD: "/tmp/caller",
+      YGL_HOME: "/tmp/caller-home",
+      YGL_DB_URL: "postgres://user:pass@127.0.0.1:1/db",
+      YGL_PG_URL: "postgres://user:pass@127.0.0.1:1/db",
+      YGL_SESSION: "caller-sess",
+      B8_TEST_PG_ADMIN_URL: "postgres://admin:pass@127.0.0.1:1/postgres",
+      B8_SQLITE_BASELINE_BIN: "/tmp/old-bin.cjs",
+    };
+
+    const stripped = sanitizeG8Env(srcEnv, { yglHome: "/tmp/isolated-home" });
+    expect(stripped.env.PATH).toBe("/usr/bin");
+    expect(stripped.env.HOME).toBe("/tmp/h");
+    expect(stripped.env.YGL_HOME).toBe("/tmp/isolated-home");
+    for (const k of [
+      "npm_lifecycle_event", "npm_config_registry", "pnpm_config_store_dir", "PNPM_HOME",
+      "INIT_CWD", "YGL_DB_URL", "YGL_PG_URL", "YGL_SESSION", "B8_TEST_PG_ADMIN_URL", "B8_SQLITE_BASELINE_BIN",
+    ]) {
+      expect(stripped.env[k]).toBeUndefined();
+      expect(stripped.dropped).toContain(k);
+    }
+
+    const withReg = sanitizeG8Env(srcEnv, { keepNpmRegistry: true });
+    expect(withReg.env.npm_config_registry).toBe("https://registry.npmjs.org/");
+    expect(withReg.dropped).not.toContain("npm_config_registry");
+    expect(withReg.env.npm_lifecycle_event).toBeUndefined();
+    expect(withReg.env.YGL_DB_URL).toBeUndefined();
+  });
+
+  it.skipIf(!existsSync(BIN))("live CLI: sanitized G8 env prevents caller YGL_DB_URL from breaking db init and verify meta", () => {
+    const isolatedHome = join(dir, "cli-home");
+    const metaRepo = join(dir, "meta-repo");
+    mkdirSync(join(metaRepo, "verify"), { recursive: true });
+    writeFileSync(join(metaRepo, "AGENTS.md"), "# fixture\n");
+    writeFileSync(join(metaRepo, "verify", "meta.json"), JSON.stringify({ meta_index_version: 2, kind: "engine", orchestration: [], tooling: [] }));
+    const poisoned = { ...process.env, YGL_DB_URL: "postgres://u:p@127.0.0.1:1/db", YGL_HOME: isolatedHome };
+
+    // Before sanitization: leaking YGL_DB_URL fails both db init and verify meta with rc=2.
+    const badInit = spawnSync(process.execPath, [BIN, "db", "init", "--json"], { env: poisoned, encoding: "utf8", timeout: 30_000 });
+    expect(badInit.status).toBe(2);
+    const badMeta = spawnSync(process.execPath, [BIN, "verify", "meta", metaRepo, "--json"], { cwd: metaRepo, env: poisoned, encoding: "utf8", timeout: 30_000 });
+    expect(badMeta.status).toBe(2);
+
+    // With sanitizeG8Env + isolated db init: both db init and verify meta pass cleanly even on a clean machine with no ~/.ygl-trees.
+    const cleanInitEnv = sanitizeG8Env(poisoned, { yglHome: isolatedHome }).env;
+    const okInit = spawnSync(process.execPath, [BIN, "db", "init", "--json"], { env: cleanInitEnv, encoding: "utf8", timeout: 30_000 });
+    expect(okInit.status, okInit.stdout + okInit.stderr).toBe(0);
+
+    const cleanMetaEnv = sanitizeG8Env(poisoned, { yglHome: join(dir, "verify-home") }).env;
+    const initMeta = spawnSync(process.execPath, [BIN, "db", "init", "--json"], { cwd: metaRepo, env: cleanMetaEnv, encoding: "utf8", timeout: 30_000 });
+    expect(initMeta.status, initMeta.stdout + initMeta.stderr).toBe(0);
+    const okMeta = spawnSync(process.execPath, [BIN, "verify", "meta", metaRepo, "--json"], { cwd: metaRepo, env: cleanMetaEnv, encoding: "utf8", timeout: 30_000 });
+    expect(okMeta.status, okMeta.stdout + okMeta.stderr).toBe(0);
+    expect(JSON.parse(okMeta.stdout)).toMatchObject({ verdict: "PASS" });
+  });
+
+  it("needsCmdShim uses cmd /c only for Windows batch shims, never for native executables or POSIX", () => {
+    for (const shim of ["npm", "pnpm", "corepack", "npm.cmd", "C:\\Program Files\\nodejs\\pnpm.CMD", "tool.bat"]) {
+      expect(needsCmdShim(shim, "win32"), shim).toBe(true);
+      expect(needsCmdShim(shim, "darwin"), shim).toBe(false);
+      expect(needsCmdShim(shim, "linux"), shim).toBe(false);
+    }
+    for (const exe of ["git", "git.exe", "node", "C:\\Program Files\\nodejs\\node.exe", "/usr/local/bin/node"]) {
+      expect(needsCmdShim(exe, "win32"), exe).toBe(false);
+      expect(needsCmdShim(exe, "darwin"), exe).toBe(false);
+    }
+  });
+
+  it("post-release-check routes every child step through stepEnv (no raw process.env leaks) and uses needsCmdShim", () => {
+    const src = readFileSync(G8_SCRIPT, "utf8");
+    expect(src).toMatch(/needsCmdShim\(/);
+    expect(src).not.toMatch(/\benv:\s*process\.env\b/);
+    expect(src).not.toMatch(/\benv:\s*\{\s*\.\.\.process\.env\b/);
+    expect(src).not.toMatch(/\bverifyEnv\s*=\s*process\.env\b/);
+    expect(src).toContain("dist_bundle_bin_sha256");
+    const sample = join(dir, "hash.txt");
+    writeFileSync(sample, "abc");
+    expect(hashFileSha256(sample)).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(hashFileSha256(join(dir, "missing.txt"))).toBeNull();
+  });
+
+  it("post-release-check rejects invalid CLI arguments (--record missing/duplicate/flag-like, unknown flags) with rc 2", () => {
+    for (const args of [
+      [],
+      ["0.130.0", "--record"],
+      ["0.130.0", "--record", "--other"],
+      ["0.130.0", "--record", "a.json", "--record", "b.json"],
+      ["0.130.0", "--unknown"],
+      ["0.130.0", "extra-pos"],
+    ]) {
+      const r = spawnSync(process.execPath, [G8_SCRIPT, ...args], { encoding: "utf8", timeout: 15_000 });
+      expect(r.status, JSON.stringify(args) + "\n" + r.stderr).toBe(2);
+    }
   });
 });
