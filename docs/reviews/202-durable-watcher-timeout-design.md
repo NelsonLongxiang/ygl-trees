@@ -41,7 +41,7 @@ macOS 侧已做 490 次/轮压测 0 失败，本页不重复。
 
 ## 5. 首片范围与验收
 
-首片只切文档：本页落 `docs/reviews/` 并在索引登记一行。验收：`pnpm readme:verify` 与 `pnpm skills:audit` 不受影响；本页净增约 4.3 KB；主干自身的 G11 已超限（2026-12-06 两个时点实测 885646 / 880000），合入前须先在 `docs/` 归档腾量，超限量以合入时 `node scripts/volume-gate.mjs` 的读数为准。
+首片只切文档：本页落 `docs/reviews/` 并在索引登记一行。验收：`pnpm readme:verify` 与 `pnpm skills:audit` 不受影响；主干自身的 G11 已超限（2026-12-06 实测 885646 / 880000），本页再加约一页的量；合入前须先在 `docs/` 归档腾量，超限量与净增量均以合入时 `node scripts/volume-gate.mjs` 的读数为准。
 
 后续实现片（另行授权）：按 A 补 `deadline_evidence` 与 `verdict`；验收为人工注入两种合成失败各跑一次、`verdict` 分别给出 `A`/`B`，判据仍 3000 ms / 20 ms，通过路径 `pending_links` 与 `open_databases` 仍为空。
 
