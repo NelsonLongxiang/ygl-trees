@@ -550,7 +550,7 @@ ${cl.text}
         "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
         "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
         "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
-        "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings",
+        "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings", "command_receipts",
         "verifier_instances", "verifier_runs", "verifier_leases", "verifier_op_receipts",
       ];
       const lines: string[] = [

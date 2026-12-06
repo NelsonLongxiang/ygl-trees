@@ -36,8 +36,11 @@ describe("#176 W5b PG upgrade track", () => {
     expect(PG_BASELINE_VERSION).toBeLessThanOrEqual(SCHEMA_VERSION);
     const versions = PG_UPGRADES.map((s) => s.version);
     expect(new Set(versions).size).toBe(versions.length);
-    for (let v = PG_BASELINE_VERSION + 1; v <= SCHEMA_VERSION; v++) expect(versions, `missing PG step for v${v}`).toContain(v);
+    for (let v = PG_BASELINE_VERSION + 1; v <= SCHEMA_VERSION; v++) {
+      expect(versions, `missing PG step for v${v}`).toContain(v);
+    }
     expect(versions.every((v) => v > PG_BASELINE_VERSION && v <= SCHEMA_VERSION)).toBe(true);
+    expect(SCHEMA_VERSION).toBe(18);
   });
 
   it("v14 to v15 applies only the two additive grant columns and records version 15", async () => {
@@ -48,6 +51,27 @@ describe("#176 W5b PG upgrade track", () => {
     expect(step.sql).toContain("ALTER TABLE kb_notes ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''");
     expect(step.sql).toContain("ALTER TABLE skills ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT ''");
     expect(c.log.at(-1)).toBe("COMMIT");
+  });
+
+  it("v17 (S2-migrated) to v18 creates historical command receipts without enabling PG execution", async () => {
+    // Start from a database already carrying #349's v17; only the receipt step may run.
+    const c = fakeClient({ version: 17 });
+    const r = await upgradePgSchema(c, 18);
+    expect(r.steps).toEqual([18]);
+    const step = PG_UPGRADES.find(s => s.version === 18)!;
+    expect(step.sql).toContain("CREATE TABLE IF NOT EXISTS command_receipts");
+    expect(step.sql).toContain("PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)");
+    expect(c.log).toContain("CREATE TABLE IF NOT");
+    expect(c.log.filter(l => /ALTER TABLE/.test(l))).toEqual([]);
+    expect(c.log.at(-1)).toBe("COMMIT");
+  });
+
+  it("a v16 database upgrades continuously through v17 (S2) and v18 (command_receipts) in order", async () => {
+    const c = fakeClient({ version: 16 });
+    const r = await upgradePgSchema(c, 18);
+    expect(r.steps).toEqual([17, 18]);
+    expect(c.log.at(-1)).toBe("COMMIT");
+    expect(c.log).not.toContain("ROLLBACK");
   });
 
   it("MIGRATE_INDEXES names are unique and include the W5a events index", () => {

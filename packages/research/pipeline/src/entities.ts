@@ -271,5 +271,51 @@ export class ClaimEvidence {
   evidence?: Evidence;
 }
 
-export const RESEARCH_ENTITY_REGISTRATIONS = registerEntityOwner(RESEARCH_ENTITY_MANIFEST, { Project, Query, Source, QuerySource, Evidence, Claim, ClaimEvidence });
+/** Success-only technical receipts; no business FK/cascade. Retention exception remains a separate review gate. */
+@Entity({ name: "command_receipts" })
+export class CommandReceipt {
+  @PrimaryColumn({ name: "workspace_id", type: "text" })
+  workspaceId!: string;
+
+  @PrimaryColumn({ name: "database_incarnation", type: "text" })
+  databaseIncarnation!: string;
+
+  @PrimaryColumn({ name: "backend", type: "text" })
+  backend!: string;
+
+  @PrimaryColumn({ name: "project_id", type: "text" })
+  projectId!: string;
+
+  @PrimaryColumn({ name: "namespace", type: "text" })
+  namespace!: string;
+
+  @PrimaryColumn({ name: "operation", type: "text" })
+  operation!: string;
+
+  @PrimaryColumn({ name: "request_key", type: "text" })
+  requestKey!: string;
+
+  @Column({ name: "intent_schema_id", type: "text" })
+  intentSchemaId!: string;
+
+  @Column({ name: "intent_sha256", type: "text" })
+  intentSha256!: string;
+
+  @Column({ name: "canonical_intent", type: "text" })
+  canonicalIntent!: string;
+
+  @Column({ name: "result_json", type: "text" })
+  resultJson!: string;
+
+  @Column({ name: "committed_at", type: "text" })
+  committedAt!: string;
+
+  @Column({ name: "contract_id", type: "text" })
+  contractId!: string;
+
+  @Column({ name: "receipt_id", type: "text", unique: true })
+  receiptId!: string;
+}
+
+export const RESEARCH_ENTITY_REGISTRATIONS = registerEntityOwner(RESEARCH_ENTITY_MANIFEST, { Project, Query, Source, QuerySource, Evidence, Claim, ClaimEvidence, CommandReceipt });
 export const RESEARCH_ENTITIES = Object.freeze(RESEARCH_ENTITY_REGISTRATIONS.map(registration => registration.target));

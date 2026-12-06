@@ -13,7 +13,7 @@ Import from `@ygl/research-pipeline` when you need research pipeline: query/sour
 
 ## Entity composition
 
-`entity-manifest.ts` declares the seven research entity keys and tables without loading TypeORM. `entities.ts` binds every declared key to its constructor and exports the registrations for application composition. Core owns only its cross-cutting entities; it never imports this package to discover research metadata. Disabling a research command plugin does not silently shrink the workspace ORM catalog. Direct library consumers explicitly assemble and close their own ORM instance; command handlers borrow `env.orm`.
+`entity-manifest.ts` declares the research entity keys and tables without loading TypeORM. `entities.ts` binds every declared key to its constructor and exports the registrations for application composition. Core owns only its cross-cutting entities; it never imports this package to discover research metadata. Disabling a research command plugin does not silently shrink the workspace ORM catalog. Direct library consumers explicitly assemble and close their own ORM instance; command handlers borrow `env.orm`.
 
 ## SQLite writer reservation
 
@@ -30,6 +30,14 @@ Schema v15 adds empty-default `scope` to notes and skills in SQLite and the expl
 Schema v16 adds `claims.scope` with the same empty default and exact validation. `claimAdd` and batch input preserve scope; repeated project/text with the same grant is a duplicate, while a different grant returns a named rc1 error directing the caller to `claimRescope`. Force permits explicit copies only within the same grant. Rescope changes scope/updated and `claim.rescope {old_scope,new_scope}` atomically; repeating the same grant writes nothing. PG serializes same-text adds and rescope with a transaction advisory lock, taking batch keys in sorted order. Claim list/show and library rows carry even empty scope; library filtering precedes totals/paging. No grant is inferred from project selection.
 
 Ordinary claim duplicates use the unique content-hash lookup, with an indexed project/text fallback for forced-first rows. A separate project/text scope-conflict check runs before returning duplicates or allowing force. SQLite opens add the nonunique project/text lookup index for existing v16 files without a schema bump; PG migration/explicit upgrade install the matching index.
+
+## Internal append-derived transaction and request receipts (#297)
+
+`appendDerived` is an internal SQLite-only service, not a CLI/MCP/stable SDK contract. It accepts the complete closed request from `docs/reviews/sdk-transaction-receipt-adr.md` (D2/D3), validates every field and independently canonicalizes the intent before any write. In the existing `runTx` transaction it rechecks project/target, looks up the request tuple, verifies the exact parent and output-head state tokens, appends a note artifact and one exact-ID `derived-from` relation, then writes success audit and a success-only `command_receipts` row. Existing `artifactAdd`/`relAdd` are not nested. A same-key/different-canonical-intent request is a conflict even when a test forces equal digests; a same-intent replay returns the immutable result without rechecking current preconditions or repeating business audit. PG writes are rejected before business SQL and never fall back to SQLite.
+
+`lookupReceipt` is read-only. `match` independently canonicalizes a complete expected request and compares schema/version and canonical text with the stored receipt; only this mode can return the historical result. `key_only` returns existence and schema identity only with `intent_match:"not_checked"`; it cannot prove that the caller’s current intent committed. `not_found` never proves that an in-flight process cannot commit later, and no lookup grants current write or execution authority.
+
+Schema v18 adds `command_receipts` with a permanent unique request tuple and no foreign keys to business objects, so deleting an artifact does not erase a successful receipt. The ORM catalog, export, stats and PostgreSQL historical mirror/migration DDL include its 14 columns. This does not enable receipt execution or lookup on PostgreSQL. The helpers are internal and are not re-exported by the package entry point. The current `Target` and `readProject` parameters are fixture/internal inputs, not authority: they do not bind a DataSource to a native owner, establish history continuity, or prove current namespace admission. No CLI, MCP or SDK caller is wired. Before wiring or releasing the feature, review the receipt-retention schema, coordinate the final migration order with #205 S2, and integrate the protected identity and authorization provider specified by the ADR.
 
 ## Project replay transactions
 

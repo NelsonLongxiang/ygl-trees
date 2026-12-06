@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha1, nowIso } from "../../text/src/text";
 
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** #51: ONE SQLite driver for every write path. The wasm driver's Node VFS
  *  implements its own lock protocol that native SQLite (better-sqlite3, used
@@ -109,6 +109,25 @@ CREATE TABLE IF NOT EXISTS node_state (tree_id TEXT NOT NULL REFERENCES trees(id
 CREATE INDEX IF NOT EXISTS idx_state_ctx ON node_state(tree_id, context);
 CREATE INDEX IF NOT EXISTS idx_state_status ON node_state(tree_id, context, status);
 CREATE TABLE IF NOT EXISTS node_index (tree_id TEXT PRIMARY KEY REFERENCES trees(id) ON DELETE CASCADE, topo_order TEXT NOT NULL DEFAULT '', tiers TEXT NOT NULL DEFAULT '', in_degree TEXT NOT NULL DEFAULT '', built_at TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 1);
+-- #297: success-only technical receipt. Deliberately NO FK to business rows: deleting an artifact
+-- must not erase the committed request identity. Permanent retention/FK exception requires schema review.
+CREATE TABLE IF NOT EXISTS command_receipts (
+  workspace_id TEXT NOT NULL,
+  database_incarnation TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  intent_schema_id TEXT NOT NULL,
+  intent_sha256 TEXT NOT NULL,
+  canonical_intent TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  committed_at TEXT NOT NULL,
+  contract_id TEXT NOT NULL,
+  receipt_id TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)
+);
 CREATE TABLE IF NOT EXISTS relations (id TEXT PRIMARY KEY, src_type TEXT NOT NULL, src_id TEXT NOT NULL, dst_type TEXT NOT NULL, dst_id TEXT NOT NULL, rel TEXT NOT NULL DEFAULT 'related', weight REAL NOT NULL DEFAULT 1, created TEXT NOT NULL DEFAULT '', UNIQUE(src_type, src_id, dst_type, dst_id, rel));
 CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, title TEXT NOT NULL, command TEXT NOT NULL, every_minutes INTEGER DEFAULT 0, at TEXT DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, runs INTEGER NOT NULL DEFAULT 0, last_run TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, started TEXT NOT NULL, finished TEXT DEFAULT '', rc INTEGER, output TEXT DEFAULT '');
@@ -491,7 +510,7 @@ export class DB {
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
       this.db.run(
         `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
-        [SCHEMA_VERSION, nowIso(), "v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
+        [SCHEMA_VERSION, nowIso(), "v18: command_receipts (#297 success-only request receipts) · v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
       );
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text)");
