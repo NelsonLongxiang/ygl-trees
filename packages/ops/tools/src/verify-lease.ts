@@ -18,12 +18,15 @@ import {
 } from "../../../research/pipeline/src/verifier-leases";
 import { validateEvidenceRef, validateSafeRunId, validateSha256Hex } from "../../../research/pipeline/src/verifier-handback";
 import { acceptAndPublishRun, publishAcceptedRun } from "./verify-handback";
+import { loadSigningKeyTable } from "./verify-pack";
 import { fingerprintOfRawPublicKey, type SigningKeyTable } from "../../../verify/core/src/signature";
 
 export const USAGE_LEASE = "usage: verify lease claim|renew|release|receipt|accept|publish (see ygl-trees verify --help)";
 const OPT_TOKENS = ["registry-id", "registry-incarnation", "incarnation"] as const;
-const ACCEPT_FLAGS = ["report", "spec-sha", "archive", "target-sha", "binding-rev", "pack", "pack-version", "release-op-id", "keys"] as const;
+const PACK_ACCEPT_FLAGS = ["require-registered-pack", "allow-unsigned", "pack-keys", "expect-manifest", "expect-engine"] as const;
+const ACCEPT_FLAGS = ["report", "spec-sha", "archive", "target-sha", "binding-rev", "pack", "pack-version", "release-op-id", "keys", ...PACK_ACCEPT_FLAGS] as const;
 export const LEASE_FLAGS = ["holder", "op-id", "ttl", "generation", "attempt-id", "evidence-ref", ...OPT_TOKENS, ...ACCEPT_FLAGS];
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 const SUB_FLAGS: Record<string, string[]> = {
   claim: ["holder", "op-id", "ttl", "attempt-id"],
@@ -63,6 +66,30 @@ export function leasePreflight(rest: string[], flags: Record<string, any>): stri
       if (flags["binding-rev"] !== undefined) {
         const b = Number(String(flags["binding-rev"]).trim());
         if (!Number.isSafeInteger(b) || b < 1) return "--binding-rev must be a positive integer";
+      }
+      for (const b of ["require-registered-pack", "allow-unsigned"] as const) {
+        if (flags[b] !== undefined && flags[b] !== true && flags[b] !== false) return `--${b} is a boolean flag`;
+      }
+      const requirePack = flags["require-registered-pack"] === true;
+      if (!requirePack) {
+        for (const k of ["allow-unsigned", "pack-keys", "expect-manifest", "expect-engine"] as const) {
+          if (flags[k] !== undefined) return `--${k} only applies with --require-registered-pack`;
+        }
+      } else {
+        for (const k of ["pack-keys", "expect-manifest", "expect-engine"] as const) {
+          if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+        }
+        const allowUnsigned = flags["allow-unsigned"] === true;
+        const packKeysPath = optStr(flags["pack-keys"]) ?? optStr(flags.keys);
+        if (!allowUnsigned && !packKeysPath) {
+          return "--require-registered-pack requires --pack-keys <signing-keys.json> or --keys <signing-keys.json> to verify live key trust (or pass --allow-unsigned for unsigned local packs)";
+        }
+        if (flags["expect-manifest"] !== undefined && !/^[0-9a-f]{64}$/i.test(String(flags["expect-manifest"]).trim())) {
+          return "--expect-manifest must be 64 hex chars (sha256)";
+        }
+        if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
+          return "--expect-engine must be MAJOR.MINOR.PATCH";
+        }
       }
     }
     if (sub === "publish") {
@@ -113,6 +140,16 @@ export function runLease(env: Env, rest: string[], args: any): number | Promise<
     return table;
   };
 
+  let packKeyTable: SigningKeyTable | null = null;
+  const requireRegisteredPack = sub === "accept" && f["require-registered-pack"] === true;
+  if (requireRegisteredPack) {
+    const pkPath = optStr(f["pack-keys"]) ?? optStr(f.keys);
+    if (pkPath) {
+      try { packKeyTable = loadSigningKeyTable(pkPath); }
+      catch (e: any) { bad(ctx, `signing key table error: ${e?.message || e}`); return 1; }
+    }
+  }
+
   return pgOrm(env)
     .then((ds): Promise<any> =>
       sub === "claim" ? verifierLeaseClaim(ds, base) :
@@ -135,6 +172,15 @@ export function runLease(env: Env, rest: string[], args: any): number | Promise<
         pack: optStr(f.pack),
         pack_version: optStr(f["pack-version"]),
         release_op_id: optStr(f["release-op-id"]),
+        ...(requireRegisteredPack
+          ? {
+              require_registered_pack: true,
+              allow_unsigned_pack: f["allow-unsigned"] === true,
+              pack_key_table: packKeyTable,
+              expected_manifest_sha256: optStr(f["expect-manifest"])?.toLowerCase(),
+              expected_engine: optStr(f["expect-engine"]),
+            }
+          : {}),
       }, {
         registrationsDir: join(verifyRoot, "registrations"),
         binariesDir: join(verifyRoot, "binaries"),
@@ -151,7 +197,7 @@ export function runLease(env: Env, rest: string[], args: any): number | Promise<
     .then((r): number => {
       if (ctx.json) emitJson(ctx, r, 2);
       else if (sub === "receipt") out(ctx, `  · receipt ${r.op_id} (${r.kind}/${r.outcome}) instance=${r.instance_id} gen=${r.generation} authority=${r.authority}`);
-      else if (sub === "accept") out(ctx, `  ✓ run accepted: ${r.run_id} (${r.verdict}) instance=${r.instance_id} gen=${r.generation} publish=${r.publish_state}${r.duplicate ? " [duplicate]" : ""}${r.cleanup_pending ? " [cleanup_pending]" : ""}`);
+      else if (sub === "accept") out(ctx, `  ✓ run accepted: ${r.run_id} (${r.verdict}) instance=${r.instance_id} gen=${r.generation} publish=${r.publish_state}${r.pack_id ? ` pack=${r.pack_id}` : ""}${r.duplicate ? " [duplicate]" : ""}${r.cleanup_pending ? " [cleanup_pending]" : ""}`);
       else if (sub === "publish") out(ctx, `  · publish ${r.run_id}: state=${r.publish_state}${r.changed ? " (updated)" : " (unchanged)"}`);
       else if (sub === "release") out(ctx, `  ✓ lease released: ${r.instance_id} released_gen=${r.released_generation} → next_gen=${r.generation}`);
       else if (r.duplicate) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${sub} ${r.instance_id} gen=${r.generation} until ${r.expires_at}`, ctx.color));

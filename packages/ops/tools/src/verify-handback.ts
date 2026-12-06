@@ -24,6 +24,7 @@ import { payloadHash } from "../../../verify/core/src/engine";
 import { blobPath, hasBlob, putBlob } from "./blob-store";
 import { validateReportArtifact, type ReportValidationContext, type ReportValidationResult } from "./verify-report-validate";
 import { VerifierLeaseError, verifierLeaseRelease } from "../../../research/pipeline/src/verifier-leases";
+import type { VerifierPackKeyTable } from "../../../research/pipeline/src/verifier-packs";
 import {
   S2_VERDICTS,
   validateSafeRunId,
@@ -267,6 +268,12 @@ export async function acceptAndPublishRun(
     pack?: string;
     pack_version?: string;
     release_op_id?: string;
+    require_registered_pack?: boolean;
+    allow_unsigned_pack?: boolean;
+    pack_key_table?: VerifierPackKeyTable | null;
+    pack_canonical_manifest?: Buffer | string;
+    expected_manifest_sha256?: string;
+    expected_engine?: string;
   },
   validationCtx: ReportValidationContext,
   hooks?: { accept?: HandbackTestHooks; publish?: PublishHooks }
@@ -300,6 +307,12 @@ export async function acceptAndPublishRun(
     binding_rev: input.binding_rev,
     pack: input.pack,
     pack_version: input.pack_version,
+    ...(input.require_registered_pack !== undefined ? { require_registered_pack: input.require_registered_pack } : {}),
+    ...(input.allow_unsigned_pack !== undefined ? { allow_unsigned_pack: input.allow_unsigned_pack } : {}),
+    ...(input.pack_key_table !== undefined ? { pack_key_table: input.pack_key_table } : {}),
+    ...(input.pack_canonical_manifest !== undefined ? { pack_canonical_manifest: input.pack_canonical_manifest } : {}),
+    ...(input.expected_manifest_sha256 !== undefined ? { expected_manifest_sha256: input.expected_manifest_sha256 } : {}),
+    ...(input.expected_engine !== undefined ? { expected_engine: input.expected_engine } : {}),
   };
 
   const accepted = await verifierRunAccept(ds, acceptInput, hooks?.accept);
