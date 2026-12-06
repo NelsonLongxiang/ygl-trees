@@ -3,6 +3,7 @@ name: 202-durable-watcher-timeout-design
 description: "#202 durable watcher 偶发 FAIL→PASS 投影超时的证据口径：截止前区分提交未赶上与已提交未结算"
 kind: 设计
 ---
+
 # #202 设计：durable watcher 偶发 FAIL→PASS 投影超时的证据口径
 
 状态 PROPOSED。只给方案与验收口径；不改源码与判据、不猜根因。
@@ -11,7 +12,7 @@ kind: 设计
 
 `verify-list-durable.spec.ts` 的 `filename watcher maintains external edits and deletions and closes without handles` 在 Windows 全量套件里偶发超时：外部把报告由 `FAIL` 改写成 `PASS` 后，3000 ms 内投影未变 `PASS`。macOS 亦出现过一次（PR #293）。单跑不复现。
 
-## 2. 现状（只读核对，基 `master@f76770a`）
+## 2. 现状（只读核对；首次核对基 `00a71653`，变基时逐项复核，行号以合入时 master 为准）
 
 主干现状：`watchListIndex` 按 filename 事件入队、单链串行，`settled()` 等 `setImmediate` 两轮并排空链（`verify-list-index.ts:157-188`）；`readRecord` 最多 6 次按 stamp 判稳（`84-111`）；`#302` 的 `io_trace` 与 `#332` 的分阶段时间戳已在；测试侧 `watcherTrace` 每行带 `elapsed_ms`（`verify-list-durable.spec.ts:26-43`），`watcherChainProbe` 记 `chain-link-*`（同文件 54/90）、`transaction-*`（125-132）、`settled-start/end`（161-162）；失败落盘 `tmp/windows-test-diagnostics-202-203-209/`（`236-241`）。
 
@@ -40,7 +41,7 @@ macOS 侧已做 490 次/轮压测 0 失败，本页不重复。
 
 ## 5. 首片范围与验收
 
-首片只切文档：本页落 `docs/reviews/` 并在索引登记一行。验收：`pnpm readme:verify` 与 `pnpm skills:audit` 不受影响；本页净增约 4.3 KB，合入前须先在 `docs/` 归档腾量（主干 `f76770a` 的 G11 已超 5646 B）。
+首片只切文档：本页落 `docs/reviews/` 并在索引登记一行。验收：`pnpm readme:verify` 与 `pnpm skills:audit` 不受影响；本页净增约 4.3 KB；主干自身的 G11 已超限（2026-12-06 两个时点实测 885646 / 880000），合入前须先在 `docs/` 归档腾量，超限量以合入时 `node scripts/volume-gate.mjs` 的读数为准。
 
 后续实现片（另行授权）：按 A 补 `deadline_evidence` 与 `verdict`；验收为人工注入两种合成失败各跑一次、`verdict` 分别给出 `A`/`B`，判据仍 3000 ms / 20 ms，通过路径 `pending_links` 与 `open_databases` 仍为空。
 
