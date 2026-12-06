@@ -18,10 +18,17 @@ import type { Env } from "../../../core/database/src/types";
 
 import { emitJson, bad, head, out, paint, C, table } from "../../../core/text/src/fmt";
 import { verifierInstanceCreate as writes_verifierInstanceCreate, verifierInstanceRetire as writes_verifierInstanceRetire, verifierRunRecord as writes_verifierRunRecord } from "../../../research/pipeline/src/writes";
+import {
+  planVerifierLifecyclePatrol,
+  planVerifierRetention,
+  type LifecycleInstanceRow,
+  type LifecycleLeaseRow,
+  type LifecycleRunRow,
+} from "../../../research/pipeline/src/verifier-lifecycle";
 import { jcsCanonical } from "./jcs";
 import { strictIsoTimestamp } from "./as-of";
 
-export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|import-latest (see ygl-trees verify --help)";
+export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|import-latest|patrol|retention (see ygl-trees verify --help)";
 
 /** Pack names follow verifier-pack-plan §4.1: the `ygl-v-` prefix is a hard rule (scoped form allowed). */
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -32,7 +39,9 @@ const SCHEDULE_RE = /^(manual|on-push|every:[1-9]\d{0,5}m)$/;
 const STATES = ["draft", "active", "retired"];
 const SHOW_RUNS = 20;
 /** Flags `verify instance` accepts (verify-cmds ACTION_FLAGS reads this list — one source). */
-export const INSTANCE_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope"];
+const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner"];
+const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope"];
+export const INSTANCE_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", ...PATROL_FLAGS.filter((f) => f !== "scope" && f !== "owner"), ...RETENTION_FLAGS.filter((f) => f !== "scope")];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -204,7 +213,19 @@ const SUB_FLAGS: Record<string, string[]> = {
   show: [],
   retire: ["reason"],
   "import-latest": ["owner"],
+  patrol: PATROL_FLAGS,
+  retention: RETENTION_FLAGS,
 };
+
+const posIntFlag = (flags: Record<string, any>, name: string): string | null => {
+  const v = flags[name];
+  if (v === undefined) return null;
+  if (typeof v !== "string" || !/^[1-9]\d{0,5}$/.test(v.trim())) return `--${name} must be a positive integer`;
+  return null;
+};
+
+const multiStrFlag = (v: unknown): string[] =>
+  (v === undefined ? [] : Array.isArray(v) ? v : [v]).map((x) => (typeof x === "string" ? x.trim() : ""));
 
 /** I/O-free usage check (#175 ordering): bin runs it before the workspace DB gate and open. */
 export function instancePreflight(rest: string[], flags: Record<string, any>): string | null {
@@ -225,6 +246,36 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
   if (sub === "show") return rest[1] ? null : USAGE_INSTANCE;
   if (sub === "retire") return rest[1] && flag(flags.reason) ? null : `verify instance retire needs <id> and --reason — ${USAGE_INSTANCE}`;
   if (sub === "import-latest") return rest[1] && flag(flags.owner) ? null : `verify instance import-latest needs <latest.json> and --owner — ${USAGE_INSTANCE}`;
+  if (sub === "patrol") {
+    if (flags.now !== undefined) {
+      if (typeof flags.now !== "string" || !flags.now.trim()) return "--now needs an ISO-8601 timestamp with timezone";
+      try { strictIsoTimestamp(flags.now, "--now"); } catch (e: any) { return e.message; }
+    }
+    for (const k of ["draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota"]) {
+      const err = posIntFlag(flags, k);
+      if (err) return err;
+    }
+    for (const k of ["scope", "owner"]) {
+      if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+    }
+    if (flags["active-owner"] !== undefined) {
+      const vals = multiStrFlag(flags["active-owner"]);
+      if (vals.some((v) => !v)) return "--active-owner needs a non-empty owner name";
+    }
+    return null;
+  }
+  if (sub === "retention") {
+    const err = posIntFlag(flags, "keep-last");
+    if (err) return err;
+    for (const k of ["instance", "scope"]) {
+      if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+    }
+    if (flags["release-run"] !== undefined) {
+      const vals = multiStrFlag(flags["release-run"]);
+      if (vals.some((v) => !v)) return "--release-run needs a non-empty run id";
+    }
+    return null;
+  }
   return USAGE_INSTANCE;
 }
 
@@ -360,6 +411,73 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         return 0;
       })
       .catch((e: any): number => (/not found/.test(String(e?.message)) ? (bad(ctx, e.message), 1) : fail(e)));
+  }
+
+  if (sub === "patrol") {
+    const f = args.flags ?? {};
+    return (async (): Promise<number> => {
+      const rawInsts = await queryRows(env, `${SELECT_INSTANCE} ORDER BY i.created, i.id`, []);
+      const instances: LifecycleInstanceRow[] = rawInsts.map((r) => {
+        const p = present(r);
+        return {
+          id: p.id, kind: p.kind, scope: p.scope, pack: p.pack, pack_version: p.pack_version,
+          owner: p.owner, schedule: p.schedule, state: p.state, created: p.created, updated: p.updated,
+          last_run_id: p.last_run_id, last_verdict: p.last_verdict, last_judged_at: p.last_judged_at,
+        };
+      });
+      const leases = (await queryRows(env, `SELECT instance_id,holder,expires_at,terminal_run_id FROM verifier_leases`, [])) as LifecycleLeaseRow[];
+      const plan = planVerifierLifecyclePatrol(instances, leases, {
+        now: f.now !== undefined ? strictIsoTimestamp(f.now, "--now") : undefined,
+        draft_ttl_days: f["draft-ttl-days"] !== undefined ? Number(f["draft-ttl-days"]) : undefined,
+        sla_multiplier: f["sla-multiplier"] !== undefined ? Number(f["sla-multiplier"]) : undefined,
+        default_stale_days: f["stale-days"] !== undefined ? Number(f["stale-days"]) : undefined,
+        orphan_grace_days: f["orphan-grace-days"] !== undefined ? Number(f["orphan-grace-days"]) : undefined,
+        owner_active_quota: f.quota !== undefined ? Number(f.quota) : undefined,
+        active_owners: f["active-owner"] !== undefined ? multiStrFlag(f["active-owner"]) : undefined,
+        scope: flag(f.scope) || undefined,
+        owner: flag(f.owner) || undefined,
+      });
+      if (ctx.json) { emitJson(ctx, plan, 2); return 0; }
+      head(ctx, `Verifier lifecycle patrol (read-only · ${plan.summary.instances_total} instances · ${plan.summary.findings_total} findings · ${plan.summary.quota_exceeded_owners} quota exceeded)`);
+      if (plan.findings.length) {
+        table(ctx, plan.findings.map((x) => ({ ...x, transition: `${x.current_state}→${x.recommended_state}` })),
+          ["instance_id", "scope", "owner", "transition", "reason"],
+          ["instance_id", "scope", "owner", "transition", "reason"]);
+      } else out(ctx, "  ✓ no lifecycle transitions recommended");
+      const exceeded = plan.owner_quotas.filter((q) => q.exceeded);
+      if (exceeded.length) {
+        for (const q of exceeded) out(ctx, paint(C.yellow, `  ⚠ owner quota exceeded: ${q.owner} (${q.active_count}/${q.limit}; retire oldest: ${q.oldest_excess_ids.join(", ")})`, ctx.color));
+      }
+      return 0;
+    })().catch(fail);
+  }
+
+  if (sub === "retention") {
+    const f = args.flags ?? {};
+    return (async (): Promise<number> => {
+      const rawInsts = await queryRows(env, `${SELECT_INSTANCE} ORDER BY i.created, i.id`, []);
+      const instances: LifecycleInstanceRow[] = rawInsts.map((r) => {
+        const p = present(r);
+        return {
+          id: p.id, kind: p.kind, scope: p.scope, pack: p.pack, pack_version: p.pack_version,
+          owner: p.owner, schedule: p.schedule, state: p.state, created: p.created, updated: p.updated,
+          last_run_id: p.last_run_id, last_verdict: p.last_verdict, last_judged_at: p.last_judged_at,
+        };
+      });
+      const runs = (await queryRows(env, `SELECT id,instance_id,verdict,judged_at,target_sha,payload_sha256,archive_sha256,created,mode,publish_state,evidence_ref FROM verifier_runs`, [])) as LifecycleRunRow[];
+      const leases = (await queryRows(env, `SELECT instance_id,holder,expires_at,terminal_run_id FROM verifier_leases`, [])) as LifecycleLeaseRow[];
+      const plan = planVerifierRetention(instances, runs, leases, {
+        keep_last: f["keep-last"] !== undefined ? Number(f["keep-last"]) : undefined,
+        release_run_ids: f["release-run"] !== undefined ? multiStrFlag(f["release-run"]) : undefined,
+        instance_id: flag(f.instance) || undefined,
+        scope: flag(f.scope) || undefined,
+      });
+      if (ctx.json) { emitJson(ctx, plan, 2); return 0; }
+      head(ctx, `Verifier retention keep-set plan (read-only · plan=${plan.plan_sha256.slice(0, 12)})`);
+      out(ctx, `  instances=${plan.summary.instances_planned}  runs=${plan.summary.runs_total}  keep=${plan.summary.keep_total}  prune_to_sha=${plan.summary.prune_total}  shared_protected=${plan.summary.shared_digests_protected_total}  reclaimable=${plan.summary.reclaimable_digests_total}`);
+      out(ctx, paint(C.dim, `  note: ${plan.irreversible_note}`, ctx.color));
+      return 0;
+    })().catch(fail);
   }
 
   return 2; // unreachable: instancePreflight rejects unknown subcommands
