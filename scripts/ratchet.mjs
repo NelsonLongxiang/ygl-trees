@@ -7,15 +7,15 @@
  *
  *   bundle_bytes    发布目录 dist/bundle/ 全部文件字节数（确定值，容差 2%）
  *   web_dist_bytes  dist/apps/web/dist 的字节数合计（确定值，容差 2%）
- *   cold_start_ms   `--version` 冷启动最小值（预热 2 次不计 + 7 次取最小；超容差延迟复测一次；容差 30%，只看大滑坡）
+ *   cold_start_ms   `--version` 冷启动最小值（预热 2 次不计 + 7 次取最小；超容差延迟复测一次；容差 30%，按平台分基线 by_platform[platform]，无平台项时回退顶层 value）
  *
- * 变好：自动收紧基线（棘轮齿），并在输出里写明旧值 → 新值。
+ * 变好：提示收紧，基线不动；显式 `--write --reason "<裁定>: <归因>"` 落盘（G6 归因；冷启动仅更新当前平台项，不覆盖其他平台）。
  * 变坏：超容差即失败（rc=1），要么优化，要么显式 `--write --reason "<裁定>: <归因>"` 认账重设基线（G6 归因）。
  *
  * 不测墙钟总量（单测总时长）——并行负载下它测的是机器忙闲，不是产品快慢；
  * 与墙钟不相关的测量点一律先修测量方式再上闸（评测文章的反面教训）。
  *
- * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>"] [--json]
+ * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>"] [--platform <os>] [--json]
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,6 +31,22 @@ const WEB = join(ROOT, "dist/apps/web/dist");
 const args = process.argv.slice(2);
 const write = args.includes("--write");
 const asJson = args.includes("--json");
+// #385: allow explicit --platform <os> override for deterministic cross-platform testing;
+// reject missing/duplicate/invalid values or prototype keys before touching bundle or baseline.
+const platformIdx = args.indexOf("--platform");
+const platformRaw = platformIdx >= 0 ? args[platformIdx + 1] ?? "" : "";
+const platformFormat = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
+const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+if (
+  platformIdx >= 0 &&
+  (platformIdx !== args.lastIndexOf("--platform") ||
+    !platformFormat.test(platformRaw) ||
+    RESERVED_KEYS.has(platformRaw))
+) {
+  console.error("ratchet: --platform requires one valid platform name (e.g. win32, linux, darwin)");
+  process.exit(2);
+}
+const platform = platformIdx >= 0 ? platformRaw : process.platform;
 // G6（roadmap/#96 条目 5）：先校验裁定号和增量归因，再测量或写入。
 // 校验格式，不查询裁定是否存在；_attribution 保留原始理由。
 const reasonIdx = args.indexOf("--reason");
@@ -76,8 +92,8 @@ function coldStartMs() {
 }
 
 const METRICS = [
-  { key: "bundle_bytes", label: "bundle payload (dist/bundle)", measure: () => dirBytes(BUNDLE), toleranceRel: 0.02, method: "sum-file-sizes-recursive" },
-  { key: "web_dist_bytes", label: "web dist (dist/apps/web/dist)", measure: () => dirBytes(WEB), toleranceRel: 0.02, method: "sum-file-sizes-recursive" },
+  { key: "bundle_bytes", label: "bundle payload (dist/bundle)", measure: () => dirBytes(BUNDLE), toleranceRel: 0.02, method: "sum-file-sizes-recursive", perPlatform: false },
+  { key: "web_dist_bytes", label: "web dist (dist/apps/web/dist)", measure: () => dirBytes(WEB), toleranceRel: 0.02, method: "sum-file-sizes-recursive", perPlatform: false },
   {
     key: "cold_start_ms",
     label: "cold start (--version, min of 7)",
@@ -85,8 +101,45 @@ const METRICS = [
     toleranceRel: 0.3,
     retryOnRegression: true,
     method: "warm2-min7-retry-once",
+    perPlatform: true,
   },
 ];
+
+function resolveBaseline(entry, m, plat) {
+  if (m.perPlatform) {
+    const byPlatform = entry?.by_platform;
+    if (byPlatform && typeof byPlatform === "object" && Object.hasOwn(byPlatform, plat)) {
+      const platVal = byPlatform[plat]?.value;
+      if (typeof platVal === "number" && Number.isFinite(platVal)) {
+        return { base: platVal, baseSource: plat };
+      }
+    }
+    if (typeof entry?.value === "number" && Number.isFinite(entry.value)) {
+      return { base: entry.value, baseSource: "default" };
+    }
+    return { base: undefined, baseSource: null };
+  }
+  const val = entry?.value;
+  return { base: typeof val === "number" && Number.isFinite(val) ? val : undefined, baseSource: null };
+}
+
+function writeMetricEntry(prevEntry, m, value, plat, now) {
+  if (!m.perPlatform) {
+    return { ...prevEntry, value, tolerance_rel: m.toleranceRel, measured_at: now, method: m.method };
+  }
+  const prevByPlatform =
+    prevEntry?.by_platform && typeof prevEntry.by_platform === "object" ? { ...prevEntry.by_platform } : {};
+  prevByPlatform[plat] = { value, measured_at: now, method: m.method };
+  const fallbackValue = typeof prevEntry?.value === "number" && Number.isFinite(prevEntry.value) ? prevEntry.value : value;
+  return {
+    ...prevEntry,
+    value: fallbackValue,
+    tolerance_rel: m.toleranceRel,
+    measured_at: prevEntry?.measured_at ?? now,
+    method: m.method,
+    by_platform: prevByPlatform,
+  };
+}
 
 if (!existsSync(BIN)) {
   console.error("ratchet: 缺少 dist/bundle/bin.cjs —— 先 pnpm build");
@@ -99,8 +152,9 @@ const report = [];
 let failed = false;
 
 for (const m of METRICS) {
-  const base = metrics[m.key]?.value;
+  const { base, baseSource } = resolveBaseline(metrics[m.key], m, platform);
   const tolerance = base === undefined ? 0 : Math.max(0, Math.round(base * m.toleranceRel));
+  const platMeta = m.perPlatform ? { platform, base_source: baseSource } : {};
   let value = m.measure();
   let retried = false;
 
@@ -112,9 +166,10 @@ for (const m of METRICS) {
     value = Math.min(value, m.measure());
   }
 
+  const now = new Date().toISOString();
   if (base === undefined) {
-    metrics[m.key] = { value, tolerance_rel: m.toleranceRel, measured_at: new Date().toISOString(), method: m.method };
-    report.push({ metric: m.key, label: m.label, value, base: null, status: "seeded" });
+    metrics[m.key] = writeMetricEntry(metrics[m.key], m, value, platform, now);
+    report.push({ metric: m.key, label: m.label, value, base: null, status: "seeded", ...platMeta });
     continue;
   }
 
@@ -122,32 +177,33 @@ for (const m of METRICS) {
     // 作者席显式认账 / 度量方法变更后的重烘：adopt 本次测量值并盖上 method 戳。
     // 重烘必须连 held 项一起写——否则同一份基线里新旧尺子的读数混住（r27 P3④：
     // 旧冷启动基线烘于 median-of-5，改成 min-of-7 后余量只剩十几毫秒）。
+    // 按平台度量的指标只更新当前平台（by_platform[platform]），不覆盖其他平台基线。
     const status = value > base + tolerance ? "accepted" : value < base ? "tightened" : "rebaked";
-    metrics[m.key] = { ...metrics[m.key], value, tolerance_rel: m.toleranceRel, measured_at: new Date().toISOString(), method: m.method };
-    report.push({ metric: m.key, label: m.label, value, base, tolerance, status });
+    metrics[m.key] = writeMetricEntry(metrics[m.key], m, value, platform, now);
+    report.push({ metric: m.key, label: m.label, value, base, tolerance, status, ...platMeta });
     continue;
   }
 
   if (value > base + tolerance) {
     failed = true;
-    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "regressed", retried });
+    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "regressed", retried, ...platMeta });
     continue;
   }
 
   if (value < base) {
-    metrics[m.key] = { ...metrics[m.key], value, measured_at: new Date().toISOString(), method: m.method };
-    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "tightened", retried });
+    metrics[m.key] = writeMetricEntry(metrics[m.key], m, value, platform, now);
+    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "tightened", retried, ...platMeta });
     continue;
   }
 
-  report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "held", retried });
+  report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "held", retried, ...platMeta });
 }
 
 const baselineRaw = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : null;
 const next = {
   version: 1,
   node: process.version,
-  platform: process.platform,
+  platform,
   measured_at: new Date().toISOString(),
   ...(write ? { _attribution: reason } : {}),
   ...(baselineRaw && baselineRaw._note ? { _note: baselineRaw._note } : {}), // G6 复核：--write 不丢已有 _note
@@ -180,7 +236,8 @@ if (asJson) {
   for (const r of report) {
     const mark = r.status === "regressed" ? "✗" : r.status === "held" ? "·" : r.status === "accepted" ? "!" : r.status === "rebaked" ? "~" : "✓";
     const delta = r.base === null ? "seed" : r.status === "tightened" ? `${r.base} → ${r.value}` : r.status === "regressed" ? `${r.base} → ${r.value} (tolerance +${r.tolerance})` : r.status === "accepted" ? `${r.base} → ${r.value} (accepted)` : String(r.value);
-    console.log(`  ${mark} ${r.label.padEnd(44)} ${delta}  [${r.status}]`);
+    const displayLabel = r.platform ? `${r.label} [${r.platform}]` : r.label;
+    console.log(`  ${mark} ${displayLabel.padEnd(48)} ${delta}  [${r.status}]`);
   }
 console.log(failed ? "\nratchet: 指标回归 —— 优化，或显式 --write --reason '<ruling>: <why>' 认账重设基线（G6 归因）" : "\nratchet: 全部指标未退化");
 }

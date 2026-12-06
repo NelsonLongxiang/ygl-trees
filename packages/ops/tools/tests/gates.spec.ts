@@ -112,6 +112,153 @@ describe("#96 G6 ratchet attribution", () => {
       }
     });
   });
+
+  it("#385: resolves per-platform cold_start_ms baselines, falls back cleanly, and keeps byte metrics platform-independent", () => {
+    withAttributionFixture((script, baselinePath, _original, root) => {
+      for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
+      const entry = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15); console.log("fixture-version");';
+      writeFileSync(join(root, "dist/bundle/bin.cjs"), entry);
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "x");
+      const baseline = JSON.stringify({
+        version: 1,
+        _note: "fixture note",
+        metrics: {
+          bundle_bytes: { value: Buffer.byteLength(entry) },
+          web_dist_bytes: { value: 1 },
+          cold_start_ms: {
+            value: 5000,
+            by_platform: {
+              darwin: { value: 8000, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
+              linux: { value: 6000, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
+              win32: { value: 1, measured_at: "2026-12-06T19:29:42.000Z", method: "warm2-min7-retry-once" },
+            },
+          },
+        },
+      });
+      writeFileSync(baselinePath, baseline);
+
+      const okDarwin = run([script, "--platform", "darwin", "--json"], { cwd: root });
+      expect(okDarwin.status, okDarwin.stdout + okDarwin.stderr).toBe(0);
+      const darwinJson = JSON.parse(okDarwin.stdout.slice(okDarwin.stdout.indexOf("{")));
+      expect(darwinJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
+        base: 8000,
+        platform: "darwin",
+        base_source: "darwin",
+        status: "tightened",
+      });
+      expect(darwinJson.report.find((m: any) => m.metric === "bundle_bytes")).toMatchObject({
+        base: Buffer.byteLength(entry),
+        status: "held",
+      });
+      expect(darwinJson.report.find((m: any) => m.metric === "bundle_bytes").platform).toBeUndefined();
+
+      const fallbackFreebsd = run([script, "--platform", "freebsd", "--json"], { cwd: root });
+      expect(fallbackFreebsd.status, fallbackFreebsd.stdout + fallbackFreebsd.stderr).toBe(0);
+      const freebsdJson = JSON.parse(fallbackFreebsd.stdout.slice(fallbackFreebsd.stdout.indexOf("{")));
+      expect(freebsdJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
+        base: 5000,
+        platform: "freebsd",
+        base_source: "default",
+      });
+
+      const failWin = run([script, "--platform", "win32", "--json"], { cwd: root });
+      expect(failWin.status, failWin.stdout + failWin.stderr).toBe(1);
+      const winJson = JSON.parse(failWin.stdout.slice(failWin.stdout.indexOf("{")));
+      expect(winJson.ok).toBe(false);
+      expect(winJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
+        base: 1,
+        tolerance: 0,
+        platform: "win32",
+        base_source: "win32",
+        status: "regressed",
+        retried: true,
+      });
+      expect(readFileSync(baselinePath, "utf8")).toBe(baseline);
+    });
+  });
+
+  it("#385: --write updates only current platform cold_start_ms without clobbering other platforms or legacy fallback", () => {
+    withAttributionFixture((script, baselinePath, _original, root) => {
+      for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, "dist/bundle/bin.cjs"), 'console.log("fixture-version");');
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "x");
+      const darwinOrig = { value: 80, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" };
+      const linuxOrig = { value: 75, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" };
+      writeFileSync(
+        baselinePath,
+        JSON.stringify({
+          version: 1,
+          _note: "keep-note",
+          metrics: {
+            bundle_bytes: { value: 10 },
+            web_dist_bytes: { value: 1 },
+            cold_start_ms: {
+              value: 80,
+              measured_at: "2026-11-13T18:40:00.899Z",
+              method: "warm2-min7-retry-once",
+              by_platform: {
+                darwin: darwinOrig,
+                linux: linuxOrig,
+                win32: { value: 9999, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
+              },
+            },
+          },
+        }),
+      );
+
+      const r = run([script, "--write", "--platform", "win32", "--reason", "#385: relock win32 cold start", "--json"], { cwd: root });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      const written = JSON.parse(readFileSync(baselinePath, "utf8"));
+      expect(written.platform).toBe("win32");
+      expect(written._attribution).toBe("#385: relock win32 cold start");
+      expect(written._note).toBe("keep-note");
+      expect(written.metrics.cold_start_ms.value).toBe(80);
+      expect(written.metrics.cold_start_ms.by_platform.darwin).toEqual(darwinOrig);
+      expect(written.metrics.cold_start_ms.by_platform.linux).toEqual(linuxOrig);
+      expect(written.metrics.cold_start_ms.by_platform.win32.value).not.toBe(9999);
+      expect(written.metrics.cold_start_ms.by_platform.win32.method).toBe("warm2-min7-retry-once");
+
+      // Legacy baseline without by_platform: --write seeds by_platform[platform] while preserving legacy value
+      writeFileSync(
+        baselinePath,
+        JSON.stringify({
+          version: 1,
+          _note: "legacy-note",
+          metrics: {
+            bundle_bytes: { value: 10 },
+            web_dist_bytes: { value: 1 },
+            cold_start_ms: { value: 999, measured_at: "2026-11-13T18:40:00.899Z", method: "warm2-min7-retry-once" },
+          },
+        }),
+      );
+      const rLegacy = run([script, "--write", "--platform", "linux", "--reason", "#385: seed linux from legacy", "--json"], { cwd: root });
+      expect(rLegacy.status, rLegacy.stdout + rLegacy.stderr).toBe(0);
+      const legacyWritten = JSON.parse(readFileSync(baselinePath, "utf8"));
+      expect(legacyWritten.metrics.cold_start_ms.value).toBe(999);
+      expect(legacyWritten.metrics.cold_start_ms.by_platform.linux.value).toBeTypeOf("number");
+      expect(legacyWritten.metrics.cold_start_ms.by_platform.linux.value).not.toBe(999);
+      expect(legacyWritten._note).toBe("legacy-note");
+    });
+  });
+
+  it("#385: invalid --platform exits rc2 before touching bundle or baseline", () => {
+    withAttributionFixture((script, baselinePath, original) => {
+      for (const flags of [
+        ["--platform"],
+        ["--platform", "--json"],
+        ["--platform", ""],
+        ["--platform", "../escape"],
+        ["--platform", "__proto__"],
+        ["--platform", "constructor"],
+        ["--platform", "win32", "--platform", "linux"],
+      ]) {
+        const r = run([script, ...flags]);
+        expect(r.status, JSON.stringify(flags) + "\n" + r.stderr).toBe(2);
+        expect(r.stderr).toMatch(/--platform requires one valid platform name/);
+        expect(readFileSync(baselinePath, "utf8")).toBe(original);
+      }
+    });
+  });
 });
 
 describe("#96 G9 merge-check", () => {
