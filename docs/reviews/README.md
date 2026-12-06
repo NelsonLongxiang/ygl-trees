@@ -56,6 +56,7 @@
 
 | `sdk-transaction-receipt-adr.md`（提案） | #297 首片事务与持久请求收据 | SQLite封闭工件+关系+收据，规范intent与原子expected；unknown不重发外部动作、PG新写拒绝；对齐PR339提案，未实施 |
 | [adr-336-g7-sqlite-leg-timeouts.md](adr-336-g7-sqlite-leg-timeouts.md)（ADR方案，PROPOSED） | #336 G7 sqlite 腿 `unit` 段两类超时的分工与剩余范围 | 首片 #348、慢测 #357、第二片 #360 均已合入主干；剩余仅方向②（`plugin-args.spec.ts` 真实安装用例，耗时构成待取证）与③（`unit` 段 45 分钟上限，门禁参数待属主裁定）；本页仅设计，不改代码与参数 |
+| [202-durable-watcher-timeout-design.md](202-durable-watcher-timeout-design.md)（设计，PROPOSED） | #202 durable watcher 偶发 FAIL→PASS 投影超时 | 证据口径：截止前区分「提交未赶上」与「已提交但 settled 未返回」；不改判据、不猜根因；首片仅文档，实现片另行授权 |
 
 ## 与 plan 的关系
 
