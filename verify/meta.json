@@ -150,7 +150,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "30ea059915f92d6476bfe0cff362303c13d6b4847ee6991d6094872d56782e09",
+      "sha256": "0f2cdbe5ac6ceb55363e0462606b8059940eae095fa336012df7f68d110ecf78",
       "role": "gate"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "775bdaafec38942a810463206662efc6f7d993378691d325506a175836d12c6b",
+      "sha256": "74d95c6334463fa4c41d04bfcbaeb992c4e9b86fd15cecd8c1300da0925c0c73",
       "role": "gate"
     },
     {
@@ -1732,6 +1732,22 @@
       "reason": "PR #378 rework: preventive scope, --warn-only pre-install, 259 usable MAX_PATH, full .pnpm scan",
       "actor": "longxiang",
       "at": "2026-12-06T19:42:08.919Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "30ea059915f92d6476bfe0cff362303c13d6b4847ee6991d6094872d56782e09",
+      "new_sha256": "0f2cdbe5ac6ceb55363e0462606b8059940eae095fa336012df7f68d110ecf78",
+      "reason": "#178: export sanitizeG8Env, needsCmdShim, and hashFileSha256 for G8 step isolation and Windows shim dispatch",
+      "actor": "longxiang",
+      "at": "2026-12-06T21:20:32.355Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "775bdaafec38942a810463206662efc6f7d993378691d325506a175836d12c6b",
+      "new_sha256": "74d95c6334463fa4c41d04bfcbaeb992c4e9b86fd15cecd8c1300da0925c0c73",
+      "reason": "#178: sanitize env on all G8 steps (prevent YGL_DB_URL/YGL_HOME/B8 leaks), init isolated verify-home, restrict Windows cmd /c to batch shims, add --record and bin sha256 diagnostics",
+      "actor": "longxiang",
+      "at": "2026-12-06T21:20:32.395Z"
     }
   ],
   "kind": "engine",
