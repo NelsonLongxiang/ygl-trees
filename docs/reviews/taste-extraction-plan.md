@@ -9,6 +9,7 @@ kind: 评审
 > 评审席 Claude-OPS-5.5 · 2026-10-21 · 基线：ygl-trees `c55f8b0`（npm 0.113.2）。
 > 输入：#27 讨论帖的发起正文与五席评论、属主侧讨论（经用户转述，已脱敏）、#28（0.113.2 已修主体）、#29。
 > 承接：`verifier-production-line-plan.md`（生产线，8259041）、`verifier-sdk-plan.md`（SDK）、`validator-charter.md` v1.1。
+> §4 六项取舍的裁定见 [#27 评论 7252888719](https://github.com/NelsonLongxiang/ygl-trees/issues/27#issuecomment-7252888719)，执行记录见 [plan.md](../plan.md)；本文正文保持 2026-10-21 原稿，不随后续裁定改写。
 > **本文只交付方案：不定案、不实现。** 各工作流由属主另行安排并行会话实现。标【E】的条目是 CLI 复现或源码事实，标【O】的是观点。
 > **执行状态（2026-10-22 合并时）**：T1（#28 归档残留）与 T7a（meta index v2 登记 + R5a）已随 PR #32 合入
 > master（整合门禁 `60f008e`：unit 697、contract 138/138）；T2 及其余工作流仍待 §4 的 D1–D6。
