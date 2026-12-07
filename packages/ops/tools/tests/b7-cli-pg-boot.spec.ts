@@ -112,6 +112,46 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     }
   });
 
+  it("W1-C1: config list/get/set/reset enter PG business path (session gate, preflight rc2, masked rc1, no SQLite fallback)", () => {
+    const noSessHome = join(HOME, "cfg-no-sess");
+    const rNoSess = run(["config", "list", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    // Invalid usage / key / value must return rc=2 before attempting PG connection
+    const badHome = join(HOME, "cfg-bad");
+    for (const argv of [
+      ["config", "get", "no.such.key", "--json"],
+      ["config", "set", "eval.pass_threshold", "2", "--json"],
+      ["config", "reset", "no.such.key", "--json"],
+      ["config", "bogus", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: badHome, YGL_DB_URL: PG, YGL_SESSION: "w1-c1", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(badHome, "ygl-trees.db"))).toBe(false);
+
+    // Valid config commands enter PG path (rc=1 unreachable port 1, password masked, not allowlist-refused)
+    const connHome = join(HOME, "cfg-conn");
+    for (const argv of [
+      ["config", "--json"],
+      ["config", "list", "--json"],
+      ["config", "get", "search.limit", "--json"],
+      ["config", "set", "search.limit", "25", "--json"],
+      ["config", "reset", "search.limit", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "w1-c1", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(1);
+      expect(JSON.parse(r.out).error).not.toContain("needs the SQLite workspace face");
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("db stats in PG mode → pg connection error (not sqlite no-database)", () => {
     const r = run(["db", "stats", "--json"], { YGL_DB_URL: PG });
     expect(r.rc).toBe(1);
