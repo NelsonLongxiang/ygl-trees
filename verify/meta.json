@@ -1801,7 +1801,8 @@
     "591755c2*->7b367f41*",
     "d7f30d3b*->c86678d5*",
     "6e3a2fad*->32da67dc*",
-    "ad992cde*->64ab6d8d*"
+    "ad992cde*->64ab6d8d*",
+    "6889a20bb956557125d48bba30b9c32cec335ad96e28f5dc1731929ee3190671->ca724fec017ef265a420d5cc981a08a7438fb20f4ab3a1b4e417685168a66b12@c3ef50d6"
   ],
   "reregistration_genesis": {
     "scripts/contract-audit.sh": "6d575bf62d250fcaecec795a17a81bad188a5e2903279b619d14af397e8f0ce4",
@@ -1842,6 +1843,11 @@
       "what": "seeded entries carried hand-set timestamps (03:00/03:05) later than real entries added before them",
       "fix": "rewrote at to 2026-10-22T00:40:0x (before the real 00:41 entries) so per-path at is monotonic; shas/reasons untouched",
       "at": "2026-10-25T08:38:14.373Z"
+    },
+    {
+      "what": "#395 (c3ef50d6) rewrote scripts/readme-count.mjs (6889a20b→ca724fec) without updating verify/meta.json in the same commit; #396 (03cc37e) reregistered the sha256 in a follow-up commit, triggering #92 same-commit ledger verification",
+      "fix": "pinned the exact 64-hex pair 6889a20b…->ca724fec…@c3ef50d6 in reregistration_baseline without relaxing scripts/meta-tooling.mjs enforcement rules",
+      "at": "2026-12-07T02:55:00.000Z"
     }
   ],
   "actor_required_from": "2026-10-25T00:00:00.000Z",
