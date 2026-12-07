@@ -67,6 +67,13 @@ if ! node scripts/check-win-path.mjs; then
 fi
 
 
+# Worktrees/clone-push hygiene (#421): git exports GIT_DIR (and friends) to this hook;
+# child git commands in tests (fixture git init / guards) inherit it and get hijacked to
+# this repo's gitdir instead of their own fixture dir - rc=128 'must be run in a work tree'.
+# G9 ancestor guard above already ran, so dropping these here is safe; regular clones
+# (GIT_DIR=.git) are unaffected either way.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 echo "pre-push gate: pnpm test (unit + build + demo)"
 if ! pnpm test; then
   echo
