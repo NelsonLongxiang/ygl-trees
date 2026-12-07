@@ -36,11 +36,30 @@ import type { Ctx } from "../../../core/database/src/types";
 import { emitJson, bad, C, head, out, paint, table } from "../../../core/text/src/fmt";
 import { dropFromListIndex } from "./verify-list-index";
 
-export const PRUNE_FLAGS = ["keep-last", "keep-flips", "keep-runs-in", "min-age-minutes", "repo", "apply"];
-export const USAGE_PRUNE = "usage: verify prune [--repo <verifier-repo>]... [--keep-last N] [--keep-flips N] [--keep-runs-in <file|dir>]... [--min-age-minutes M] [--apply]";
+export const PRUNE_FLAGS = ["keep-last", "keep-flips", "keep-runs-in", "min-age-minutes", "repo", "apply", "check-budget", "max-reports", "max-bytes"];
+export const USAGE_PRUNE = "usage: verify prune [--repo <verifier-repo>]... [--keep-last N] [--keep-flips N] [--keep-runs-in <file|dir>]... [--min-age-minutes M] [--apply] | --check-budget [--repo <verifier-repo>]... [--max-reports N] [--max-bytes B]";
 export const PRUNE_DEFAULTS = { keepLast: 10, keepFlips: 10, minAgeMinutes: 60 };
+/** #259 C3: fleet storage leaf defaults — 2,000 report files and 1 GiB verify/ root. */
+export const STORAGE_BUDGET_DEFAULTS = { maxReports: 2000, maxBytes: 1024 ** 3 } as const;
 export const KEEP_REASONS = ["recent", "flip", "first", "pinned", "cited", "young", "unreadable"] as const;
 export type KeepReason = (typeof KEEP_REASONS)[number];
+
+export type StorageBreach = "reports_files" | "verify_bytes";
+
+export interface StorageBudgetResult {
+  member: string;
+  repo?: string;
+  root: string;
+  reports_files: number;
+  archives_files: number;
+  verify_bytes: number;
+  prune_log_entries: number;
+  last_pruned_at: string | null;
+  budget: { max_reports: number; max_bytes: number };
+  over_budget: boolean;
+  breaches: StorageBreach[];
+  verdict: "PASS" | "FAIL";
+}
 
 export interface PruneOptions {
   keepLast: number;
@@ -65,15 +84,35 @@ const list = (v: unknown): unknown[] => (v === undefined ? [] : Array.isArray(v)
 /** Flag checks only; the one filesystem touch is that each --keep-runs-in path exists — a mistyped pin would
  *  otherwise drop its runs silently, so it is a usage error (rc=2), refused before the verify root is read. */
 export function prunePreflight(flags: Record<string, unknown>): string | null {
-  for (const [flag, min] of [["keep-last", 1], ["keep-flips", 0], ["min-age-minutes", 0]] as const) {
-    const v = flags[flag];
-    if (v === undefined) continue;
-    if (typeof v !== "string" || !/^\d{1,6}$/.test(v) || Number(v) < min) return `--${flag} needs an integer ≥ ${min} (got ${JSON.stringify(v)}) — ${USAGE_PRUNE}`;
+  if (flags["check-budget"] !== undefined && flags["check-budget"] !== true) {
+    return `--check-budget takes no value — ${USAGE_PRUNE}`;
   }
-  if (flags.apply !== undefined && flags.apply !== true) return `--apply takes no value — ${USAGE_PRUNE}`;
-  for (const pin of list(flags["keep-runs-in"])) {
-    if (typeof pin !== "string" || !pin.trim()) return `--keep-runs-in needs a file or folder path — ${USAGE_PRUNE}`;
-    if (!existsSync(pin)) return `--keep-runs-in path not found: ${pin} (a missing pin would drop the runs it names)`;
+  const checkBudget = flags["check-budget"] === true;
+  if (checkBudget) {
+    for (const conflict of ["apply", "keep-last", "keep-flips", "keep-runs-in", "min-age-minutes"] as const) {
+      if (flags[conflict] !== undefined) return `--${conflict} cannot be combined with --check-budget — ${USAGE_PRUNE}`;
+    }
+    for (const [flag, re] of [["max-reports", /^[1-9]\d{0,9}$/], ["max-bytes", /^[1-9]\d{0,14}$/]] as const) {
+      const v = flags[flag];
+      if (v === undefined) continue;
+      if (typeof v !== "string" || !re.test(v) || !Number.isSafeInteger(Number(v))) {
+        return `--${flag} needs a positive integer ≥ 1 (got ${JSON.stringify(v)}) — ${USAGE_PRUNE}`;
+      }
+    }
+  } else {
+    for (const flag of ["max-reports", "max-bytes"] as const) {
+      if (flags[flag] !== undefined) return `--${flag} only applies with --check-budget — ${USAGE_PRUNE}`;
+    }
+    for (const [flag, min] of [["keep-last", 1], ["keep-flips", 0], ["min-age-minutes", 0]] as const) {
+      const v = flags[flag];
+      if (v === undefined) continue;
+      if (typeof v !== "string" || !/^\d{1,6}$/.test(v) || Number(v) < min) return `--${flag} needs an integer ≥ ${min} (got ${JSON.stringify(v)}) — ${USAGE_PRUNE}`;
+    }
+    if (flags.apply !== undefined && flags.apply !== true) return `--apply takes no value — ${USAGE_PRUNE}`;
+    for (const pin of list(flags["keep-runs-in"])) {
+      if (typeof pin !== "string" || !pin.trim()) return `--keep-runs-in needs a file or folder path — ${USAGE_PRUNE}`;
+      if (!existsSync(pin)) return `--keep-runs-in path not found: ${pin} (a missing pin would drop the runs it names)`;
+    }
   }
   for (const repo of list(flags.repo)) {
     if (typeof repo !== "string" || !repo.trim()) return `--repo needs a verifier repository path — ${USAGE_PRUNE}`;
@@ -603,14 +642,145 @@ export function registryPins(home: string): string[] {
 
 const gib = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
 
-/** `verify prune` (#222). Runs before the CLI boots a workspace: no database is opened, created or migrated. Without
- *  --repo it prunes `<home>/verify` and pins the registry's run ids; with --repo it prunes each verifier repository,
- *  planning every target before anything is deleted. A dry run unless --apply. */
+/** Count direct regular files in `dir` without following symlinks. */
+function countRegularFiles(dir: string): number {
+  if (!existsSync(dir)) return 0;
+  let count = 0;
+  for (const name of readdirSync(dir)) {
+    try {
+      if (lstatSync(join(dir, name)).isFile()) count++;
+    } catch { /* ignore vanished entry */ }
+  }
+  return count;
+}
+
+/** Recursively sum regular file bytes under `dir` without following symlinks (prevents loops / escapes). */
+function sumRegularBytes(dir: string): number {
+  if (!existsSync(dir)) return 0;
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    let entries: string[];
+    try {
+      entries = readdirSync(cur);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const full = join(cur, name);
+      try {
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) stack.push(full);
+        else if (st.isFile()) total += st.size;
+      } catch { /* ignore vanished entry */ }
+    }
+  }
+  return total;
+}
+
+/** Read-only summary of `prune-log.jsonl` inside a verify root. */
+function readPruneLogSummary(root: string): { entries: number; lastAt: string | null } {
+  const file = join(root, "prune-log.jsonl");
+  if (!existsSync(file)) return { entries: 0, lastAt: null };
+  try {
+    const lines = readFileSync(file, "utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return { entries: 0, lastAt: null };
+    let lastAt: string | null = null;
+    try {
+      const parsed = JSON.parse(lines[lines.length - 1]);
+      if (typeof parsed?.at === "string" && parsed.at) lastAt = parsed.at;
+    } catch { /* leave lastAt null on malformed tail line */ }
+    return { entries: lines.length, lastAt };
+  } catch {
+    return { entries: 0, lastAt: null };
+  }
+}
+
+/** #259 C3/D3: pure read-only storage budget measurement for one verify root (`reports/` count + `verify/` bytes). */
+export function measureVerifyStorage(
+  root: string,
+  opts: { maxReports?: number; maxBytes?: number; repo?: string | null } = {}
+): StorageBudgetResult {
+  const maxReports = opts.maxReports ?? STORAGE_BUDGET_DEFAULTS.maxReports;
+  const maxBytes = opts.maxBytes ?? STORAGE_BUDGET_DEFAULTS.maxBytes;
+  const absRoot = resolve(root);
+  const absRepo = opts.repo ? resolve(opts.repo) : null;
+  const member = absRepo ? basename(absRepo) : basename(resolve(absRoot, ".."));
+  const reports_files = countRegularFiles(join(absRoot, "reports"));
+  const archives_files = countRegularFiles(join(absRoot, "archives"));
+  const verify_bytes = sumRegularBytes(absRoot);
+  const log = readPruneLogSummary(absRoot);
+  const breaches: StorageBreach[] = [];
+  if (reports_files > maxReports) breaches.push("reports_files");
+  if (verify_bytes > maxBytes) breaches.push("verify_bytes");
+  const over_budget = breaches.length > 0;
+  return {
+    member,
+    ...(absRepo ? { repo: absRepo } : {}),
+    root: absRoot,
+    reports_files,
+    archives_files,
+    verify_bytes,
+    prune_log_entries: log.entries,
+    last_pruned_at: log.lastAt,
+    budget: { max_reports: maxReports, max_bytes: maxBytes },
+    over_budget,
+    breaches,
+    verdict: over_budget ? "FAIL" : "PASS",
+  };
+}
+
+/** `verify prune` (#222 / #259 C3). Runs before the CLI boots a workspace: no database is opened, created or migrated.
+ *  With `--check-budget`, runs a pure read-only storage budget audit (no files deleted; rc=0 PASS, rc=1 FAIL).
+ *  Without `--repo` it targets `<home>/verify`; with `--repo` it targets each verifier repository. */
 export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: Record<string, unknown>): number {
   const usage = rest.length ? `verify prune takes no positional arguments (got ${rest.join(" ")})` : prunePreflight(flags);
   if (usage) {
     bad(ctx, usage);
     return 2;
+  }
+  if (flags["check-budget"] === true) {
+    const maxReports = flags["max-reports"] === undefined ? STORAGE_BUDGET_DEFAULTS.maxReports : Number(flags["max-reports"]);
+    const maxBytes = flags["max-bytes"] === undefined ? STORAGE_BUDGET_DEFAULTS.maxBytes : Number(flags["max-bytes"]);
+    const repos = list(flags.repo).map((p) => resolve(String(p)));
+    const results: StorageBudgetResult[] = repos.length
+      ? repos.map((repo) => measureVerifyStorage(join(repo, "state", "home", "verify"), { maxReports, maxBytes, repo }))
+      : [measureVerifyStorage(join(home, "verify"), { maxReports, maxBytes })];
+    const over_budget_members = results.filter((r) => r.over_budget).map((r) => r.member);
+    const overall: "PASS" | "FAIL" = over_budget_members.length ? "FAIL" : "PASS";
+    const totals = {
+      reports_files: results.reduce((n, r) => n + r.reports_files, 0),
+      archives_files: results.reduce((n, r) => n + r.archives_files, 0),
+      verify_bytes: results.reduce((n, r) => n + r.verify_bytes, 0),
+    };
+    if (ctx.json) {
+      const body = repos.length
+        ? { mode: "check-budget", overall, budget: { max_reports: maxReports, max_bytes: maxBytes }, over_budget_members, totals, repos: results }
+        : { mode: "check-budget", overall, ...results[0] };
+      emitJson(ctx, body, 2);
+      return overall === "PASS" ? 0 : 1;
+    }
+    head(ctx, `Verify storage budget (${overall} · max ${maxReports} reports · ${gib(maxBytes)})`);
+    table(
+      ctx,
+      results.map((r) => ({
+        member: r.member,
+        reports: String(r.reports_files),
+        archives: String(r.archives_files),
+        size: gib(r.verify_bytes),
+        prunes: String(r.prune_log_entries),
+        verdict: r.verdict,
+        breaches: r.breaches.join(",") || "—",
+      })),
+      ["member", "reports", "archives", "size", "prunes", "verdict", "breaches"],
+      ["member", "reports", "archives", "size", "prunes", "verdict", "breaches"]
+    );
+    if (over_budget_members.length) {
+      out(ctx, paint(C.red, `  ✗ over budget: ${over_budget_members.join(", ")}`, ctx.color));
+    }
+    return overall === "PASS" ? 0 : 1;
   }
   const opts = parsePruneOptions(flags);
   type Target = { repo: string | null; plan: PrunePlan; history: HistoryPlan | null };
