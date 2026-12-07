@@ -30,6 +30,15 @@ export const WIN_MAX_USABLE_PATH = WIN_MAX_PATH - 1; // 259
 /** Conservative pre-install relative path budget under node_modules/.pnpm (separator included). */
 export const DEFAULT_PNPM_REL_BUDGET = 165;
 export const DEFAULT_MAX_SAFE_ROOT_LEN = WIN_MAX_USABLE_PATH - DEFAULT_PNPM_REL_BUDGET; // 94
+/**
+ * #377 Windows controlled observations (LongPathsEnabled=1 + core.longpaths=true):
+ * vitest/dist/chunks/index.*.js adds 148 chars relative to clone root (213-65=148, 313-165=148, separator included).
+ * Measured points: imported chunk 213 chars passed, 313 chars failed with ERR_PACKAGE_IMPORT_NOT_DEFINED (#module-evaluator)
+ * (#377 comment 7473808863); dist/chunks dir <=239 passed, 291 failed (#377 comment 7469299855).
+ * The 259-char bound is a conservative MAX_PATH-derived threshold (the 213..313 interval was not finely bisected).
+ */
+export const DEFAULT_VITEST_REL_BUDGET = 148;
+export const DEFAULT_MAX_SAFE_VITEST_ROOT_LEN = WIN_MAX_USABLE_PATH - DEFAULT_VITEST_REL_BUDGET; // 111
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -87,20 +96,57 @@ export function measurePnpmStoreMaxRelLen(rootDir) {
   return maxLen;
 }
 
-/** Pure evaluation of whether a clone root stays within Win32 usable MAX_PATH (259 chars, < 260). */
+/**
+ * #377: Measure the longest vitest startup entry chunk (`vitest/dist/chunks/index*.{js,mjs}`)
+ * relative to rootDir under `node_modules/.pnpm/vitest@*` if installed.
+ * Ignores non-runtime `.d.ts` declarations and unrelated longer chunks so installed checkouts
+ * stay aligned with the #377 entry budget (148 chars / safe root <= 111 chars) while still
+ * catching deeper `.pnpm/vitest@<hash>/.../dist/chunks/index*.js` layouts.
+ */
+export function measureVitestPnpmMaxRelLen(rootDir) {
+  const pnpmDir = join(rootDir, "node_modules", ".pnpm");
+  if (!existsSync(pnpmDir)) return 0;
+  let maxLen = 0;
+  let topEntries;
+  try { topEntries = readdirSync(pnpmDir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of topEntries) {
+    if (!e.isDirectory() || e.isSymbolicLink() || !e.name.startsWith("vitest@")) continue;
+    const chunksDir = join(pnpmDir, e.name, "node_modules", "vitest", "dist", "chunks");
+    if (!existsSync(chunksDir)) continue;
+    let files;
+    try { files = readdirSync(chunksDir, { withFileTypes: true }); } catch { continue; }
+    for (const f of files) {
+      if (f.isSymbolicLink() || !f.isFile()) continue;
+      if (!/^index(?:\.[^.]+)*\.m?js$/i.test(f.name)) continue;
+      const len = relative(rootDir, join(chunksDir, f.name)).length;
+      if (len > maxLen) maxLen = len;
+    }
+  }
+  return maxLen;
+}
+
+/** Pure evaluation of whether a clone root stays within Win32 usable MAX_PATH (259 chars, < 260) and #377 vitest subpath budget. */
 export function evaluateWinClonePath({
   root = DEFAULT_ROOT,
   platform = process.platform,
   longPathsEnabled = null,
   measuredPnpmRelLen = 0,
+  measuredVitestRelLen = 0,
   allowLongPathEnv = false,
   warnOnly = false,
 } = {}) {
   const normalizedRoot = String(root || "").replace(/[\\/]+$/, "") || String(root || "");
   const rootLen = normalizedRoot.length;
+  const vitestRelBudget = Math.max(
+    DEFAULT_VITEST_REL_BUDGET,
+    measuredVitestRelLen > 0 ? measuredVitestRelLen + 1 : 0
+  );
+  const maxSafeVitestRootLen = Math.max(0, WIN_MAX_USABLE_PATH - vitestRelBudget);
+  const projectedVitestPath = rootLen + vitestRelBudget;
   const pnpmRelBudget = Math.max(
     DEFAULT_PNPM_REL_BUDGET,
-    measuredPnpmRelLen > 0 ? measuredPnpmRelLen + 1 : 0
+    measuredPnpmRelLen > 0 ? measuredPnpmRelLen + 1 : 0,
+    vitestRelBudget
   );
   const maxSafeRootLen = Math.max(0, WIN_MAX_USABLE_PATH - pnpmRelBudget);
   const projectedMaxPath = rootLen + pnpmRelBudget;
@@ -113,6 +159,9 @@ export function evaluateWinClonePath({
     pnpm_rel_budget: pnpmRelBudget,
     max_safe_root_len: maxSafeRootLen,
     projected_max_path: projectedMaxPath,
+    vitest_rel_budget: vitestRelBudget,
+    max_safe_vitest_root_len: maxSafeVitestRootLen,
+    projected_vitest_path: projectedVitestPath,
     long_paths_enabled: longPathsEnabled,
     bypass: false,
     warned: false,
@@ -125,7 +174,16 @@ export function evaluateWinClonePath({
     return { ok: true, skipped: false, reason: "within_max_path", ...base };
   }
   if (longPathsEnabled === true) {
-    return { ok: true, skipped: false, reason: "long_paths_enabled", ...base };
+    if (projectedVitestPath <= WIN_MAX_USABLE_PATH) {
+      return { ok: true, skipped: false, reason: "long_paths_enabled", ...base };
+    }
+    if (allowLongPathEnv === true) {
+      return { ok: true, skipped: false, reason: "env_bypass", ...base, bypass: true };
+    }
+    if (warnOnly === true) {
+      return { ok: true, skipped: false, reason: "win_vitest_path_warn", ...base, warned: true };
+    }
+    return { ok: false, skipped: false, reason: "win_vitest_path_exceeded", ...base };
   }
   if (allowLongPathEnv === true) {
     return { ok: true, skipped: false, reason: "env_bypass", ...base, bypass: true };
@@ -138,8 +196,18 @@ export function evaluateWinClonePath({
 
 /** Actionable human-readable diagnostic (read-only guidance; never modifies system settings). */
 export function formatWinPathAdvice(res) {
-  const lpState = res.long_paths_enabled === false ? "disabled (0)" : "unverified/disabled";
   const prefix = res.warned ? "check-win-path (warning):" : "check-win-path:";
+  if (res.reason === "win_vitest_path_exceeded" || res.reason === "win_vitest_path_warn") {
+    return [
+      `${prefix} clone root path exceeds conservative Windows vitest subpath bound (${res.max_usable_path} chars, derived from MAX_PATH; #377 observed ERR_PACKAGE_IMPORT_NOT_DEFINED #module-evaluator at 313 chars vs ok at 213 chars even with LongPathsEnabled=1, interval untested).`,
+      `  root:                  ${res.root} (${res.root_len} chars; conservative limit <= ${res.max_safe_vitest_root_len} chars for vitest)`,
+      `  projected vitest path: ${res.projected_vitest_path} chars (exceeds conservative bound ${res.max_usable_path} by ${res.projected_vitest_path - res.max_usable_path} chars)`,
+      `  LongPathsEnabled:      enabled (1) — did NOT prevent #377 vitest #module-evaluator failure on a 165-char clone root (read-only check; system settings were NOT modified)`,
+      `  fix:                   Clone or create your worktree under a shorter root (<= ${res.max_safe_vitest_root_len} chars), e.g. C:\\ygl or D:\\work\\ygl`,
+      `  deliberate bypass:     YGL_ALLOW_LONG_WIN_PATH=1`,
+    ].join("\n");
+  }
+  const lpState = res.long_paths_enabled === false ? "disabled (0)" : "unverified/disabled";
   return [
     `${prefix} clone root path may exceed Windows usable MAX_PATH (${res.max_usable_path} chars; Win32 MAX_PATH=${res.max_path} includes NUL).`,
     `  root:                ${res.root} (${res.root_len} chars; recommended <= ${res.max_safe_root_len} chars)`,
@@ -149,7 +217,7 @@ export function formatWinPathAdvice(res) {
     `  fix (choose one):`,
     `    1. Clone or create your worktree under a shorter root (<= ${res.max_safe_root_len} chars), e.g. C:\\ygl or D:\\work\\ygl`,
     `    2. Enable Windows Long Paths (HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled = 1`,
-    `       plus \`git config --global core.longpaths true\`), then open a new shell.`,
+    `       plus \`git config --global core.longpaths true\`), then open a new shell (only covers roots <= ${res.max_safe_vitest_root_len} chars).`,
     `  deliberate bypass:   YGL_ALLOW_LONG_WIN_PATH=1`,
   ].join("\n");
 }
@@ -189,12 +257,14 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
   }
   const { opts } = parsed;
   const measured = opts.platform === "win32" && existsSync(opts.root) ? measurePnpmStoreMaxRelLen(opts.root) : 0;
+  const measuredVitest = opts.platform === "win32" && existsSync(opts.root) ? measureVitestPnpmMaxRelLen(opts.root) : 0;
   // Only query registry on real win32 when root actually exceeds budget and no test override was given.
   const preCheck = evaluateWinClonePath({
     root: opts.root,
     platform: opts.platform,
     longPathsEnabled: opts.longPathsOverride ?? null,
     measuredPnpmRelLen: measured,
+    measuredVitestRelLen: measuredVitest,
     allowLongPathEnv: process.env.YGL_ALLOW_LONG_WIN_PATH === "1",
     warnOnly: opts.warnOnly,
   });
@@ -211,6 +281,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
       platform: opts.platform,
       longPathsEnabled: regVal,
       measuredPnpmRelLen: measured,
+      measuredVitestRelLen: measuredVitest,
       allowLongPathEnv: process.env.YGL_ALLOW_LONG_WIN_PATH === "1",
       warnOnly: opts.warnOnly,
     });
