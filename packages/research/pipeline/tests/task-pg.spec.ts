@@ -15,6 +15,10 @@ import { DB } from "../../../core/database/src/db";
 import { pgTargetHash, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { createWorkspaceOrmFixture } from "../../../../tests/support/workspace-orm";
 import { PgWriteError, projectCreate, taskAdd, taskAssign, taskCancel, taskSetStatus } from "../src/writes";
+import { run as produceRun } from "../../produce/src/produce-cmds";
+import { AsyncResearchStore } from "../src/async-store";
+import { Store } from "../src/reads";
+import { taskJobPreflight } from "../src/lifecycle";
 
 interface MockPgState {
   url: string;
@@ -183,5 +187,167 @@ describe("#176 W1-K1: task lifecycle writes (SQLite + PG dialect contract)", () 
     const noSess = makeMockPg(state);
     await expect(taskAdd(noSess.ds, "p1", "blocked")).rejects.toThrow(/YGL_SESSION/);
     expect(noSess.executed.some((e) => e.sql.startsWith("INSERT"))).toBe(false);
+  });
+
+  it("#176 W1-K2: task stale PG vs SQLite golden parity (project scope, --all, config override, flag override, seq-ordered last_actor, masked PG error)", async () => {
+    const file = join(dir, "stale.db");
+    const db = new DB(file, { lock: false });
+    const DAY = 86_400_000;
+    const oldDoing = new Date(Date.now() - 20 * DAY).toISOString();
+    const oldTodo = new Date(Date.now() - 35 * DAY).toISOString();
+    const freshTodo = new Date(Date.now() - 2 * DAY).toISOString();
+    const legacyCreated = new Date(Date.now() - 40 * DAY).toISOString();
+    try {
+      db.run("INSERT INTO projects(id,name,status,created,updated) VALUES(?,?,?,?,?)", ["p1", "alpha", "active", oldDoing, oldDoing]);
+      db.run("INSERT INTO projects(id,name,status,created,updated) VALUES(?,?,?,?,?)", ["p2", "beta", "active", oldDoing, oldDoing]);
+      db.run("INSERT INTO projects(id,name,status,created,updated) VALUES(?,?,?,?,?)", ["p3", "old-arch", "archived", oldDoing, oldDoing]);
+      const seedTasks = [
+        { id: "t-doing", project_id: "p1", title: "Stuck doing", created: oldDoing, meta: JSON.stringify({ status: "doing", owner: "alice", status_at: oldDoing }) },
+        { id: "t-todo", project_id: "p1", title: "Stuck todo", created: oldTodo, meta: JSON.stringify({ status: "todo", owner: "", status_at: oldTodo }) },
+        { id: "t-fresh", project_id: "p1", title: "Fresh todo", created: freshTodo, meta: JSON.stringify({ status: "todo", owner: "bob", status_at: freshTodo }) },
+        { id: "t-done", project_id: "p1", title: "Done old", created: oldTodo, meta: JSON.stringify({ status: "done", owner: "carol", status_at: oldTodo, done_at: oldTodo }) },
+        { id: "t-other", project_id: "p2", title: "Legacy other", created: legacyCreated, meta: JSON.stringify({ status: "todo", owner: "" }) },
+      ];
+      for (const t of seedTasks) {
+        db.run("INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,updated,meta) VALUES(?,?,'task',?,'md','',1,?,?,?)",
+          [t.id, t.project_id, t.title, t.created, t.created, t.meta]);
+      }
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e1", oldTodo, "first-seat", "task.add", "task", "t-todo", "", "info", 1]);
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e2", oldTodo, "latest-seat", "task.note", "task", "t-todo", "", "info", 2]);
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e3", legacyCreated, "legacy-seat", "task.add", "task", "t-other", "", "info", null]);
+
+      const pgConfig = new Map<string, string>();
+      const pgQueries: Array<{ sql: string; params: unknown[] }> = [];
+      let failPg = false;
+      const pgEvents = [
+        { id: "e1", ts: oldTodo, actor: "first-seat", entity_id: "t-todo", seq: 1 },
+        { id: "e2", ts: oldTodo, actor: "latest-seat", entity_id: "t-todo", seq: 2 },
+        { id: "e3", ts: legacyCreated, actor: "legacy-seat", entity_id: "t-other", seq: null },
+      ];
+      const pgProjects = [
+        { id: "p1", name: "alpha", status: "active" },
+        { id: "p2", name: "beta", status: "active" },
+        { id: "p3", name: "old-arch", status: "archived" },
+      ];
+      const runCmd = async (backend: "sqlite" | "pg", flags: Record<string, any>) => {
+        let emitted: any = null;
+        let errText = "";
+        const ctx: any = {
+          json: true, color: false, quiet: false,
+          emitJson: (p: unknown) => { emitted = p; },
+          failJson: (m: string) => { errText = m; },
+        };
+        const args = { _: ["task", "stale"], flags };
+        const env: any = backend === "sqlite"
+          ? { ctx, db, store: new Store(db), asyncStore: new AsyncResearchStore(db), args, home: dir, group: "task" }
+          : {
+              ctx, db: null, store: null, pgUrl: "postgres://user:topsecret@127.0.0.1:5432/ygl",
+              args, home: dir, group: "task",
+              asyncStore: {
+                async pgProjectSelection(flag?: string) { return flag ? { name: flag, source: "flag" } : { name: "alpha", source: "session" }; },
+                async projectByName(name: string) { return pgProjects.find((p) => p.name === name) || null; },
+                async projectList() { return pgProjects; },
+                async configValue(key: string, fallback: string) {
+                  pgQueries.push({ sql: "SELECT value FROM config WHERE key=?", params: [key] });
+                  if (failPg) throw new Error("postgres://user:topsecret@127.0.0.1:5432/ygl connection dropped");
+                  return pgConfig.get(key) || fallback;
+                },
+                async query(sql: string, params: unknown[] = []) {
+                  pgQueries.push({ sql, params });
+                  if (failPg) throw new Error("postgres://user:topsecret@127.0.0.1:5432/ygl connection dropped");
+                  if (sql.includes("WHERE project_id=? AND kind='task'")) {
+                    return seedTasks.filter((t) => t.project_id === params[0]);
+                  }
+                  if (sql.includes("WHERE kind='task'")) return seedTasks;
+                  throw new Error("unexpected PG query: " + sql);
+                },
+                async queryOne(sql: string, params: unknown[] = []) {
+                  pgQueries.push({ sql, params });
+                  if (failPg) throw new Error("postgres://user:topsecret@127.0.0.1:5432/ygl connection dropped");
+                  if (sql.includes("FROM events WHERE entity_id=?")) {
+                    expect(sql).not.toMatch(/\browid\b/i);
+                    expect(sql).toContain("seq DESC NULLS LAST");
+                    const rows = pgEvents
+                      .filter((e) => e.entity_id === params[0])
+                      .sort((a, b) => {
+                        if (a.seq === null && b.seq === null) return b.ts.localeCompare(a.ts) || b.id.localeCompare(a.id);
+                        if (a.seq === null) return 1;
+                        if (b.seq === null) return -1;
+                        return b.seq - a.seq || b.ts.localeCompare(a.ts) || b.id.localeCompare(a.id);
+                      });
+                    return rows[0] ? { actor: rows[0].actor } : null;
+                  }
+                  throw new Error("unexpected PG queryOne: " + sql);
+                },
+              },
+            };
+        const rc = await produceRun(env, "stale", [], args);
+        return { rc, emitted, errText };
+      };
+
+      // 1. Default thresholds (14d doing / 30d todo) — single project golden parity
+      const sqProj = await runCmd("sqlite", { p: "alpha" });
+      const pgProj = await runCmd("pg", { p: "alpha" });
+      expect(sqProj.rc).toBe(0);
+      expect(pgProj.rc).toBe(0);
+      expect(pgProj.emitted).toEqual(sqProj.emitted);
+      expect(pgProj.emitted.map((r: any) => [r.id, r.last_actor])).toEqual([
+        ["t-todo", "latest-seat"],
+        ["t-doing", ""],
+      ]);
+
+      // 2. --all spans multiple projects without project selection — golden parity + legacy status_at_source=created
+      const sqAll = await runCmd("sqlite", { all: true });
+      const pgAll = await runCmd("pg", { all: true });
+      expect(sqAll.rc).toBe(0);
+      expect(pgAll.rc).toBe(0);
+      expect(pgAll.emitted).toEqual(sqAll.emitted);
+      expect(pgAll.emitted.map((r: any) => [r.id, r.status_at_source, r.last_actor])).toEqual([
+        ["t-other", "created", "legacy-seat"],
+        ["t-todo", "status_at", "latest-seat"],
+        ["t-doing", "status_at", ""],
+      ]);
+
+      // 3. PG config override (task.stale_doing_days=25 excludes t-doing; task.stale_todo_days=1 includes t-fresh)
+      db.run("INSERT OR REPLACE INTO config(key,value,note,updated) VALUES('task.stale_doing_days','25','',?)", [oldDoing]);
+      db.run("INSERT OR REPLACE INTO config(key,value,note,updated) VALUES('task.stale_todo_days','1','',?)", [oldDoing]);
+      pgConfig.set("task.stale_doing_days", "25");
+      pgConfig.set("task.stale_todo_days", "1");
+      const sqCfg = await runCmd("sqlite", { p: "alpha" });
+      const pgCfg = await runCmd("pg", { p: "alpha" });
+      expect(pgCfg.rc).toBe(0);
+      expect(pgCfg.emitted).toEqual(sqCfg.emitted);
+      expect(pgCfg.emitted.map((r: any) => r.id)).toEqual(["t-todo", "t-fresh"]);
+
+      // 4. Flag override beats config (--doing-days 10 --todo-days 50)
+      const sqFlag = await runCmd("sqlite", { p: "alpha", "doing-days": "10", "todo-days": "50" });
+      const pgFlag = await runCmd("pg", { p: "alpha", "doing-days": "10", "todo-days": "50" });
+      expect(pgFlag.rc).toBe(0);
+      expect(pgFlag.emitted).toEqual(sqFlag.emitted);
+      expect(pgFlag.emitted.map((r: any) => r.id)).toEqual(["t-doing"]);
+
+      // 5. Bare/invalid day flags refused rc2 in both preflight and handler
+      expect(taskJobPreflight("task", "stale", [], { "doing-days": true })).toMatch(/whole days/);
+      expect(taskJobPreflight("task", "stale", [], { "todo-days": "-1" })).toMatch(/whole days/);
+      expect((await runCmd("pg", { p: "alpha", "doing-days": true })).rc).toBe(2);
+      expect((await runCmd("pg", { p: "alpha", "todo-days": "" })).rc).toBe(2);
+
+      // 6. Archived project refused rc1 on single-project stale
+      const pgArch = await runCmd("pg", { p: "old-arch" });
+      expect(pgArch.rc).toBe(1);
+      expect(pgArch.errText).toContain("archived");
+
+      // 7. PG query error masked (never leaks password/URL)
+      failPg = true;
+      const pgErr = await runCmd("pg", { all: true });
+      expect(pgErr.rc).toBe(1);
+      expect(pgErr.errText).not.toContain("topsecret");
+      expect(pgQueries.every((q) => !/\browid\b/i.test(q.sql))).toBe(true);
+    } finally {
+      db.close();
+    }
   });
 });

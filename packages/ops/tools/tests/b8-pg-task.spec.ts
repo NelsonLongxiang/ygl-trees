@@ -109,9 +109,33 @@ describe.skipIf(!adminUrl)("B8 W1-K1 task lifecycle CLI (official PG migration)"
     expect(foreign.rc).toBe(1);
     expect(foreign.text).toContain("task-proj");
 
+    // W1-K2: task stale matches SQLite contract (config override, flag override, --all, last_actor, read-only no binding write)
+    const pgOpen = json(cli("pg", ["task", "add", "W1-K2 stale task", "--json"]));
+    const sqOpen = json(cli("sqlite", ["task", "add", "W1-K2 stale task", "--json"]));
+    json(cli("pg", ["task", "doing", pgOpen.id, "--json"]));
+    json(cli("sqlite", ["task", "doing", sqOpen.id, "--json"]));
+    json(cli("pg", ["config", "set", "task.stale_doing_days", "0", "--json"]));
+    json(cli("sqlite", ["config", "set", "task.stale_doing_days", "0", "--json"]));
+
+    const norm = (rows: any[]) => rows.map((r) => ({ title: r.title, status: r.status, owner: r.owner, threshold_days: r.threshold_days, status_at_source: r.status_at_source, last_actor: r.last_actor }));
+    const pgStale = json(cli("pg", ["task", "stale", "-p", "task-proj", "--json"]));
+    const sqStale = json(cli("sqlite", ["task", "stale", "-p", "task-proj", "--json"]));
+    expect(norm(pgStale)).toEqual(norm(sqStale));
+    expect(pgStale[0]).toMatchObject({ id: pgOpen.id, status: "doing", threshold_days: 0 });
+    expect(pgStale[0].last_actor).toBeTruthy();
+
+    // Flag override beats config
+    expect(json(cli("pg", ["task", "stale", "-p", "task-proj", "--doing-days", "99", "--json"]))).toEqual([]);
+    // --all spans projects and stays strictly read-only on a fresh YGL_HOME (no pg-binding.json or SQLite file created)
+    const roHome = join(dir, "pg-ro-stale-home");
+    mkdirSync(roHome, { recursive: true });
+    const pgAll = json(cli("pg", ["task", "stale", "--all", "--json"], { YGL_HOME: roHome }));
+    const sqAll = json(cli("sqlite", ["task", "stale", "--all", "--json"]));
+    expect(norm(pgAll)).toEqual(norm(sqAll));
+    expect(readdirSync(roHome)).toEqual([]);
+
     // Refused surfaces stay rc 2
     expect(cli("pg", ["task", "add", "linked", "--node", "t/k", "--json"]).rc).toBe(2);
-    expect(cli("pg", ["task", "stale", "--json"]).rc).toBe(2);
     expect(readdirSync(pgHome)).toEqual(["pg-binding.json"]);
   });
 

@@ -583,9 +583,9 @@ export async function main(argv: string[]): Promise<number> {
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
   const PG_VERIFY_PACK = group === "verify" && action === "pack" && ["register", "list", "show", "resolve", "retire"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK;
-  // #176 W1-K1: task lifecycle on PG (task add --node waits for rel; task stale waits for config).
+  // #176 W1-K1/K2: task lifecycle + read-only stale on PG (task add --node waits for rel).
   const PG_TASK_WRITES = ["add", "doing", "done", "todo", "reopen", "cancel", "assign"];
-  const PG_TASK = group === "task" && ["list", ...PG_TASK_WRITES].includes(action || "");
+  const PG_TASK = group === "task" && ["list", "stale", ...PG_TASK_WRITES].includes(action || "");
   // #176 W1-C1: config list/get/set/reset on PG (bare `config` = list).
   const PG_CONFIG_W = group === "config" && (action === "set" || action === "reset");
   const PG_CONFIG = PG_CONFIG_W || (group === "config" && (!action || action === "list" || action === "get"));
@@ -595,7 +595,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign (no --node, no stale) | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | verify instance create/list/show/retire/state/rebind/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | verify instance create/list/show/retire/state/rebind/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -630,6 +630,11 @@ export async function main(argv: string[]): Promise<number> {
     }
     if (PG_CONFIG) {
       const usageProblem = configPg.preflight(action || "", args._.slice(2));
+      if (usageProblem) { bad(ctx, usageProblem); return 2; }
+    }
+    if (PG_TASK && action) {
+      const { taskJobPreflight } = await import("../../../packages/research/pipeline/src/lifecycle");
+      const usageProblem = taskJobPreflight("task", action, args._.slice(2), args.flags);
       if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
     try {
@@ -667,7 +672,7 @@ export async function main(argv: string[]): Promise<number> {
           });
         }
         if (PG_TASK) {
-          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns });
+          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns, ...(action === "stale" ? { config: ["key", "value"] } : {}) });
         }
         if (PG_CONFIG) {
           await requirePgColumns(ds, { config: ["key", "value", "note", "updated"], ...(PG_CONFIG_W ? { events: eventColumns } : {}) });

@@ -12,27 +12,41 @@ import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-work
 import { resolveProject, ambiguousProject, projectCount, projectSample, idNotFound } from "../../../core/database/src/selection";
 import { TASK_STATUSES as writes_TASK_STATUSES, artifactAdd as writes_artifactAdd, taskAdd as writes_taskAdd, taskAssign as writes_taskAssign, taskCancel as writes_taskCancel, taskSetStatus as writes_taskSetStatus } from "../../pipeline/src/writes";
 import { relAdd, RelError } from "../../../ops/tools/src/rels";
-import { configGetNumber } from "../../../core/database/src/config";
+import { configGetNumber, specOf } from "../../../core/database/src/config";
 import { staleTasks, taskView, TaskView } from "../../pipeline/src/lifecycle";
 
 const TASK_USAGE = 'usage: task add "<title>" [--note ...] [--owner <who>] | list [--status todo|doing|done|cancelled] [--owner <who>] | ' +
   "todo|doing|done|reopen <id> | cancel <id> --reason <why> | assign <id> <owner> | stale [--doing-days N] [--todo-days N] [--all]";
 
-/** `task stale` (#220): open tasks past their threshold — doing ≥ task.stale_doing_days, todo ≥ task.stale_todo_days. */
-function printStale(env: Env, tasks: TaskView[], args: any, scope: string): number {
+/** `task stale` (#220, #176 W1-K2): open tasks past their threshold — doing ≥ task.stale_doing_days, todo ≥ task.stale_todo_days. */
+async function printStale(env: Env, tasks: TaskView[], args: any, scope: string): Promise<number> {
   const { ctx } = env;
-  const days = (flag: string, key: string): number | null => {
+  const days = async (flag: string, key: string): Promise<number | null> => {
     const v = args.flags[flag];
-    if (v === undefined) return configGetNumber(env.db, key);
-    const n = Number(v);
+    if (v === undefined) {
+      if (env.pgUrl) {
+        const spec = specOf(key)!;
+        const raw = await env.asyncStore.configValue(key, spec.def);
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : Number(spec.def);
+      }
+      return configGetNumber(env.db, key);
+    }
+    if ((typeof v !== "string" && typeof v !== "number") || !/^\d+$/.test(String(v).trim())) return null;
+    const n = Number(String(v).trim());
     return Number.isInteger(n) && n >= 0 ? n : null;
   };
-  const doing = days("doing-days", "task.stale_doing_days"), todo = days("todo-days", "task.stale_todo_days");
+  const doing = await days("doing-days", "task.stale_doing_days"), todo = await days("todo-days", "task.stale_todo_days");
   if (doing === null || todo === null) { bad(ctx, `--doing-days / --todo-days must be whole days ≥ 0 — ${TASK_USAGE}`); return 2; }
   // #220 item 12: name somebody even without an owner — the session that last wrote an event on the task.
-  const rows = staleTasks(tasks, Date.now(), doing, todo).map((t) => ({
-    ...t, last_actor: (env.db.get("SELECT actor FROM events WHERE entity_id=? ORDER BY rowid DESC LIMIT 1", [t.id]) as any)?.actor ?? "",
-  }));
+  const stale = staleTasks(tasks, Date.now(), doing, todo);
+  const rows = [];
+  for (const t of stale) {
+    const last_actor = env.pgUrl
+      ? ((await env.asyncStore.queryOne("SELECT actor FROM events WHERE entity_id=? ORDER BY seq DESC NULLS LAST, ts DESC, id DESC LIMIT 1", [t.id]))?.actor ?? "")
+      : ((env.db.get("SELECT actor FROM events WHERE entity_id=? ORDER BY rowid DESC LIMIT 1", [t.id]) as any)?.actor ?? "");
+    rows.push({ ...t, last_actor });
+  }
   if (ctx.json) { emitJson(ctx, rows, 2); return 0; }
   head(ctx, `Stale tasks — ${scope} (doing ≥ ${doing}d, todo ≥ ${todo}d): ${rows.length}`);
   table(ctx, rows.map((r) => ({ ...r, age: `${r.age_days}d${r.status_at_source === "created" ? "*" : ""}`, who: r.owner || (r.last_actor ? `(last: ${r.last_actor})` : "—") })),
@@ -68,8 +82,15 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     }
     // `task stale --all` is workspace-wide (like doctor): no project selection needed.
     if (action === "stale" && args.flags.all === true) {
-      const all = store.db.all("SELECT id, project_id, title, meta, created FROM artifacts WHERE kind='task'").map(taskView);
-      return printStale(env, all, args, "all projects");
+      try {
+        const all = (env.pgUrl
+          ? await env.asyncStore.query("SELECT id, project_id, title, meta, created FROM artifacts WHERE kind='task'", [])
+          : store.db.all("SELECT id, project_id, title, meta, created FROM artifacts WHERE kind='task'")).map(taskView);
+        return await printStale(env, all, args, "all projects");
+      } catch (e: any) {
+        bad(ctx, errMsg(e));
+        return 1;
+      }
     }
     if (map[action] === "task-status") rest = [rest[0], action === "reopen" ? "todo" : action];
     action = map[action];
@@ -291,8 +312,15 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     }
 
     case "task-stale":
-      return printStale(env, store.db.all(
-        "SELECT id, project_id, title, meta, created FROM artifacts WHERE project_id=? AND kind='task'", [pid]).map(taskView), args, `project ${project.name}`);
+      try {
+        const rows = (env.pgUrl
+          ? await env.asyncStore.query("SELECT id, project_id, title, meta, created FROM artifacts WHERE project_id=? AND kind='task'", [pid])
+          : store.db.all("SELECT id, project_id, title, meta, created FROM artifacts WHERE project_id=? AND kind='task'", [pid])).map(taskView);
+        return await printStale(env, rows, args, `project ${project.name}`);
+      } catch (e: any) {
+        bad(ctx, errMsg(e));
+        return 1;
+      }
 
     case "task-cancel":
     case "task-assign": {
