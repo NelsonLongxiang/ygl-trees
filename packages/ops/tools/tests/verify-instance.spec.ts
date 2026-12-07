@@ -7,7 +7,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { GLOBAL_PACKS, instanceIdentity, instancePreflight, legacyTarget, parseCreate, parseLatest, scopeOf } from "../src/verify-instance";
+import { GLOBAL_PACKS, INSTANCE_FLAGS, instanceIdentity, instancePreflight, legacyTarget, parseCreate, parseLatest, scopeOf } from "../src/verify-instance";
 import { DB, SCHEMA_VERSION } from "../../../core/database/src/db";
 
 const ROOT = resolve(__dirname, "../../../..");
@@ -55,6 +55,14 @@ describe("instance identity and flag parsing", () => {
     expect(instancePreflight(["show", "vi_x"], { reason: "r", owner: "o" })).toMatch(/--reason --owner do not apply/);
     expect(instancePreflight(["list"], { draft: true })).toMatch(/--draft does not apply/);
     expect(instancePreflight(["list"], { state: "bogus" })).toMatch(/--state must be one of/);
+    // #205 S5: --kind is a closed set — a typo must be a usage error, never a silent empty list.
+    expect(instancePreflight(["list"], { kind: "bogus" })).toMatch(/--kind must be one of pack\|legacy-repo/);
+    expect(instancePreflight(["list"], { kind: "pack" })).toBeNull();
+    expect(instancePreflight(["list"], { kind: "legacy-repo" })).toBeNull();
+    expect(instancePreflight(["list"], { kind: "" })).toMatch(/--kind needs a value/);
+    // #205 S5: the outer whitelist (verify-cmds preflightUsage) reads INSTANCE_FLAGS — --kind must be there too,
+    // or the flag is refused as unknown before the sub-command check ever runs.
+    expect(INSTANCE_FLAGS).toContain("kind");
     expect(instancePreflight(["show"], {})).toMatch(/usage: verify instance/);
     expect(instancePreflight(["retire", "vi_x"], {})).toMatch(/--reason/);
     expect(instancePreflight(["nope"], {})).toMatch(/usage: verify instance/);
@@ -188,6 +196,16 @@ describe.skipIf(!existsSync(BIN))("verify instance CLI (real bundle)", () => {
     expect(cli(["verify", "instance", "list", "--scope", "review"]).json.map((r: any) => [r.pack, r.scope])).toEqual([["@review/ygl-v-review", "review"]]);
     expect(cli(["verify", "instance", "list", "--scope", "global"]).json.every((r: any) => r.scope === "global" && r.pack === "ygl-v-core-aggregate")).toBe(true);
     expect(cli(["verify", "instance", "list", "--scope", "nobody"]).json).toEqual([]);
+    // #205 S5 (read-only inventory): filtering by kind, both directions.
+    // In effect: every registry row created above is kind=pack, so --kind pack returns them and legacy-repo returns none.
+    const all = cli(["verify", "instance", "list"]).json as any[];
+    expect(all.length).toBeGreaterThan(0);
+    expect(cli(["verify", "instance", "list", "--kind", "pack"]).json.map((r: any) => r.id).sort()).toEqual(all.map((r: any) => r.id).sort());
+    expect(cli(["verify", "instance", "list", "--kind", "legacy-repo"]).json).toEqual([]);
+    // Not in effect: the filter must actually narrow — an unmatchable value cannot return rows.
+    expect(cli(["verify", "instance", "list", "--kind", "pack", "--owner", "lab"]).json.map((r: any) => r.id)).toEqual([draft.json.id]);
+    // A bad value is a usage error (rc 2), not a silent empty list.
+    expect(cli(["verify", "instance", "list", "--kind", "bogus"]).rc).toBe(2);
     expect(cli(["verify", "instance", "show", draft.json.id]).json).toMatchObject({ id: draft.json.id, state: "draft", runs: [] });
     expect(cli(["verify", "instance", "show", "vi_nope"]).rc).toBe(1);
     const retired = cli(["verify", "instance", "retire", draft.json.id, "--reason", "superseded"]);

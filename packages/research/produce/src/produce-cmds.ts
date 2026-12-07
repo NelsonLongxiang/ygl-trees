@@ -1,4 +1,4 @@
-import { sqliteOrm } from "../../../core/database/src/orm-access";
+import { sqliteOrm, workspaceOrm } from "../../../core/database/src/orm-access";
 /** produce group — evidence-backed outline → sections → report.
  *  Writes run on the TypeORM write service (src/writes.ts); reads stay on
  *  Store until their own migration batch. */
@@ -7,6 +7,7 @@ import { Env } from "../../../core/database/src/types";
 import { emitJson, ok, bad, out, head, table, paint, C } from "../../../core/text/src/fmt";
 import { rejectBare } from "../../../core/text/src/flagcheck";
 import { clip } from "../../../core/text/src/text";
+import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 
 import { resolveProject, ambiguousProject, projectCount, projectSample, idNotFound } from "../../../core/database/src/selection";
 import { TASK_STATUSES as writes_TASK_STATUSES, artifactAdd as writes_artifactAdd, taskAdd as writes_taskAdd, taskAssign as writes_taskAssign, taskCancel as writes_taskCancel, taskSetStatus as writes_taskSetStatus } from "../../pipeline/src/writes";
@@ -41,8 +42,9 @@ function printStale(env: Env, tasks: TaskView[], args: any, scope: string): numb
   return 0;
 }
 
-export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
+export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
   const { ctx, store } = env;
+  const errMsg = (e: any): string => (env.pgUrl && !(e instanceof PgCapabilityError) ? pgFailure() : e?.message || String(e));
 
   // R12: the `task` command group rides this router — translate its verbs
   // onto the task-* cases (doing/done/todo carry their status in rest[1]).
@@ -75,11 +77,15 @@ export function run(env: Env, action: string, rest: string[], args: any): number
 
   // -- project resolution (R16: flag > env > session > global; strict gate) --
   let project: any;
-  const sel = resolveProject(
-    store.db,
-    (args.flags.p ?? args.flags.project) ? String(args.flags.p ?? args.flags.project) : undefined
-  );
-  if (ambiguousProject(store.db, sel)) {
+  const explicitProject = (args.flags.p ?? args.flags.project) ? String(args.flags.p ?? args.flags.project) : undefined;
+  const sel = env.pgUrl
+    ? { ...(await env.asyncStore.pgProjectSelection(explicitProject)), id: "" }
+    : resolveProject(store.db, explicitProject);
+  if (env.pgUrl && !sel.name) {
+    bad(ctx, "no unambiguous project selected; pass --project <name> or run project use <name>");
+    return (await env.asyncStore.projectList()).length > 1 ? 2 : 1;
+  }
+  if (!env.pgUrl && ambiguousProject(store.db, sel)) {
     bad(
       ctx,
       `ambiguous project: ${projectCount(store.db)} projects in workspace; pass --project <name> or run ygl-trees project use <name>; projects: ${projectSample(store.db).join(", ")}`
@@ -90,11 +96,13 @@ export function run(env: Env, action: string, rest: string[], args: any): number
     bad(ctx, "no project selected; run: ygl-trees project new <name>");
     return 1;
   }
-  project = store.projectByName(sel.name);
+  project = await env.asyncStore.projectByName(sel.name);
   if (!project) {
     bad(ctx, `project not found: ${sel.name}`);
     return 1;
   }
+  if (env.pgUrl) process.env.YGL_SELECTION_VIA = sel.source;
+  process.env.YGL_SELECTION_PROJECT = project.name || "";
   // #82（监督席 direct-d41b913e ①：归档写闸漏）——produce 全部子命令都写项目（outline/section/
   // report/export/task），归档项目一律拒（读面在 project show/list）。restore 是唯一出口。
   if (String(project.status || "active") === "archived") {
@@ -226,7 +234,11 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const note = String(args.flags.note || "");
       const owner = args.flags.owner !== undefined ? String(args.flags.owner).trim() : "";
       const nodeRef = args.flags.node !== undefined ? String(args.flags.node) : "";
-      return sqliteOrm(env)
+      if (env.pgUrl && nodeRef) {
+        bad(ctx, "PG mode: task add --node needs rel on PG; omit --node or drop YGL_DB_URL");
+        return 2;
+      }
+      return workspaceOrm(env)
         .then((ds) => writes_taskAdd(ds, pid, title, note, owner))
         .then((row): number | Promise<number> => {
           if (!nodeRef) {
@@ -245,7 +257,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
             });
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
+          bad(ctx, errMsg(e));
           return e instanceof RelError && e.code === 2 ? 2 : 1;
         });
     }
@@ -258,10 +270,16 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         return 2;
       }
       const ownerF = args.flags.owner !== undefined ? String(args.flags.owner) : "";
-      const rows = store.db.all(
-        "SELECT id, title, meta, created FROM artifacts WHERE project_id=? AND kind='task' ORDER BY created DESC",
-        [pid]
-      ).map(taskView)
+      const raw = env.pgUrl
+        ? await env.asyncStore.query(
+            "SELECT id, title, meta, created FROM artifacts WHERE project_id=? AND kind='task' ORDER BY created DESC, id DESC",
+            [pid]
+          )
+        : store.db.all(
+            "SELECT id, title, meta, created FROM artifacts WHERE project_id=? AND kind='task' ORDER BY created DESC",
+            [pid]
+          );
+      const rows = raw.map(taskView)
         .filter((r: TaskView) => (!statusF || r.status === statusF) && (!ownerF || r.owner === ownerF));
       if (ctx.json) {
         emitJson(ctx, rows, 2);
@@ -279,13 +297,15 @@ export function run(env: Env, action: string, rest: string[], args: any): number
     case "task-cancel":
     case "task-assign": {
       const id = rest[0];
-      const t = store.db.get("SELECT project_id FROM artifacts WHERE id=? AND kind='task'", [id]) as any;
-      if (!t || t.project_id !== pid) {
-        bad(ctx, idNotFound(env.db, "artifacts", id, "task"));
-        return 1;
+      if (!env.pgUrl) {
+        const t = store.db.get("SELECT project_id FROM artifacts WHERE id=? AND kind='task'", [id]) as any;
+        if (!t || t.project_id !== pid) {
+          bad(ctx, idNotFound(env.db, "artifacts", id, "task"));
+          return 1;
+        }
       }
-      return sqliteOrm(env)
-        .then((ds) => action === "task-cancel" ? writes_taskCancel(ds, id, String(args.flags.reason)) : writes_taskAssign(ds, id, rest[1]))
+      return workspaceOrm(env)
+        .then((ds) => action === "task-cancel" ? writes_taskCancel(ds, id, String(args.flags.reason), pid) : writes_taskAssign(ds, id, rest[1], pid))
         .then((r: any): number => {
           if (ctx.json) emitJson(ctx, r, 2);
           else if (r.duplicate) out(ctx, paint(C.yellow, `  ⚠ duplicate: task ${r.id} already ${action === "task-cancel" ? "cancelled" : `owned by ${r.owner}`}`, ctx.color));
@@ -293,7 +313,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
+          bad(ctx, errMsg(e));
           return 1;
         });
     }
@@ -305,15 +325,15 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         bad(ctx, "usage: task doing|done|todo|reopen <taskId>");
         return 2;
       }
-      {
+      if (!env.pgUrl) {
         const t = store.db.get("SELECT project_id FROM artifacts WHERE id=? AND kind='task'", [id]) as any;
         if (t && t.project_id !== pid) {
           bad(ctx, idNotFound(env.db, "artifacts", id, "task"));
           return 1;
         }
       }
-      return sqliteOrm(env)
-        .then((ds) => writes_taskSetStatus(ds, id, status))
+      return workspaceOrm(env)
+        .then((ds) => writes_taskSetStatus(ds, id, status, pid))
         .then((r): number => {
           if (ctx.json) emitJson(ctx, r, 2);
           else if ((r as any).duplicate) out(ctx, paint(C.yellow, `  ⚠ duplicate: task ${r.id} is already ${r.to} (nothing changed)`, ctx.color));
@@ -321,7 +341,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
+          bad(ctx, errMsg(e));
           return 1;
         });
     }

@@ -484,13 +484,26 @@ describe("#96 G9 new topic against GitHub master", () => {
 
 describe("#96 G1/G7/G8 script surfaces", () => {
   it("gate scripts exist and pass bash -n / node --check", (ctx) => {
+    for (const f of ["scripts/post-release-check.mjs", "scripts/merge-check.mjs", "scripts/commit-claims.mjs", "scripts/mutation-pins.mjs", "scripts/ratchet.mjs"]) {
+      const r = run(["--check", join(REPO, f)]);
+      expect(r.status, f).toBe(0);
+    }
+    const releaseDoc = readFileSync(join(REPO, "docs", "release.md"), "utf8");
+    for (const token of [
+      "G1", "scripts/offline-gate.sh",
+      "G2", "G3",
+      "G4", "scripts/commit-claims.mjs",
+      "G5", "scripts/mutation-pins.mjs", "docs/reviews/mutation-pins.md",
+      "G6", "scripts/ratchet.mjs",
+      "G7", "scripts/pg-gate.sh",
+      "G8", "scripts/post-release-check.mjs",
+      "G9", "scripts/merge-check.mjs",
+    ]) {
+      expect(releaseDoc, `docs/release.md missing ${token}`).toContain(token);
+    }
     for (const f of ["scripts/offline-gate.sh", "scripts/pg-gate.sh"]) {
       const r = spawnSync(BASH, ["-n", join(REPO, f)], { encoding: "utf8", timeout: 30_000 });
       if (r.error && r.error.code === "ENOENT") { ctx.skip(`bash not resolvable (${BASH}) — shebang check skipped with reason (#98)`); return; }
-      expect(r.status, f).toBe(0);
-    }
-    for (const f of ["scripts/post-release-check.mjs", "scripts/merge-check.mjs", "scripts/commit-claims.mjs", "scripts/mutation-pins.mjs"]) {
-      const r = run(["--check", join(REPO, f)]);
       expect(r.status, f).toBe(0);
     }
   });

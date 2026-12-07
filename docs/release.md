@@ -69,6 +69,8 @@ G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为
 - [ ] **G4**：`node scripts/commit-claims.mjs <发版区间>` ——提交说明声称的路径逐条对 `--stat`，声称了却不在 diff = 红。
       豁免面：message 里 `reads:<path>` 行显式声明只读不称；跑批 `--allow p1,p2`（须在发布记录注明理由）。
       本批示例（6e5d84e..830db22）：`--allow skills/ygl-trees-research,scripts/dual-backend-matrix.mjs`（前者为文档引述、后者为被读对象的引用，非改动声称）。
+- [ ] **G5**：`node scripts/mutation-pins.mjs --json` ——按 `docs/reviews/mutation-pins.md` 登记表逐项校验关键断言：基线绿、变异必红（KILLED）、原字节恢复。
+- [ ] **G6**：`node scripts/ratchet.mjs --json`（随 `pnpm test` 执行）——度量只降不升；重锁基线须带 `--write --reason "<裁定号>: <归因>"` 落盘 `_attribution`（缺或格式不符即 rc=2）。
 
 ### G7 真 PG 矩阵门（总工裁 direct-2c7c431a：本地 docker 门，发版必跑）
 
