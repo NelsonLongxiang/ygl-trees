@@ -41,9 +41,7 @@ export async function bindPgWorkspace(ds: DataSource, home: string, url: string,
     const columns = await mgr.query("SELECT is_generated FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kb_notes' AND column_name='ngram_tsv'");
     if (columns[0]?.is_generated !== "ALWAYS") throw new Error("PG business schema requires generated kb_notes.ngram_tsv (run the explicit migration)");
     await mgr.query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING", ["backend_binding", JSON.stringify(binding)]);
-    const rows = await mgr.query("SELECT value FROM meta WHERE key=$1", ["backend_binding"]);
-    const stored = JSON.parse(rows[0]?.value || "null");
-    if (stored?.mode !== "pg" || stored.url_hash !== hash) throw new Error("PG database backend_binding conflicts with YGL_DB_URL");
+    await verifyPgBinding(mgr, url);
   });
   mkdirSync(home, { recursive: true });
   // Publish an entire record atomically: concurrent CLI readers never observe a partial JSON write.
@@ -53,6 +51,12 @@ export async function bindPgWorkspace(ds: DataSource, home: string, url: string,
   catch (e: any) { if (e.code !== "EEXIST") throw e; }
   finally { unlinkSync(temp); }
   checkPgWorkspace(home, url);
+}
+
+export async function verifyPgBinding(db: { query(sql: string, params?: any[]): Promise<any[]> }, url: string, lock = false): Promise<void> {
+  const rows = await db.query(`SELECT value FROM meta WHERE key=$1${lock ? " FOR SHARE" : ""}`, ["backend_binding"]);
+  const b = JSON.parse(rows[0]?.value || "null");
+  if (b?.mode !== "pg" || b.url_hash !== pgTargetHash(url)) throw new Error("PG binding mismatch");
 }
 
 /** Only identifier metadata may enter this error; driver SQL and values stay masked. */
