@@ -88,29 +88,44 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
   });
 
-  it("W1-K1: task add/list/status/cancel/assign enter PG path; --node and stale stay rc2 before connection", () => {
+  it("W1-K1/K2: task add/list/status/cancel/assign/stale enter PG path; --node and bad stale flags stay rc2 before connection", () => {
     const nodeRefused = run(["task", "add", "linked", "--node", "t/k", "--json"], {
       YGL_HOME: join(HOME, "task-node"), YGL_DB_URL: PG, YGL_SESSION: "w1-k1", YGL_NO_UPDATE_CHECK: "1",
     });
     expect(nodeRefused.rc, nodeRefused.raw).toBe(2);
     expect(JSON.parse(nodeRefused.out).error).toContain("task add --node needs rel on PG");
 
-    const staleRefused = run(["task", "stale", "--json"], {
-      YGL_HOME: join(HOME, "task-stale"), YGL_DB_URL: PG, YGL_SESSION: "w1-k1", YGL_NO_UPDATE_CHECK: "1",
-    });
-    expect(staleRefused.rc, staleRefused.raw).toBe(2);
-    expect(JSON.parse(staleRefused.out).error).toContain("this command needs the SQLite workspace face");
+    // W1-K2: invalid stale day flags fail rc2 BEFORE attempting PG connection
+    const badStaleHome = join(HOME, "task-stale-bad");
+    for (const badArgs of [
+      ["task", "stale", "--doing-days", "x", "--json"],
+      ["task", "stale", "--todo-days", "-1", "--json"],
+      ["task", "stale", "--doing-days", "--json"],
+    ]) {
+      const rBad = run(badArgs, {
+        YGL_HOME: badStaleHome, YGL_DB_URL: PG, YGL_SESSION: "w1-k2", YGL_NO_UPDATE_CHECK: "1",
+      });
+      expect(rBad.rc, badArgs.join(" ") + ": " + rBad.raw).toBe(2);
+      expect(JSON.parse(rBad.out).error).toMatch(/whole days/);
+      expect(rBad.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(badStaleHome, "ygl-trees.db"))).toBe(false);
 
     const noSessHome = join(HOME, "task-no-sess");
-    const rNoSess = run(["task", "list", "--json"], {
-      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
-    });
-    expect(rNoSess.rc, rNoSess.raw).toBe(2);
-    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    for (const noSessArgs of [["task", "list", "--json"], ["task", "stale", "--all", "--json"]]) {
+      const rNoSess = run(noSessArgs, {
+        YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+      });
+      expect(rNoSess.rc, rNoSess.raw).toBe(2);
+      expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    }
     expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
 
     for (const args of [
       ["task", "list"],
+      ["task", "stale"],
+      ["task", "stale", "--all"],
+      ["task", "stale", "--doing-days", "0", "--todo-days", "0"],
       ["task", "add", "probe"],
       ["task", "doing", "t1"],
       ["task", "done", "t1"],
@@ -119,7 +134,7 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
       ["task", "cancel", "t1", "--reason", "why"],
       ["task", "assign", "t1", "alice"],
     ]) {
-      const h = join(HOME, "task-pg-" + args[1]);
+      const h = join(HOME, "task-pg-" + args.slice(1).join("-").replace(/[^a-z0-9-]/gi, ""));
       const r = run([...args, "--json"], {
         YGL_HOME: h, YGL_DB_URL: PG, YGL_SESSION: "w1-k1", YGL_NO_UPDATE_CHECK: "1",
       });

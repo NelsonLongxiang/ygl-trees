@@ -162,7 +162,7 @@ export function jobFamilies(jobs: Array<{ id: string; title: string; status?: st
  */
 export function taskJobPreflight(group: string, action: string, rest: string[], flags: Record<string, any>): string | null {
   const str = (v: unknown) => typeof v === "string" && v.trim() !== "";
-  const days = (v: unknown) => v === undefined || /^\d+$/.test(String(v).trim());
+  const days = (v: unknown) => v === undefined || ((typeof v === "string" || typeof v === "number") && /^\d+$/.test(String(v).trim()));
   if (group === "task") {
     if (action === "cancel" && (!rest[0] || !str(flags.reason))) return 'task cancel needs <id> and --reason "<why>"';
     if (action === "assign" && (!rest[0] || !rest[1])) return "task assign needs <id> <owner>";
