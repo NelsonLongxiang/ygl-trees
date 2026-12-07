@@ -73,7 +73,7 @@ export function initProfile(home: string): void {
     fs.writeFileSync(pkgFile, JSON.stringify(PROFILE_PKG(), null, 2) + "\n", "utf8");
   }
   if (!fs.existsSync(path.join(dir, ".npmrc"))) {
-    fs.writeFileSync(path.join(dir, ".npmrc"), "auto-install-peers=false\n", "utf8");
+    fs.writeFileSync(path.join(dir, ".npmrc"), "auto-install-peers=false\nupdate-notifier=false\n", "utf8");
   }
   const readme = path.join(dir, "README.md");
   if (!fs.existsSync(readme)) {
@@ -135,7 +135,32 @@ export function writeUserBundle(home: string, specs: UserPluginSpec[]): void {
   fs.writeFileSync(userBundleFile(home), JSON.stringify({ plugins: specs }, null, 2) + "\n", "utf8");
 }
 
-function pnpm(home: string, args: string[]): void {
+/** #336: build deterministic pnpm arguments for a plugin profile (offline for zero-dep local links). */
+export function buildPmArgs(home: string, args: string[], opts: { offline?: boolean } = {}): string[] {
+  const out = [...args, "--dir", profileDir(home), "--ignore-workspace", "--config.update-notifier=false"];
+  if (opts.offline === true) out.push("--offline");
+  return out;
+}
+
+/** #336: optional bounded timeout (ms, >= 1000) for plugin package-manager invocations. */
+export function parsePmTimeoutMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = env.YGL_PLUGIN_PM_TIMEOUT_MS;
+  if (raw === undefined || String(raw).trim() === "") return undefined;
+  const n = Number(String(raw).trim());
+  if (!Number.isSafeInteger(n) || n < 1000) return undefined;
+  return n;
+}
+
+function pmEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+    npm_config_update_notifier: "false",
+    pnpm_config_update_notifier: "false",
+  };
+}
+
+function pnpm(home: string, args: string[], opts: { offline?: boolean } = {}): void {
   // packageManager is installation-owned (DSH exemplar): overridable for
   // embedded/offline carriers without touching this module. PATH may carry
   // broken .bin shims (observed: a parent node_modules shim pointing at a
@@ -149,12 +174,29 @@ function pnpm(home: string, args: string[]): void {
   // (the real $YGL_HOME) are outside any workspace, so this flag is a no-op
   // there. Requires pnpm >= 9.4.
   const pm = process.env.YGL_PACKAGE_MANAGER || "pnpm";
+  const fullArgs = buildPmArgs(home, args, opts);
+  const timeout = parsePmTimeoutMs();
+  const env = pmEnv();
   if (process.platform === "win32") {
     const exe = resolvePm(pm);
     // DEP0190 fix (a2a 7aa5c871 cosmetic): avoid shell:true with args —
     // invoke cmd explicitly instead, args are properly escaped by spawnSync.
     const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
-    const r = spawnSync("cmd", ["/c", exe, ...args, "--dir", profileDir(home), "--ignore-workspace"], { stdio: "pipe" });
+    const r = spawnSync("cmd", ["/c", exe, ...fullArgs], {
+      stdio: "pipe",
+      env,
+      ...(timeout !== undefined ? { timeout, killSignal: "SIGKILL" as const } : {}),
+    });
+    if (r.error) {
+      const code = (r.error as NodeJS.ErrnoException).code || "ERR";
+      const err = new Error(
+        code === "ETIMEDOUT"
+          ? `pnpm timed out after ${timeout}ms (${code})`
+          : `pnpm failed (${code}): ${r.error.message}`
+      );
+      (err as any).code = code;
+      throw err;
+    }
     if (r.status !== 0) {
       const err = new Error(String(r.stderr || r.stdout || `pnpm exited ${r.status}`));
       (err as any).status = r.status;
@@ -162,23 +204,42 @@ function pnpm(home: string, args: string[]): void {
     }
     return;
   }
-  execFileSync(pm, [...args, "--dir", profileDir(home), "--ignore-workspace"], { stdio: "pipe" });
+  try {
+    execFileSync(pm, fullArgs, {
+      stdio: "pipe",
+      env,
+      ...(timeout !== undefined ? { timeout, killSignal: "SIGKILL" as const } : {}),
+    });
+  } catch (e: any) {
+    if (e?.code === "ETIMEDOUT" && timeout !== undefined) {
+      const err = new Error(`pnpm timed out after ${timeout}ms (ETIMEDOUT)`);
+      (err as any).code = "ETIMEDOUT";
+      throw err;
+    }
+    throw e;
+  }
 }
 
-let cachedPm: string | null | undefined;
+const cachedPm = new Map<string, string>();
 function resolvePm(pm: string): string {
-  if (cachedPm !== undefined) return cachedPm || pm;
-  cachedPm = null;
+  const hit = cachedPm.get(pm);
+  if (hit !== undefined) return hit;
+  if ((pm.includes("/") || pm.includes("\\")) && fs.existsSync(pm)) {
+    cachedPm.set(pm, pm);
+    return pm;
+  }
+  const env = pmEnv();
   try {
-    const where = execFileSync("where", [pm], { stdio: "pipe", shell: false }).toString().split(/\r?\n/).filter(Boolean);
+    const where = execFileSync("where", [pm], { stdio: "pipe", shell: false, timeout: 15_000, env }).toString().split(/\r?\n/).filter(Boolean);
     for (const candidate of where) {
       try {
-        execFileSync("cmd", ["/c", candidate, "--version"], { stdio: "pipe" });
-        cachedPm = candidate;
+        execFileSync("cmd", ["/c", candidate, "--version"], { stdio: "pipe", timeout: 15_000, env });
+        cachedPm.set(pm, candidate);
         return candidate;
       } catch { /* broken shim — try next */ }
     }
   } catch { /* where failed — fall through to bare name */ }
+  cachedPm.set(pm, pm);
   return pm;
 }
 const q2 = (s: string) => `"${String(s).replace(/["&|<>^]/g, "")}"`;
@@ -191,6 +252,7 @@ export async function installPlugin(home: string, spec: string): Promise<{ name:
 
   // P0 fix (a2a 7aa5c871): validate local paths BEFORE recording anything —
   // a bad path previously degraded to basename "plugin" and bricked the home.
+  let localNoDeps = false;
   if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
     // P2 fix: read the real package name, never trust basename
     const pkgPath = path.join(abs, "package.json");
@@ -202,6 +264,9 @@ export async function installPlugin(home: string, spec: string): Promise<{ name:
       if (!pkg.name || typeof pkg.name !== "string") {
         throw new Error(`package.json missing "name" field: ${abs}`);
       }
+      const deps = pkg.dependencies && typeof pkg.dependencies === "object" ? Object.keys(pkg.dependencies) : [];
+      const optDeps = pkg.optionalDependencies && typeof pkg.optionalDependencies === "object" ? Object.keys(pkg.optionalDependencies) : [];
+      localNoDeps = deps.length === 0 && optDeps.length === 0;
     } catch (e: any) {
       throw new Error(`invalid package.json in ${abs}: ${e?.message || e}`);
     }
@@ -215,7 +280,7 @@ export async function installPlugin(home: string, spec: string): Promise<{ name:
   if (existing) return existing; // already installed — idempotent
   const before = new Set(Object.keys(readProfileDeps(home)));
   return withFileLock(path.join(profileDir(home), "package.json"), async () => {
-    pnpm(home, ["add", installSpec]);
+    pnpm(home, ["add", installSpec], { offline: localNoDeps });
     const after = Object.keys(readProfileDeps(home));
     const added = after.filter((k) => !before.has(k));
     if (added.length !== 1) throw new Error(`expected exactly one new dependency, got: ${added.join(", ") || "(none)"}`);
