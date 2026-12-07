@@ -1,4 +1,4 @@
-# ygl-trees v0.130.0 — AI Agent Research Workbench
+# ygl-trees v0.131.0 — AI Agent Research Workbench
 
 > Single SQLite source of truth. Research → Production → Knowledge Reuse + Tech Tree.
 > CLI for AI agents: every command supports --json (machine-readable, including errors).
@@ -240,15 +240,21 @@ verify archive <run-id|spec-id> [--with …] [--snapshot <db>] # archive bundle 
 verify archive verify <file>                                 # recompute the full hash chain of an archive bundle
 verify list --unarchived                                     # runs that exist but were never archived
 verify prune [--repo <verifier-repo>]… [--keep-last N] [--keep-flips N] [--keep-runs-in <file|dir>]… [--min-age-minutes M] [--apply] # retention for reports/archives/snapshots: keeps recent, verdict flips, first of each version, pinned and young runs; --repo cleans verifier repos (pins from work/results + ledger, newest self-check history per case); dry run unless --apply (#222)
+verify pack lint|inspect|discover [<path>] [--dir <dir>]… [--keys <file>] [--require-signed] [--target <kind:ref>] [--scope <s>] [--tag <axis=val>]… # read-only pure-data ygl-verifier-pack/1 linter, spec digest & Ed25519 signature verifier, and pack discovery (DB-free, #205 S4)
+verify pack register <path> --keys <file> [--allow-unsigned] [--note <text>] | list [--scope <s>] [--state active|retired] [--signature-status unsigned|verified] [--tag <axis=val>]… | show <name@ver> | resolve <name@ver> --keys <file> [--manifest <path>] [--target <kind:ref>] [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]… [--allow-unsigned] | retire <name@ver> --reason <r> # immutable pack registry & fail-closed resolution on SQLite & central PG with Ed25519 + spec-pin verification (#205 S4)
 verify self-check                                            # recursive gate: canonical vectors → corpus digest → shapes → corpus cases → archives
 verify example [--checker <type>]                            # corpus-derived candidates for the seven checker types (null ops included)
 verify meta [<repo>]                                         # verifier-repo admission rules R1-R3 (charter §4.1; rc mirrors verdict)
 verify probe --matrix [--target <sealed>] [--only <probe>]   # 16-probe union as review evidence (charter §4.3; offline RFC8032 seeds)
 verify lint-candidates <file> [--text <material>] [--reviews <file>] # shape + clause-coverage + review-pairing check without consuming spec_version
 verify collect archive <file.tgz> --out <snapshot.sqlite> [--max-entries N] [--max-bytes N] [--max-path N] # read-only, deterministic tar/tgz observations → a new SQLite snapshot (archive_entries / archive_errors / archive_meta; contract 1.3, #80)
-verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> # register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213)
+verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]… | --allow-unsigned] # register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213); --require-registered-pack enforces registered pack, live key trust, spec pins & owner active quota atomically (#205 S4)
 verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r> # registry reads with last run and scope; retire keeps the row readable
-verify instance import-latest <latest.json> --owner <who>    # record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true) (#207)
+verify instance state <id> --to <state> --reason <r> [--owner <who>] | patrol [--apply] | retention [--persist|--apply --plan-sha <sha>] # S3 lifecycle transitions, owner active quota enforcement, and persisted keep-set reclamation (#205 S3)
+verify instance rebind <legacy-id> --pack <@project/ygl-v-name>@<semver> [--keys <file> | --allow-unsigned] [--retire --reason <r>] # atomically rebind a legacy-repo instance to a registered pack with optional quota-neutral legacy retirement (#205 S5)
+verify instance cutover-check [--owner <who>] [--scope <project|global>] [--strict] # read-only S5 dual-run parity and cutover readiness check (--strict exits 1 while open legacy-repo > 0) (#205 S5)
+verify instance import-latest <latest.json> --owner <who>    # record a legacy verifier repo's latest run (instance kind legacy-repo; same run → duplicate:true; SQLite only) (#207)
+verify lease claim|renew|release|receipt|accept|publish <id> --holder <who> [--op-id <id>] [--generation <n>] [--ttl <1..3600>] # central PG fencing leases, transactional run hand-back, publish recovery and read-only receipt lookup (PG only, #205 S2)
 ```
 
 ### patrol
