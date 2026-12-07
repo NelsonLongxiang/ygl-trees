@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/offline-gate.sh",
-      "sha256": "3e63ff9ffca30ba55768cdc146abd25509492e85c8fcf40caec3d694b8f97808",
+      "sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
       "role": "gate"
     },
     {
@@ -1809,6 +1809,14 @@
       "reason": "#377 rework r2: rebase onto master@d6d92b55 after real-calls.mjs registration",
       "actor": "longxiang",
       "at": "2026-12-07T16:07:52.326Z"
+    },
+    {
+      "path": "scripts/offline-gate.sh",
+      "old_sha256": "3e63ff9ffca30ba55768cdc146abd25509492e85c8fcf40caec3d694b8f97808",
+      "new_sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
+      "reason": "#96 G1: add --record <path> and --json auditable release-tag receipt emission with rc=2 CLI guards",
+      "actor": "longxiang",
+      "at": "2026-12-07T21:22:58.098Z"
     }
   ],
   "kind": "engine",

@@ -55,7 +55,7 @@ git config core.sshCommand "ssh -o ServerAliveInterval=20 -o ServerAliveCountMax
 ### G1 离线门（roadmap/#96 条目 1）
 
 ```bash
-bash scripts/offline-gate.sh          # 干净克隆 + env -i 无凭证 install + pnpm test，rc≠0 即阻断
+bash scripts/offline-gate.sh [ref] [--record <path>] [--json]  # 干净克隆 + env -i 无凭证 install + pnpm test，rc≠0 即阻断；--record 落盘正式 tag 窗口 JSON 回执
 ```
 
 Bundle入口显式传`tsdown --config ./tsdown.config.mjs`，保留仓内minify/keepNames，不发现父目录配置。G1在干净环境校验构建命令固定该相对路径，并检查配置realpath位于本仓根（缺失或symlink指向仓外即拒绝），输出`offline-gate: tsdown config: <绝对路径>`。不可用外层配置读数或忽略仓内压缩配置的产物充当候选制品验收。
