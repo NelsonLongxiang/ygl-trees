@@ -106,7 +106,30 @@ describe.skipIf(!adminUrl)("B8 batch 3 A query CLI (official migration)", () => 
       expect((await client.query("SELECT COUNT(*)::int n FROM events")).rows[0].n).toBe(before);
     }finally{await client.query("ALTER TABLE queries RENAME COLUMN b8_hidden_engine TO engine");}
   });
-  it("query done and still-unimplemented B/C/D faces remain refused during A slice",()=>{
-    for(const args of [["research","query","done",q],["research","claim","evaluate","missing"],["research","source","fetch","https://example.test"],["kb","ingest","missing"]])expect(cli([...args,"--json"]).rc).toBe(2);
+  it("W1-R1: query done marks status='done' transactionally, is idempotent, validates ownership/args/archive/columns",async()=>{
+    const doneTarget=json(cli(["research","query","add","done-fixture","--engine","manual","--json"])).id;
+    expect(cli(["research","query","done","--json"]).rc).toBe(2);
+    const missing=cli(["research","query","done","q-missing","--json"]);expect(missing.rc).toBe(1);expect(JSON.parse(missing.out).error).toContain("query not found");
+    const foreign=cli(["research","query","done",doneTarget,"-p","other","--json"]);expect(foreign.rc).toBe(1);expect(foreign.text).toContain("query-project");
+    expect(json(cli(["research","query","list","--json"])).find((r:any)=>r.id===doneTarget).status).toBe("pending");
+
+    expect(json(cli(["research","query","done",doneTarget,"--json"]))).toEqual({id:doneTarget,status:"done"});
+    expect(json(cli(["research","query","done",doneTarget,"--json"]))).toEqual({id:doneTarget,status:"done"});
+    expect(json(cli(["research","query","list","--json"])).find((r:any)=>r.id===doneTarget).status).toBe("done");
+    expect(readdirSync(home)).toEqual(["pg-binding.json"]);
+
+    await client.query("UPDATE projects SET status='archived' WHERE id=$1",[project]);
+    try{
+      const arch=cli(["research","query","done",q,"--json"]);expect(arch.rc).toBe(1);expect(arch.text).toContain("archived");
+      expect((await client.query("SELECT status FROM queries WHERE id=$1",[q])).rows[0].status).toBe("pending");
+    }finally{await client.query("UPDATE projects SET status='active' WHERE id=$1",[project]);}
+
+    await client.query("ALTER TABLE queries RENAME COLUMN status TO b8_hidden_status");
+    try{
+      const col=cli(["research","query","done",q,"--json"]);expect(col.rc).toBe(1);expect(JSON.parse(col.out).error).toContain("queries.status");
+    }finally{await client.query("ALTER TABLE queries RENAME COLUMN b8_hidden_status TO status");}
+  });
+  it("still-unimplemented B/C/D faces remain refused",()=>{
+    for(const args of [["research","claim","evaluate","missing"],["research","source","fetch","https://example.test"],["kb","ingest","missing"]])expect(cli([...args,"--json"]).rc).toBe(2);
   });
 });
