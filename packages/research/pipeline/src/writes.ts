@@ -1237,6 +1237,22 @@ export async function jobPruneRuns(ds: DataSource, keep: number, apply: boolean)
 
 // ================================================================ artifacts (versioned appends, batch 2)
 
+const PG_TASK_COLS = {
+  artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"],
+  projects: ["id", "name", "status"],
+  events: ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"],
+};
+
+function pgQ(mgr: EntityManager, sql: string, params: unknown[] = []): Promise<any> {
+  if (ormDialect(mgr) !== "postgres") return mgr.query(sql, params as any[]);
+  let i = 0;
+  return mgr.query(sql.replace(/\?/g, () => "$" + ++i), params as any[]);
+}
+
+function pgDomainErr(mgr: EntityManager, msg: string): Error {
+  return ormDialect(mgr) === "postgres" ? new PgWriteError(msg) : new Error(msg);
+}
+
 export async function artifactAdd(
   ds: DataSource,
   projectId: string,
@@ -1247,15 +1263,24 @@ export async function artifactAdd(
   meta = ""
 ): Promise<{ row: Record<string, any>; version: number }> {
   return runTx(ds, async (mgr) => {
+    if (ormDialect(mgr) === "postgres") {
+      await requirePgColumns(mgr, PG_TASK_COLS);
+      await assertPgWriteTarget(mgr);
+      await assertPgProjectWritable(mgr, projectId);
+      // Serialize concurrent version numbering for the same (project, kind, title) on PG.
+      await mgr.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`ygl:artifact:${projectId}:${kind}:${title}`]);
+    }
     // version numbering inside the transaction — no duplicate versions under concurrency
-    const max = (await mgr.query(
+    const max = (await pgQ(
+      mgr,
       `SELECT COALESCE(MAX(version),0) AS m FROM artifacts WHERE project_id=? AND kind=? AND title=?`,
       [projectId, kind, title]
     )) as any[];
     const ver = Number(max?.[0]?.m ?? 0) + 1;
     const id = shortId(["art", projectId, kind, title, String(ver)], 10);
     const created = nowIso();
-    await mgr.query(
+    await pgQ(
+      mgr,
       `INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,meta) VALUES(?,?,?,?,?,?,?,?,?)`,
       [id, projectId, kind, title, format, content, ver, created, meta]
     );
@@ -1280,10 +1305,26 @@ export async function taskAdd(ds: DataSource, projectId: string, title: string, 
   return r.row;
 }
 
-/** Read a task row and its meta envelope inside a transaction; throws when missing. */
-async function taskRow(mgr: any, taskId: string): Promise<{ row: any; meta: any }> {
-  const rows = (await mgr.query(`SELECT * FROM artifacts WHERE id=? AND kind='task'`, [taskId])) as any[];
-  if (!rows.length) throw new Error(`task not found: ${taskId}`);
+/** Read a task row and its meta envelope inside a transaction; throws when missing or owned by another project. */
+async function taskRow(mgr: EntityManager, taskId: string, projectId?: string): Promise<{ row: any; meta: any }> {
+  const isPg = ormDialect(mgr) === "postgres";
+  if (isPg) {
+    await requirePgColumns(mgr, PG_TASK_COLS);
+    await assertPgWriteTarget(mgr);
+    if (projectId) await assertPgProjectWritable(mgr, projectId);
+  }
+  const rows = (await pgQ(
+    mgr,
+    `SELECT * FROM artifacts WHERE id=? AND kind='task'${isPg ? " FOR UPDATE" : ""}`,
+    [taskId]
+  )) as any[];
+  if (!rows.length) throw pgDomainErr(mgr, `task not found: ${taskId}`);
+  if (projectId && rows[0].project_id !== projectId) {
+    const owner = (await pgQ(mgr, "SELECT name FROM projects WHERE id=? LIMIT 1", [rows[0].project_id])) as any[];
+    const hint = owner[0]?.name ? `  (it belongs to project '${owner[0].name}' — use -p ${owner[0].name})` : "";
+    throw pgDomainErr(mgr, `task not found: ${taskId}${hint}`);
+  }
+  if (isPg && !projectId && rows[0].project_id) await assertPgProjectWritable(mgr, rows[0].project_id);
   let meta: any = {};
   try { meta = rows[0].meta ? JSON.parse(rows[0].meta) : {}; } catch { /* malformed → reset */ }
   return { row: rows[0], meta };
@@ -1291,20 +1332,20 @@ async function taskRow(mgr: any, taskId: string): Promise<{ row: any; meta: any 
 
 /** Move a task along its state machine (todo|doing|done); logs task.status. Every change stamps status_at; done
  *  stamps done_at; leaving done/cancelled (a reopen) clears done_at and cancel_reason, which describe that state. */
-export async function taskSetStatus(ds: DataSource, taskId: string, status: string): Promise<Record<string, any>> {
-  if (status === "cancelled") throw new Error("cancelling needs a reason: task cancel <id> --reason \"<why>\"");
-  if (!TASK_STEPS.includes(status)) throw new Error(`status must be one of ${TASK_STEPS.join("|")}`);
+export async function taskSetStatus(ds: DataSource, taskId: string, status: string, projectId?: string): Promise<Record<string, any>> {
+  if (status === "cancelled") throw new PgWriteError("cancelling needs a reason: task cancel <id> --reason \"<why>\"");
+  if (!TASK_STEPS.includes(status)) throw new PgWriteError(`status must be one of ${TASK_STEPS.join("|")}`);
   return runTx(ds, async (mgr) => {
-    const { row, meta } = await taskRow(mgr, taskId);
+    const { row, meta } = await taskRow(mgr, taskId, projectId);
     const from = meta.status || "todo";
     // A cancelled task is closed: it comes back only through an explicit reopen (→ todo), never straight to work.
-    if (from === "cancelled" && status !== "todo") throw new Error(`task ${taskId} is cancelled — reopen it first: task reopen ${taskId}`);
+    if (from === "cancelled" && status !== "todo") throw pgDomainErr(mgr, `task ${taskId} is cancelled — reopen it first: task reopen ${taskId}`);
     // Same status again is a no-op (review of f509022): re-stamping status_at would hide a stale task from task stale.
     if (from === status) return { id: taskId, title: row.title, from, to: status, status_at: meta.status_at || "", duplicate: true };
     const now = nowIso();
     const { done_at: _d, cancel_reason: _c, ...rest } = meta;
     const next = { ...rest, status, status_at: now, ...(status === "done" ? { done_at: now } : {}) };
-    await mgr.query(`UPDATE artifacts SET meta=?, updated=? WHERE id=?`, [JSON.stringify(next), now, taskId]);
+    await pgQ(mgr, `UPDATE artifacts SET meta=?, updated=? WHERE id=?`, [JSON.stringify(next), now, taskId]);
     await logEvent(mgr, "task.status", "task", taskId, `${from} → ${status}`, "info");
     return { id: taskId, title: row.title, from, to: status, status_at: now };
   });
@@ -1312,15 +1353,15 @@ export async function taskSetStatus(ds: DataSource, taskId: string, status: stri
 
 /** Close a task without doing it (#220): status cancelled with a required reason, instead of a fake done or an
  *  open todo nobody will touch. Already cancelled → dup (reason unchanged). */
-export async function taskCancel(ds: DataSource, taskId: string, reason: string): Promise<Record<string, any>> {
-  if (!reason.trim()) throw new Error("task cancel needs --reason");
+export async function taskCancel(ds: DataSource, taskId: string, reason: string, projectId?: string): Promise<Record<string, any>> {
+  if (!reason.trim()) throw new PgWriteError("task cancel needs --reason");
   return runTx(ds, async (mgr) => {
-    const { row, meta } = await taskRow(mgr, taskId);
+    const { row, meta } = await taskRow(mgr, taskId, projectId);
     const from = meta.status || "todo";
     if (from === "cancelled") return { id: taskId, title: row.title, from, to: "cancelled", cancel_reason: meta.cancel_reason, duplicate: true };
     const now = nowIso();
     const { done_at: _d, ...rest } = meta;
-    await mgr.query(`UPDATE artifacts SET meta=?, updated=? WHERE id=?`,
+    await pgQ(mgr, `UPDATE artifacts SET meta=?, updated=? WHERE id=?`,
       [JSON.stringify({ ...rest, status: "cancelled", status_at: now, cancel_reason: reason.trim() }), now, taskId]);
     await logEvent(mgr, "task.status", "task", taskId, `${from} → cancelled: ${reason.trim()}`, "info");
     return { id: taskId, title: row.title, from, to: "cancelled", cancel_reason: reason.trim(), status_at: now };
@@ -1328,12 +1369,12 @@ export async function taskCancel(ds: DataSource, taskId: string, reason: string)
 }
 
 /** Set (or change) a task's owner (#220 T5). Same owner again → dup. */
-export async function taskAssign(ds: DataSource, taskId: string, owner: string): Promise<Record<string, any>> {
-  if (!owner.trim()) throw new Error("task assign needs an owner");
+export async function taskAssign(ds: DataSource, taskId: string, owner: string, projectId?: string): Promise<Record<string, any>> {
+  if (!owner.trim()) throw new PgWriteError("task assign needs an owner");
   return runTx(ds, async (mgr) => {
-    const { row, meta } = await taskRow(mgr, taskId);
+    const { row, meta } = await taskRow(mgr, taskId, projectId);
     if (meta.owner === owner.trim()) return { id: taskId, title: row.title, owner: meta.owner, duplicate: true };
-    await mgr.query(`UPDATE artifacts SET meta=?, updated=? WHERE id=?`, [JSON.stringify({ ...meta, owner: owner.trim() }), nowIso(), taskId]);
+    await pgQ(mgr, `UPDATE artifacts SET meta=?, updated=? WHERE id=?`, [JSON.stringify({ ...meta, owner: owner.trim() }), nowIso(), taskId]);
     await logEvent(mgr, "task.assign", "task", taskId, `${meta.owner || "—"} → ${owner.trim()}`, "info");
     return { id: taskId, title: row.title, from: meta.owner || "", owner: owner.trim() };
   });
