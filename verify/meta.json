@@ -210,7 +210,7 @@
     },
     {
       "path": "scripts/readme-verify.sh",
-      "sha256": "9ade2a17e1ba2ebe1ababea9bc9235f9fa973157e6cec3f2bba95b950e49777b",
+      "sha256": "d926df7595171e6b9a8e0cc9f2b250056f39351030aea0d1c8c2e124455dec13",
       "role": "gate"
     },
     {
@@ -237,6 +237,11 @@
       "path": "scripts/stage-web-dist.mjs",
       "sha256": "64a5e1067bc27612fd0aae2c7c9e9e6e8b1aadaf7a53aaa1c36ca1e73623d380",
       "role": "build"
+    },
+    {
+      "path": "scripts/test-full.sh",
+      "sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "role": "test"
     },
     {
       "path": "scripts/tree-contract-matrix.mjs",
@@ -1811,12 +1816,28 @@
       "at": "2026-12-07T16:07:52.326Z"
     },
     {
+      "path": "scripts/test-full.sh",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "longxiang",
+      "at": "2026-12-07T20:55:00.747Z"
+    },
+    {
+      "path": "scripts/readme-verify.sh",
+      "old_sha256": "9ade2a17e1ba2ebe1ababea9bc9235f9fa973157e6cec3f2bba95b950e49777b",
+      "new_sha256": "d926df7595171e6b9a8e0cc9f2b250056f39351030aea0d1c8c2e124455dec13",
+      "reason": "#420: reuse YGL_UNIT_RESULT_FILE from test:unit in readme:verify count gate instead of running full vitest twice",
+      "actor": "longxiang",
+      "at": "2026-12-07T20:55:00.784Z"
+    },
+    {
       "path": "scripts/offline-gate.sh",
       "old_sha256": "3e63ff9ffca30ba55768cdc146abd25509492e85c8fcf40caec3d694b8f97808",
       "new_sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
-      "reason": "#96 G1: add --record <path> and --json auditable release-tag receipt emission with rc=2 CLI guards",
+      "reason": "G1 --record/--json after merging master@b33f2192",
       "actor": "longxiang",
-      "at": "2026-12-07T21:22:58.098Z"
+      "at": "2026-12-07T22:37:45.603Z"
     }
   ],
   "kind": "engine",
