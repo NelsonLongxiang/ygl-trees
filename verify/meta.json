@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "a294c538f1729eb6f7b7ce8d3f8dfb48d9938c6d1a1f9e5cd6694cfe3eb83250",
+      "sha256": "9adacdfc6cac73a1d73e75ec64de8b7d5e80525a37a198869b70e0383d23e905",
       "role": "gate"
     },
     {
@@ -1764,6 +1764,22 @@
       "reason": "#386 rework: refuse --write with foreign --platform (rc=2), merge master@df05989, clarify linux provenance",
       "actor": "longxiang",
       "at": "2026-12-06T22:13:15.958Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "a294c538f1729eb6f7b7ce8d3f8dfb48d9938c6d1a1f9e5cd6694cfe3eb83250",
+      "new_sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
+      "reason": "#96 G4: harden commit-claims flag/empty-range/invalid-ref handling and add auditable --json/--record evidence output",
+      "actor": "longxiang",
+      "at": "2026-12-06T22:22:29.290Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "d4986b8da56e3d73708847166eeb9e70d7641994e07a1c2dda1947ef1b5cb298",
+      "new_sha256": "9adacdfc6cac73a1d73e75ec64de8b7d5e80525a37a198869b70e0383d23e905",
+      "reason": "#96 G4 rework: fail closed (rc=2) on empty/reversed range unless --allow-empty, rc=2 on invalid/non-commit ref, sync master@a5f00532",
+      "actor": "longxiang",
+      "at": "2026-12-06T23:09:13.452Z"
     }
   ],
   "kind": "engine",
