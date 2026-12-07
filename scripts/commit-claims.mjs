@@ -7,41 +7,175 @@
  * 对照该提交的变更文件列表（前缀匹配）；声称了却不在 = 红（rc1）。
  * 豁免面（#96 复核 comment 6440944943）：
  *   ① message 里的 `reads:<path>` 行显式声明「只读不称」——该 path 豁免；
- *   ② 命令行 --allow <path>[,<path>] 显式豁免（发版区间跑批用，须在发布记录注明理由）；
+ *   ② 命令行 --allow <path>[,<path>] 显式豁免（发版区间跑批用，须在发布记录注明理由，可重复传入）；
  *   ③ 不含 / 的普通词不检查（避免英文句子误报）。
  *
- * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]
+ * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-empty] [--json] [--record <file>]
  */
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
-const args = process.argv.slice(2);
-const root = args.includes("--root") ? args[args.indexOf("--root") + 1] : ".";
-const allowIdx = args.indexOf("--allow");
-const allow = new Set(allowIdx >= 0 && args[allowIdx + 1] ? args[allowIdx + 1].split(",").filter(Boolean) : []);
-const target = args.find((a) => !a.startsWith("--") && a !== root) || "";
-if (!target) {
-  console.error("usage: node scripts/commit-claims.mjs <commit-or-range> [--root <repo>]");
+const USAGE = "usage: node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-empty] [--json] [--record <file>]";
+
+function normRule(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^[.\/]+|\/+$/g, "");
+}
+
+function parseCli(argv) {
+  let root = null;
+  let record = null;
+  let asJson = false;
+  let allowEmpty = false;
+  const allow = [];
+  const positionals = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--json") {
+      asJson = true;
+      continue;
+    }
+    if (a === "--allow-empty") {
+      allowEmpty = true;
+      continue;
+    }
+    if (a === "--root") {
+      const v = argv[++i];
+      if (root !== null) return { error: "commit-claims: duplicate --root" };
+      if (!v || v.startsWith("--")) return { error: "commit-claims: --root requires a repository path" };
+      root = v;
+      continue;
+    }
+    if (a === "--record") {
+      const v = argv[++i];
+      if (record !== null) return { error: "commit-claims: duplicate --record" };
+      if (!v || v.startsWith("--")) return { error: "commit-claims: --record requires an output file path" };
+      record = v;
+      continue;
+    }
+    if (a === "--allow") {
+      const v = argv[++i];
+      if (!v || v.startsWith("--")) return { error: "commit-claims: --allow requires at least one path" };
+      const parts = v.split(",").map(normRule).filter(Boolean);
+      if (!parts.length) return { error: "commit-claims: --allow requires at least one non-empty path" };
+      allow.push(...parts);
+      continue;
+    }
+    if (a.startsWith("--")) {
+      return { error: `commit-claims: unknown option '${a}'` };
+    }
+    positionals.push(a);
+  }
+
+  if (positionals.length !== 1) {
+    return { error: positionals.length === 0 ? USAGE : `commit-claims: expected 1 <commit-or-range>, got ${positionals.length}` };
+  }
+  return {
+    target: positionals[0],
+    root: root ?? ".",
+    record,
+    asJson,
+    allowEmpty,
+    allow: [...new Set(allow)],
+  };
+}
+
+function matchExemption(norm, rules) {
+  for (const rule of rules) {
+    if (norm === rule || norm.startsWith(rule + "/")) return rule;
+  }
+  return null;
+}
+
+const parsed = parseCli(process.argv.slice(2));
+if (parsed.error) {
+  console.error(parsed.error);
+  if (parsed.error !== USAGE) console.error(USAGE);
   process.exit(2);
 }
-const git = (a) => execFileSync("git", a, { cwd: root, encoding: "utf8" });
 
-// range → commit list; single rev → itself
-const revs = target.includes("..")
-  ? git(["log", "--format=%H", target]).split("\n").filter(Boolean)
-  : [git(["rev-parse", target]).trim()];
+const { target, root, record, asJson, allowEmpty, allow } = parsed;
+const git = (a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+function emit(payload, rc) {
+  if (record) {
+    const outPath = resolve(record);
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  }
+  if (asJson) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else if (payload.error) {
+    console.error(`commit-claims: ${payload.error} (G4)`);
+  } else {
+    for (const ex of payload.exempted) {
+      console.log(`  · exempted (${ex.via}): ${ex.short} '${ex.path}' (matched '${ex.matched}')`);
+    }
+    for (const m of payload.misses) {
+      console.error(`  ✗ claim miss: ${m.short} message names '${m.path}' but the diff touches none of it (G4)`);
+    }
+    if (!payload.ok) {
+      console.error(`commit-claims: ${payload.misses.length} claimed-but-absent path(s) across ${payload.commits} commit(s) (G4)`);
+    } else {
+      const exNote = payload.exempted.length ? `, ${payload.exempted.length} exempted` : "";
+      console.log(`commit-claims: ${payload.commits} commit(s) clean${exNote} (G4)`);
+    }
+  }
+  process.exit(rc);
+}
+
+let revs;
+try {
+  // range → commit list; single rev → itself
+  revs = target.includes("..")
+    ? git(["log", "--format=%H", target]).split("\n").filter(Boolean)
+    : [git(["rev-parse", "--verify", `${target}^{commit}`]).trim()];
+} catch (err) {
+  const msg = String(err?.stderr || err?.message || err).trim().split("\n")[0] || `invalid git ref: ${target}`;
+  emit({ gate: "G4", ok: false, target, commits: 0, allow, allow_empty: allowEmpty, misses: [], exempted: [], error: msg, at: new Date().toISOString() }, 2);
+}
+
+if (revs.length === 0) {
+  if (!allowEmpty) {
+    emit(
+      {
+        gate: "G4",
+        ok: false,
+        target,
+        commits: 0,
+        allow,
+        allow_empty: false,
+        misses: [],
+        exempted: [],
+        error: "empty range: 0 commits matched (check ref order or pass --allow-empty if intentional)",
+        at: new Date().toISOString(),
+      },
+      2
+    );
+  }
+  emit({ gate: "G4", ok: true, target, commits: 0, allow, allow_empty: true, misses: [], exempted: [], at: new Date().toISOString() }, 0);
+}
 
 const topLevel = new Set(
-    git(["ls-tree", "--name-only", revs[0]])
-      .split("\n")
-      .filter(Boolean)
-      .map((n) => n.replace(/\/$/, ""))
-  );
-let bad = 0;
+  git(["ls-tree", "--name-only", revs[0]])
+    .split("\n")
+    .filter(Boolean)
+    .map((n) => n.replace(/\/$/, ""))
+);
+
+const misses = [];
+const exempted = [];
 for (const rev of revs) {
   const msg = git(["log", "-1", "--format=%B", rev]);
   // message 内显式「只读」声明（reads:<path>）——该 path 本提交不算声称
-  const readsDeclared = new Set();
-  for (const m of msg.matchAll(/^reads:\s*(\S+)/gim)) readsDeclared.add(m[1].replace(/^[.\/]+|[.,;:)\"'\]]+$/g, ""));
+  const readsDeclared = [];
+  for (const m of msg.matchAll(/^reads:\s*(\S+)/gim)) {
+    const cleaned = m[1].replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\/+$/, "");
+    if (cleaned) readsDeclared.push(cleaned);
+  }
   const stat = git(["show", "--format=", "--name-only", rev]);
   const changed = stat.split("\n").filter(Boolean);
   // 路径样 token：反引号内含 / 的串、裸含 / 且不带空格的词、<path> 形
@@ -64,19 +198,31 @@ for (const rev of revs) {
     // "db/stats/--json"、"init-pg/self-check" 这类引述他文件内容的散文不报。
     const first = norm.split("/")[0];
     if (!topLevel.has(first)) continue;
-    if (allow.has(norm) || [...allow].some((a) => norm.startsWith(a))) continue; // ② 显式豁免
-    if (readsDeclared.has(norm) || [...readsDeclared].some((a) => norm.startsWith(a + "/") || norm === a)) continue; // ① reads: 声明
     if (norm.startsWith("--")) continue;
     const hit = changed.some((f) => f === norm || f.startsWith(norm + "/") || f.startsWith(norm) || norm.startsWith(f + "/"));
-    if (!hit) {
-      bad++;
-      console.error(`  ✗ claim miss: ${rev.slice(0, 8)} message names '${norm}' but the diff touches none of it (G4)`);
+    if (hit) continue;
+    const allowHit = matchExemption(norm, allow);
+    if (allowHit) {
+      exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "allow", matched: allowHit });
+      continue;
     }
+    const readsHit = matchExemption(norm, readsDeclared);
+    if (readsHit) {
+      exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "reads", matched: readsHit });
+      continue;
+    }
+    misses.push({ commit: rev, short: rev.slice(0, 8), path: norm });
   }
 }
-if (bad) {
-  console.error(`commit-claims: ${bad} claimed-but-absent path(s) across ${revs.length} commit(s) (G4)`);
-  process.exit(1);
-}
-console.log(`commit-claims: ${revs.length} commit(s) clean (G4)`);
-process.exit(0);
+
+const payload = {
+  gate: "G4",
+  ok: misses.length === 0,
+  target,
+  commits: revs.length,
+  allow,
+  misses,
+  exempted,
+  at: new Date().toISOString(),
+};
+emit(payload, misses.length === 0 ? 0 : 1);
