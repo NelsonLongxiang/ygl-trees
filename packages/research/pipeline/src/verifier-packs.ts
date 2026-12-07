@@ -65,7 +65,10 @@ export type VerifierPackReason =
   | "not_registered"
   | "retired"
   | "digest_mismatch"
-  | "cross_project";
+  | "cross_project"
+  | "not_found"
+  | "invalid_kind"
+  | "already_retired";
 
 export class VerifierPackError extends Error {
   readonly rc: 1 | 2;
@@ -832,7 +835,7 @@ export async function verifierPackList(
   });
 }
 
-async function revokeLeaseOnOwnerChangePg(mgr: EntityManager, instanceId: string): Promise<void> {
+async function revokeLeaseOnOwnerChangePg(mgr: EntityManager, instanceId: string, reason = "owner_change"): Promise<void> {
   const cur = (await mgr.query(
     `SELECT generation::text AS generation,holder FROM verifier_leases WHERE instance_id=$1 FOR UPDATE`,
     [instanceId]
@@ -852,7 +855,7 @@ async function revokeLeaseOnOwnerChangePg(mgr: EntityManager, instanceId: string
       : []) as Array<{ generation: string }>;
   if (cur[0].holder !== null && rows.length) {
     await logEvent(mgr, "verifier.lease.revoke", "verifier_instance", instanceId, {
-      reason: "owner_change",
+      reason,
       previous_holder: cur[0].holder,
       next_generation: rows[0].generation,
     });
@@ -952,5 +955,210 @@ export async function verifierInstanceCreateBound(
       await logEvent(mgr, "verifier.instance.update", "verifier_instance", row.id, { fields: updated, pack_id: pack.id });
     }
     return { row: (await q(`SELECT * FROM verifier_instances WHERE id=?`, [row.id]))[0], pack, dup: true, updated };
+  });
+}
+
+export interface VerifierInstanceRebindInput {
+  legacy_id: string;
+  pack: string;
+  pack_version: string;
+  target?: string;
+  rev?: string;
+  params?: Record<string, string>;
+  owner?: string;
+  schedule?: string;
+  state?: "draft" | "active";
+  retire?: boolean;
+  retire_reason?: string;
+  /** Caller supplies the exact canonical binding serializer + identity digest used by `verify instance create`. */
+  buildIdentity: (args: {
+    pack: string;
+    version: string;
+    binding: { target: string; rev: string; params: Record<string, string> };
+  }) => { id: string; identity_sha256: string; binding: string };
+}
+
+export interface VerifierInstanceRebindResult {
+  legacy: Record<string, any>;
+  instance: Record<string, any>;
+  pack: VerifierPackRecord;
+  dup: boolean;
+  updated: string[];
+  retired: boolean;
+}
+
+/** #205 S5 Slice 2: atomically rebind a `legacy-repo` instance to a registered `verifier_packs` entry,
+ *  with optional same-transaction retirement of the legacy instance (quota-neutral when owner stays active).
+ *  Any validation, pack-trust, scope, or quota failure rolls back with zero partial writes. */
+export async function verifierInstanceRebind(
+  ds: DataSource,
+  input: VerifierInstanceRebindInput,
+  opts?: VerifierInstanceBoundOptions
+): Promise<VerifierInstanceRebindResult> {
+  const legacyId = typeof input?.legacy_id === "string" ? input.legacy_id.trim() : "";
+  if (!legacyId) throw new VerifierPackError(2, "invalid", "legacy_id is required");
+  const packName = typeof input?.pack === "string" ? input.pack.trim() : "";
+  parseVerifierPackScope(packName);
+  const packVersion = requireSemver(input?.pack_version, "pack_version");
+  const retire = input.retire === true;
+  const retireReason = typeof input.retire_reason === "string" ? input.retire_reason.trim() : "";
+  if (retire && !retireReason) {
+    throw new VerifierPackError(2, "invalid", "retire_reason is required when retire is true");
+  }
+  const limit = opts?.owner_active_quota ?? S3_D3_DEFAULTS.owner_active_quota;
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new VerifierLifecycleError(2, "invalid", "owner_active_quota must be a positive integer");
+  }
+
+  return runTx(ds, async (mgr) => {
+    const { isPg, q } = queryAdapter(mgr);
+    const legacyRows = await q(`SELECT * FROM verifier_instances WHERE id=?${isPg ? " FOR UPDATE" : ""}`, [legacyId]);
+    if (!legacyRows.length) {
+      throw new VerifierPackError(1, "not_found", `legacy verifier instance not found: ${legacyId}`);
+    }
+    const legacy = legacyRows[0];
+    if (legacy.kind !== "legacy-repo") {
+      throw new VerifierPackError(
+        2,
+        "invalid_kind",
+        `verifier instance ${legacyId} has kind "${legacy.kind}", expected "legacy-repo"; rebind only applies to legacy-repo instances`
+      );
+    }
+    if (legacy.state === "retired") {
+      throw new VerifierPackError(
+        2,
+        "already_retired",
+        `legacy verifier instance ${legacyId} is already retired`
+      );
+    }
+
+    let parsedLegacy: Record<string, any> = {};
+    try {
+      const raw = JSON.parse(String(legacy.binding || "{}"));
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) parsedLegacy = raw;
+    } catch {
+      parsedLegacy = {};
+    }
+    const inheritedTarget = typeof parsedLegacy.target === "string" ? parsedLegacy.target.trim() : "";
+    const inheritedRev = typeof parsedLegacy.rev === "string" ? parsedLegacy.rev.trim() : "";
+    const inheritedParams: Record<string, string> = {};
+    if (parsedLegacy.params && typeof parsedLegacy.params === "object" && !Array.isArray(parsedLegacy.params)) {
+      for (const [k, v] of Object.entries(parsedLegacy.params)) {
+        if (typeof v === "string") inheritedParams[k] = v;
+      }
+    }
+
+    const target = (input.target !== undefined ? input.target.trim() : inheritedTarget);
+    if (!target) {
+      throw new VerifierPackError(2, "invalid", `legacy instance ${legacyId} has no target; pass --target <kind>:<ref>`);
+    }
+    if (target.startsWith("git:") && !extractGitRepoName(target)) {
+      throw new VerifierPackError(2, "invalid", `target "${target}" names no repository: use git:<owner>/<repo> or git:<repo>`);
+    }
+    const rev = input.rev !== undefined ? input.rev.trim() : inheritedRev;
+    const params = input.params !== undefined ? input.params : inheritedParams;
+    const owner = (input.owner !== undefined ? input.owner.trim() : String(legacy.owner || "").trim());
+    if (!owner) {
+      throw new VerifierPackError(2, "invalid", `legacy instance ${legacyId} has no owner; pass --owner <who>`);
+    }
+    const schedule = input.schedule !== undefined
+      ? input.schedule.trim()
+      : (String(legacy.schedule || "").trim() || "manual");
+    const state: "draft" | "active" = input.state ?? "active";
+
+    const pack = await verifierPackResolveIn(
+      mgr,
+      {
+        name: packName,
+        version: packVersion,
+        target,
+        expected_manifest_sha256: opts?.expected_manifest_sha256,
+        expected_engine: opts?.expected_engine,
+        expected_spec_digests: opts?.expected_spec_digests,
+        require_signed: opts?.require_signed,
+        key_table: opts?.key_table,
+        canonical_manifest: opts?.canonical_manifest,
+      },
+      true
+    );
+
+    const built = input.buildIdentity({ pack: packName, version: packVersion, binding: { target, rev, params } });
+    const quotaExclude = retire && legacy.owner === owner && legacy.state === "active" ? String(legacy.id) : undefined;
+    const selSql = `SELECT * FROM verifier_instances WHERE identity_sha256=?${isPg ? " FOR UPDATE" : ""}`;
+    let ex = await q(selSql, [built.identity_sha256]);
+    let targetRow: Record<string, any> | null = null;
+    let dup = false;
+    const updated: string[] = [];
+
+    if (!ex.length) {
+      if (state === "active") {
+        await assertOwnerActiveQuota(mgr, isPg, owner, limit, quotaExclude);
+      }
+      const now = nowIso();
+      const incarnation = `inc_${randomBytes(12).toString("hex")}`;
+      const ins = await q(
+        `INSERT INTO verifier_instances(id,identity_sha256,kind,pack,pack_version,binding,owner,schedule,state,note,created,updated,incarnation,binding_rev) VALUES(?,?,?,?,?,?,?,?,?,'',?,?,?,1)${isPg ? " ON CONFLICT (identity_sha256) DO NOTHING RETURNING *" : ""}`,
+        [built.id, built.identity_sha256, "pack", packName, packVersion, built.binding, owner, schedule, state, now, now, incarnation]
+      );
+      if (!isPg || ins.length) {
+        await logEvent(mgr, "verifier.instance.create", "verifier_instance", built.id, {
+          pack: `${packName}@${packVersion}`,
+          pack_id: pack.id,
+          manifest_sha256: pack.manifest_sha256,
+          owner,
+          state,
+          rebound_from: legacyId,
+        });
+        targetRow = isPg ? ins[0] : (await q(`SELECT * FROM verifier_instances WHERE id=?`, [built.id]))[0];
+      } else {
+        ex = await q(selSql, [built.identity_sha256]);
+      }
+    }
+
+    if (!targetRow) {
+      dup = true;
+      const row = ex[0];
+      if (owner && owner !== row.owner) updated.push("owner");
+      if (schedule && schedule !== row.schedule) updated.push("schedule");
+      if (updated.length) {
+        const ownerChanged = updated.includes("owner");
+        if (ownerChanged && row.state === "active") {
+          await assertOwnerActiveQuota(mgr, isPg, owner, limit, quotaExclude ?? String(row.id));
+        }
+        await q(`UPDATE verifier_instances SET owner=?,schedule=?,updated=?,binding_rev=binding_rev+? WHERE id=?`, [
+          ownerChanged ? owner : row.owner,
+          updated.includes("schedule") ? schedule : row.schedule,
+          nowIso(),
+          ownerChanged ? 1 : 0,
+          row.id,
+        ]);
+        if (isPg && ownerChanged) await revokeLeaseOnOwnerChangePg(mgr, row.id);
+        await logEvent(mgr, "verifier.instance.update", "verifier_instance", row.id, { fields: updated, pack_id: pack.id, rebound_from: legacyId });
+      }
+      targetRow = (await q(`SELECT * FROM verifier_instances WHERE id=?`, [row.id]))[0];
+    }
+
+    if (retire) {
+      const now = nowIso();
+      await q(`UPDATE verifier_instances SET state='retired',note=?,updated=? WHERE id=?`, [retireReason, now, legacyId]);
+      if (isPg) await revokeLeaseOnOwnerChangePg(mgr, legacyId, "rebind_retire");
+      await logEvent(mgr, "verifier.instance.retire", "verifier_instance", legacyId, {
+        reason: retireReason,
+        rebound_to: String(targetRow!.id),
+        pack_id: pack.id,
+      });
+    }
+
+    await logEvent(mgr, "verifier.instance.rebind", "verifier_instance", String(targetRow!.id), {
+      legacy_id: legacyId,
+      pack: `${packName}@${packVersion}`,
+      pack_id: pack.id,
+      manifest_sha256: pack.manifest_sha256,
+      retired_legacy: retire,
+      ...(retire ? { retire_reason: retireReason } : {}),
+    });
+
+    const freshLegacy = (await q(`SELECT * FROM verifier_instances WHERE id=?`, [legacyId]))[0];
+    return { legacy: freshLegacy, instance: targetRow!, pack, dup, updated, retired: retire };
   });
 }

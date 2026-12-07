@@ -35,6 +35,7 @@ import {
 } from "../../../research/pipeline/src/verifier-lifecycle-apply";
 import {
   verifierInstanceCreateBound,
+  verifierInstanceRebind,
   VerifierPackError,
 } from "../../../research/pipeline/src/verifier-packs";
 import { loadSigningKeyTable, parseExpectSpecFlags } from "./verify-pack";
@@ -43,7 +44,7 @@ import { applyVerifierRetention, persistRetentionPlan } from "./verify-lifecycle
 import { jcsCanonical } from "./jcs";
 import { strictIsoTimestamp } from "./as-of";
 
-export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|state|import-latest|patrol|retention (see ygl-trees verify --help)";
+export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|state|rebind|import-latest|patrol|retention (see ygl-trees verify --help)";
 
 /** Pack names follow verifier-pack-plan §4.1: the `ygl-v-` prefix is a hard rule (scoped form allowed). */
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -60,7 +61,8 @@ const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "
 const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
 const STATE_FLAGS = ["to", "reason", "owner", "quota"];
 const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"];
-export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
+const REBIND_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec", "retire", "reason"];
+export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", "retire", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -141,6 +143,79 @@ export function parseCreate(flags: Record<string, any>): string | {
   const repo = gitRepoName(target);
   if (scope && repo && scope !== repo) return `--pack scope @${scope} does not match the target repository ${repo}: a project pack verifies only its own project (use @${repo}/…)`;
   return { pack, version, binding: { target, rev, params }, owner, schedule, state };
+}
+
+/** Parse and validate `rebind` flags (pure, I/O-free). Target/rev/owner/schedule are optional and inherit from the legacy instance. */
+export function parseRebind(rest: string[], flags: Record<string, any>): string | {
+  legacy_id: string;
+  pack: string;
+  version: string;
+  target?: string;
+  rev?: string;
+  params?: Record<string, string>;
+  owner?: string;
+  schedule?: string;
+  state: "draft" | "active";
+  retire: boolean;
+  retire_reason?: string;
+} {
+  const legacyId = (rest[1] ?? "").trim();
+  const packRef = flag(flags.pack);
+  if (!legacyId || !packRef) return `verify instance rebind needs <legacy-id> and --pack <name@version> — ${USAGE_INSTANCE}`;
+  const at = packRef.lastIndexOf("@");
+  if (at <= 0) return `--pack must be <name>@<version>, got: ${packRef}`;
+  const pack = packRef.slice(0, at), version = packRef.slice(at + 1);
+  if (!PACK_RE.test(pack)) return `--pack name must start with ygl-v- (scoped: @scope/ygl-v-…), lowercase [a-z0-9-] — got: ${pack}`;
+  if (!SEMVER_RE.test(version)) return `--pack version must be MAJOR.MINOR.PATCH, got: ${version}`;
+  const scope = SCOPE_RE.exec(pack)?.[1];
+  if (!scope && !GLOBAL_PACKS.includes(pack)) return `--pack ${pack}: unscoped ygl-v-* names are reserved for the global packs (${GLOBAL_PACKS.join(", ")}); a project pack is @<project>/ygl-v-<name>`;
+  let target: string | undefined;
+  if (flags.target !== undefined) {
+    target = flag(flags.target);
+    if (!target || !TARGET_RE.test(target)) return `--target must be <kind>:<ref> (kind lowercase, e.g. git:owner/repo), got: ${String(flags.target)}`;
+    if (target.startsWith("git:") && !gitRepoName(target)) return `--target ${target} names no repository: use git:<owner>/<repo> or git:<repo>`;
+    const repo = gitRepoName(target);
+    if (scope && repo && scope !== repo) return `--pack scope @${scope} does not match the target repository ${repo}: a project pack verifies only its own project (use @${repo}/…)`;
+  }
+  if (flags.rev === true) return "--rev needs a value";
+  const rev = flags.rev !== undefined ? flag(flags.rev) : undefined;
+  let params: Record<string, string> | undefined;
+  if (flags.param !== undefined) {
+    const seen = new Map<string, string>();
+    for (const raw of list(flags.param)) {
+      const eq = raw.indexOf("=");
+      if (eq <= 0) return `--param must be k=v, got: ${raw}`;
+      const k = raw.slice(0, eq), v = raw.slice(eq + 1);
+      if (!PARAM_KEY_RE.test(k)) return `--param key must match [a-z][a-z0-9_.-]*, got: ${k}`;
+      if (seen.has(k) && seen.get(k) !== v) return `--param ${k} given twice with different values`;
+      seen.set(k, v);
+    }
+    params = Object.fromEntries(seen);
+  }
+  if (flags.owner !== undefined && !flag(flags.owner)) return "--owner needs a value";
+  const owner = flags.owner !== undefined ? flag(flags.owner) : undefined;
+  if (flags.schedule === true) return "--schedule needs a value";
+  const schedule = flags.schedule !== undefined ? flag(flags.schedule) : undefined;
+  if (schedule !== undefined && (!schedule || !SCHEDULE_RE.test(schedule))) return `--schedule must be manual | on-push | every:<N>m, got: ${String(flags.schedule)}`;
+  const state: "draft" | "active" = flags.draft === true || flags.draft === "true" ? "draft" : "active";
+  const rBoolErr = boolFlagErr(flags, "retire");
+  if (rBoolErr) return rBoolErr;
+  const retire = flags.retire === true;
+  if (retire && !flag(flags.reason)) return "--retire requires --reason <why>";
+  if (!retire && flags.reason !== undefined) return "--reason only applies with --retire";
+  return {
+    legacy_id: legacyId,
+    pack,
+    version,
+    ...(target !== undefined ? { target } : {}),
+    ...(rev !== undefined ? { rev } : {}),
+    ...(params !== undefined ? { params } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+    ...(schedule !== undefined ? { schedule } : {}),
+    state,
+    retire,
+    ...(retire ? { retire_reason: flag(flags.reason) } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- #207 S1: legacy-repo bridge
@@ -232,6 +307,7 @@ const SUB_FLAGS: Record<string, string[]> = {
   show: [],
   retire: ["reason"],
   state: STATE_FLAGS,
+  rebind: REBIND_FLAGS,
   "import-latest": ["owner"],
   patrol: PATROL_FLAGS,
   retention: RETENTION_FLAGS,
@@ -309,6 +385,31 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
     if (!STATES.includes(String(flags.to).trim())) return `--to must be one of ${STATES.join("|")}, got: ${String(flags.to)}`;
     if (flags.owner !== undefined && (typeof flags.owner !== "string" || !flags.owner.trim())) return "--owner needs a value";
     return posIntFlag(flags, "quota");
+  }
+  if (sub === "rebind") {
+    const qErr = posIntFlag(flags, "quota");
+    if (qErr) return qErr;
+    const uErr = boolFlagErr(flags, "allow-unsigned");
+    if (uErr) return uErr;
+    const allowUnsigned = flags["allow-unsigned"] === true;
+    for (const k of ["keys", "expect-manifest", "expect-engine"]) {
+      if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+    }
+    if (!allowUnsigned && !flags.keys) {
+      return "verify instance rebind requires --keys <signing-keys.json> to verify registered pack trust (or pass --allow-unsigned for unsigned local packs)";
+    }
+    if (flags["expect-manifest"] !== undefined && !/^[0-9a-f]{64}$/i.test(String(flags["expect-manifest"]).trim())) {
+      return "--expect-manifest must be 64 hex chars (sha256)";
+    }
+    if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
+      return "--expect-engine must be MAJOR.MINOR.PATCH";
+    }
+    if (flags["expect-spec"] !== undefined) {
+      const parsedSpecs = parseExpectSpecFlags(flags["expect-spec"]);
+      if (typeof parsedSpecs === "string") return parsedSpecs;
+    }
+    const p = parseRebind(rest, flags);
+    return typeof p === "string" ? p : null;
   }
   if (sub === "import-latest") return rest[1] && flag(flags.owner) ? null : `verify instance import-latest needs <latest.json> and --owner — ${USAGE_INSTANCE}`;
   if (sub === "patrol") {
@@ -552,6 +653,59 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         if (ctx.json) emitJson(ctx, payload, 2);
         else if (r.duplicate) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${id} is already ${r.state}`, ctx.color));
         else out(ctx, `  ✓ verifier instance transitioned: ${id}  ${r.previous_state}→${r.state}  (${reason})`);
+        return 0;
+      })
+      .catch(fail);
+  }
+
+  if (sub === "rebind") {
+    const f = args.flags ?? {};
+    const p = parseRebind(rest, f) as Exclude<ReturnType<typeof parseRebind>, string>;
+    let keyTable: SigningKeyTable | null = null;
+    if (f.keys) {
+      try { keyTable = loadSigningKeyTable(String(f.keys).trim()); }
+      catch (e: any) { bad(ctx, `signing key table error: ${e?.message || e}`); return 1; }
+    }
+    const expectedSpecs = parseExpectSpecFlags(f["expect-spec"]) as Record<string, string>;
+    const quota = f.quota !== undefined ? Number(f.quota) : undefined;
+    return workspaceOrm(env)
+      .then((ds) => verifierInstanceRebind(ds, {
+        legacy_id: p.legacy_id,
+        pack: p.pack,
+        pack_version: p.version,
+        target: p.target,
+        rev: p.rev,
+        params: p.params,
+        owner: p.owner,
+        schedule: p.schedule,
+        state: p.state,
+        retire: p.retire,
+        retire_reason: p.retire_reason,
+        buildIdentity: ({ pack, version, binding }) => ({
+          ...instanceIdentity(pack, version, binding),
+          binding: jcsCanonical(binding),
+        }),
+      }, {
+        require_signed: f["allow-unsigned"] !== true,
+        key_table: keyTable,
+        expected_manifest_sha256: f["expect-manifest"] !== undefined ? String(f["expect-manifest"]).trim().toLowerCase() : undefined,
+        expected_engine: f["expect-engine"] !== undefined ? String(f["expect-engine"]).trim() : undefined,
+        expected_spec_digests: Object.keys(expectedSpecs).length ? expectedSpecs : undefined,
+        owner_active_quota: quota,
+      }))
+      .then(async (r): Promise<number> => {
+        const inst = present((await queryInstanceRow(env, r.instance.id)) ?? r.instance);
+        const leg = present((await queryInstanceRow(env, r.legacy.id)) ?? r.legacy);
+        const payload: Record<string, any> = {
+          legacy: leg,
+          instance: inst,
+          pack_id: r.pack.id,
+          pack_manifest_sha256: r.pack.manifest_sha256,
+          retired: r.retired,
+          ...(r.dup ? { duplicate: true, updated: r.updated } : {}),
+        };
+        if (ctx.json) emitJson(ctx, payload, 2);
+        else out(ctx, `  ✓ rebound ${leg.id} → ${inst.id}  ${inst.pack}@${inst.pack_version} → ${inst.binding?.target ?? ""}  [${inst.state} · pack=${r.pack.id}${r.retired ? " · legacy retired" : " · legacy kept active"}]`);
         return 0;
       })
       .catch(fail);
