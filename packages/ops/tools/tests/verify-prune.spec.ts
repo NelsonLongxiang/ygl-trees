@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { applyPrune, measureVerifyStorage, parsePruneOptions, planPrune, planSelfcheckHistory, prunePreflight, PRUNE_DEFAULTS, repoTarget, STORAGE_BUDGET_DEFAULTS, type PruneOptions } from "../src/verify-prune";
+import { applyPrune, measureVerifyStorage, parsePruneOptions, planPrune, planSelfcheckHistory, prunePreflight, PRUNE_DEFAULTS, repoTarget, snapshotVerifyStorage, STORAGE_BUDGET_DEFAULTS, type PruneOptions } from "../src/verify-prune";
 import { listIndexPath, prepareListIndex } from "../src/verify-list-index";
 // @ts-ignore — existing runtime dependency has no in-repo type declarations.
 import Sqlite from "better-sqlite3";
@@ -703,5 +703,89 @@ describe("verify prune --check-budget (#259 C3/D3 read-only storage budget audit
     expect(passFleet.status, passFleet.stdout + passFleet.stderr).toBe(0);
     expect(JSON.parse(passFleet.stdout).over_budget_members).toEqual([]);
     expect([...tree(a.dir), ...tree(b.dir)]).toEqual(before);
+  });
+});
+
+describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)", () => {
+  it("applyPrune records exact storage_before and storage_after in result and prune-log.jsonl", () => {
+    const h = home();
+    const v = join(h, "verify");
+    series(v, "spec_d3", 1, 6);
+    const expectedBefore = snapshotVerifyStorage(v);
+    expect(expectedBefore.reports_files).toBe(6);
+    expect(expectedBefore.archives_files).toBe(12);
+
+    const plan = planPrune(v, opts({ keepLast: 2, keepFlips: 0, apply: true }), [], NOW);
+    const res = applyPrune(plan, () => {}, undefined, new Date("2026-11-05T00:00:00Z"));
+    expect(res.deleted.reports).toBe(3); // keeps first (1) + last 2 (5,6), drops 2,3,4
+    expect(res.storage_before).toEqual(expectedBefore);
+    expect(res.storage_after.reports_files).toBe(3);
+    expect(res.storage_after.archives_files).toBe(6);
+    expect(res.storage_after.verify_bytes).toBeLessThan(res.storage_before.verify_bytes);
+
+    const logEntry = JSON.parse(readFileSync(res.log, "utf8").trim());
+    expect(logEntry.storage_before).toEqual(res.storage_before);
+    expect(logEntry.storage_after).toEqual(res.storage_after);
+    // storage_after was sampled before appending prune-log.jsonl, so post-log disk size >= storage_after
+    expect(snapshotVerifyStorage(v).verify_bytes).toBeGreaterThan(res.storage_after.verify_bytes);
+  });
+
+  it("zero-delete applyPrune keeps storage_before === storage_after in result and log", () => {
+    const h = home();
+    const v = join(h, "verify");
+    series(v, "spec_d3_noop", 1, 2);
+    const snap = snapshotVerifyStorage(v);
+    const plan = planPrune(v, opts({ keepLast: 10, keepFlips: 0, apply: true }), [], NOW);
+    const res = applyPrune(plan, () => {}, undefined, new Date("2026-11-05T00:00:00Z"));
+    expect(res.deleted.reports).toBe(0);
+    expect(res.storage_before).toEqual(snap);
+    expect(res.storage_after).toEqual(snap);
+    const logEntry = JSON.parse(readFileSync(res.log, "utf8").trim());
+    expect(logEntry.storage_before).toEqual(snap);
+    expect(logEntry.storage_after).toEqual(snap);
+  });
+
+  it("bundled CLI dry-run omits storage_before/after; --apply emits matching before/after in JSON, human output, and prune-log.jsonl", () => {
+    const r = repo();
+    series(r.v, "spec_d3_cli", 1, 5);
+    writeFileSync(join(r.results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
+    const node = join(ROOT, "tmp", `verify-d3-cli-${process.pid}`);
+    mkdirSync(node, { recursive: true });
+    made.push(node);
+    const env = { ...process.env, YGL_HOME: node, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+
+    // Dry-run leaves JSON shape untouched and writes no log
+    const dry = spawnSync(process.execPath, [BIN, "verify", "prune", "--repo", r.dir, "--keep-last", "1", "--keep-flips", "0", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(dry.status, dry.stdout + dry.stderr).toBe(0);
+    const dryBody = JSON.parse(dry.stdout);
+    expect(dryBody.repos[0].storage_before).toBeUndefined();
+    expect(dryBody.repos[0].storage_after).toBeUndefined();
+    expect(existsSync(join(r.v, "prune-log.jsonl"))).toBe(false);
+
+    // Apply emits storage_before / storage_after matching prune-log.jsonl and post-prune --check-budget
+    const applied = spawnSync(process.execPath, [BIN, "verify", "prune", "--repo", r.dir, "--keep-last", "1", "--keep-flips", "0", "--apply", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    const appBody = JSON.parse(applied.stdout);
+    const row = appBody.repos[0];
+    expect(row.storage_before.reports_files).toBe(5);
+    expect(row.storage_after.reports_files).toBe(2); // first + newest 1
+    expect(row.storage_after.verify_bytes).toBeLessThan(row.storage_before.verify_bytes);
+
+    const logEntry = JSON.parse(readFileSync(join(r.v, "prune-log.jsonl"), "utf8").trim());
+    expect(logEntry.storage_before).toEqual(row.storage_before);
+    expect(logEntry.storage_after).toEqual(row.storage_after);
+
+    const budget = spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--repo", r.dir, "--max-reports", "2", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(budget.status, budget.stdout + budget.stderr).toBe(0);
+    const budgetRow = JSON.parse(budget.stdout).repos[0];
+    expect(budgetRow.reports_files).toBe(row.storage_after.reports_files);
+    expect(budgetRow.archives_files).toBe(row.storage_after.archives_files);
+    expect(budgetRow.prune_log_entries).toBe(1);
+
+    // Human output includes before → after storage line with real deletion (kills M8 before/after swap)
+    series(r.v, "spec_d3_cli", 6, 2);
+    const human = spawnSync(process.execPath, [BIN, "verify", "prune", "--repo", r.dir, "--keep-last", "1", "--keep-flips", "0", "--apply"], { cwd: ROOT, encoding: "utf8", env });
+    expect(human.status, human.stdout + human.stderr).toBe(0);
+    expect(human.stdout).toMatch(/storage\s+before 4 reports .* → after 2 reports/);
   });
 });

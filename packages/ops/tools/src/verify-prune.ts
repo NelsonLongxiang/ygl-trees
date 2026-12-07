@@ -480,16 +480,25 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
   };
 }
 
+export interface VerifyStorageSnapshot {
+  reports_files: number;
+  archives_files: number;
+  verify_bytes: number;
+}
+
 export interface PruneResult {
   deleted: { reports: number; sidecars: number; zips: number; snapshots: number; selfcheck_history: number };
   failed: string[];
   log: string;
+  storage_before: VerifyStorageSnapshot;
+  storage_after: VerifyStorageSnapshot;
 }
 
 /** Carry out a plan. Reports that appeared after planning are never touched, and the snapshots they name stay. */
 export function applyPrune(plan: PrunePlan, dropFromIndex: (runIds: string[]) => void, history?: HistoryPlan, now = new Date()): PruneResult {
   const { root } = plan;
   const reportsDir = join(root, "reports");
+  const storage_before = snapshotVerifyStorage(root);
   const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
   const failed: string[] = [];
   const rm = (file: string): boolean => {
@@ -526,17 +535,20 @@ export function applyPrune(plan: PrunePlan, dropFromIndex: (runIds: string[]) =>
   }
   for (const f of history?.delete ?? []) if (rm(f)) deleted.selfcheck_history++;
   dropFromIndex(gone);
+  const storage_after = snapshotVerifyStorage(root);
   const log = join(root, "prune-log.jsonl");
   appendFileSync(log, JSON.stringify({
     at: now.toISOString(),
     policy: { keep_last: plan.options.keepLast, keep_flips: plan.options.keepFlips, min_age_minutes: plan.options.minAgeMinutes, pins: plan.options.pins },
     deleted,
     bytes: plan.bytes.total + (history?.bytes ?? 0),
+    storage_before,
+    storage_after,
     specs: plan.specs.filter((s) => s.delete).map(({ spec_id, delete: n, oldest_deleted, newest_deleted }) => ({ spec_id, deleted: n, oldest_deleted, newest_deleted })),
     run_ids_sha256: createHash("sha256").update(gone.slice().sort().join("\n")).digest("hex"),
     failed: failed.length,
   }) + "\n", "utf8");
-  return { deleted, failed, log };
+  return { deleted, failed, log, storage_before, storage_after };
 }
 
 /** The JSON face of a plan (sets and absolute file lists stay out; counts and bytes go in). */
@@ -698,6 +710,15 @@ function readPruneLogSummary(root: string): { entries: number; lastAt: string | 
   }
 }
 
+/** #259 C2/C3/D3: pure read-only snapshot of a verify root's regular files and byte size (never follows symlinks). */
+export function snapshotVerifyStorage(root: string): VerifyStorageSnapshot {
+  return {
+    reports_files: countRegularFiles(join(root, "reports")),
+    archives_files: countRegularFiles(join(root, "archives")),
+    verify_bytes: sumRegularBytes(root),
+  };
+}
+
 /** #259 C3/D3: pure read-only storage budget measurement for one verify root (`reports/` count + `verify/` bytes). */
 export function measureVerifyStorage(
   root: string,
@@ -708,9 +729,7 @@ export function measureVerifyStorage(
   const absRoot = resolve(root);
   const absRepo = opts.repo ? resolve(opts.repo) : null;
   const member = absRepo ? basename(absRepo) : basename(resolve(absRoot, ".."));
-  const reports_files = countRegularFiles(join(absRoot, "reports"));
-  const archives_files = countRegularFiles(join(absRoot, "archives"));
-  const verify_bytes = sumRegularBytes(absRoot);
+  const { reports_files, archives_files, verify_bytes } = snapshotVerifyStorage(absRoot);
   const log = readPruneLogSummary(absRoot);
   const breaches: StorageBreach[] = [];
   if (reports_files > maxReports) breaches.push("reports_files");
@@ -806,7 +825,7 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
     ...(r.repo ? { repo: r.repo } : {}),
     ...r.view,
     ...(r.history ? { selfcheck_history: r.history } : {}),
-    ...(r.result ? { deleted: r.result.deleted, failed: r.result.failed, log: r.result.log } : {}),
+    ...(r.result ? { deleted: r.result.deleted, failed: r.result.failed, log: r.result.log, storage_before: r.result.storage_before, storage_after: r.result.storage_after } : {}),
   });
   if (ctx.json) {
     const body = opts.repos.length ? { apply: opts.apply, repos: rows.map(face), bytes_total: rows.reduce((n, r) => n + r.bytes, 0) } : { apply: opts.apply, ...face(rows[0]) };
@@ -828,6 +847,7 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
     if (specs.length) { const cols = ["spec_id", "total", "keep", "delete", "oldest_deleted", "newest_deleted"]; table(ctx, specs, cols, cols); }
     if (result) {
       out(ctx, `  deleted    ${result.deleted.reports} reports · ${result.deleted.sidecars} sidecars · ${result.deleted.zips} zips · ${result.deleted.snapshots} snapshots${history ? ` · ${result.deleted.selfcheck_history} self-check history files` : ""} — logged to ${result.log}`);
+      out(ctx, `  storage    before ${result.storage_before.reports_files} reports (${gib(result.storage_before.verify_bytes)}) → after ${result.storage_after.reports_files} reports (${gib(result.storage_after.verify_bytes)})`);
       for (const f of result.failed.slice(0, 10)) out(ctx, paint(C.red, `  ✗ ${f}`, ctx.color));
     }
   }
