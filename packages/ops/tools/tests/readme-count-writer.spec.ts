@@ -10,6 +10,7 @@ import { describe, expect, it, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 const ROOT = process.cwd();
 const SCRIPT = join(ROOT, "scripts", "readme-count.mjs");
@@ -19,8 +20,10 @@ afterEach(() => {
   if (home !== undefined) { rmSync(home, { recursive: true, force: true }); home = undefined; }
 });
 
-function run(readme: string, producer: string) {
-  home = mkdtempSync(join(ROOT, "tmp/readme-count-writer-"));
+function run(readme: string, producer: string, isolated = false) {
+  home = isolated
+    ? mkdtempSync(join(tmpdir(), "readme-count-writer-bare-"))
+    : mkdtempSync(join(ROOT, "tmp/readme-count-writer-"));
   mkdirSync(join(home, "tmp"), { recursive: true });
   writeFileSync(join(home, "README.md"), readme, "utf8");
   const fake = join(home, "fake-vitest.mjs");
@@ -72,6 +75,26 @@ describe("#75 计数写入端", () => {
     expect(r.status).toBe(1);
     expect(r.readme).toBe(before);
     expect(r.stderr).toContain("anchor");
+  });
+
+  it("把基底写进输出：这个数对应哪个 commit", () => {
+    const r = run("vitest 1 例\n", 'console.log("      Tests  983 passed | 1 skipped (984)");');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    // 测试目录开在仓库里，git 会向上解析到本仓，所以这里能读到真实 HEAD。
+    // 断言「读到的就是本仓 HEAD」而不是只匹配形状——否则把基底换成常量占位也能过。
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).stdout.trim().slice(0, 8);
+    expect(head).toMatch(/^[0-9a-f]{8}$/);
+    expect(r.stdout).toContain("readme-count: base ");
+    expect(r.stdout).toContain("@" + head);
+    expect(r.stdout).toContain("readme-count: 1 → 984");
+    expect(r.stdout).toContain("@" + head);
+  });
+
+  it("不在 git 仓库里时安全回落，不中断计数", () => {
+    // describeBase 不能因为 git 不可用就让整个脚本失败：计数本身与 git 无关。
+    const r = run("vitest 1 例\n", 'console.log("      Tests  983 passed | 1 skipped (984)");', true);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("readme-count: 1 → 984");
   });
 
   it("生产调用不含 npx、不用管道收全量输出（钉住这次修的根因）", () => {

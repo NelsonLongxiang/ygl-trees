@@ -22,6 +22,27 @@ import { join } from "node:path";
 // 好让「解析汇总行 / 写回 README / 失败点名」这些真正的逻辑被跑到，而不必真跑全量套件。
 const VITEST_ENTRY = process.env.README_COUNT_VITEST_ENTRY ?? join("node_modules", "vitest", "vitest.mjs");
 
+// 这个数字是在哪一份代码上数出来的？今晚有三席在计数上栽过，栽法不同：
+//   一席没 build 就数、把主干既有红当成自己的；一席拿旧检出（2e53f79）的读数当归档已落地；
+//   一席用分叉基算自己的净增。三条都不是算错，是**没说清基底**。
+// 所以把基底写进输出：谁复现都能知道这个数对应哪个 commit、工作树脏不脏。
+function describeBase() {
+  const runGit = (args) => {
+    const r = spawnSync("git", args, { encoding: "utf8", timeout: 10_000 });
+    return r.status === 0 ? r.stdout.trim() : undefined;
+  };
+  const head = runGit(["rev-parse", "HEAD"]);
+  const branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"]);
+  const dirty = runGit(["status", "--porcelain"]);
+  const dirtyCount = dirty === undefined || dirty === "" ? 0 : dirty.split("\n").length;
+  return {
+    head: head ?? "unknown",
+    branch: branch ?? "unknown",
+    dirtyFiles: dirtyCount,
+  };
+}
+
+
 function fail(message, logPath) {
   console.error(`readme-count: ${message}`);
   if (logPath !== undefined) console.error(`      完整输出：${logPath}`);
@@ -40,6 +61,8 @@ const logPath = join("tmp", `readme-count-writer-${stamp}-${process.pid}.log`);
 const logFd = openSync(logPath, "w");
 console.log(`readme-count: measuring via ${VITEST_ENTRY} --maxWorkers=1`);
 console.log(`readme-count: progress log: ${logPath}`);
+const base = describeBase();
+console.log(`readme-count: base ${base.branch}@${base.head.slice(0, 8)}${base.dirtyFiles > 0 ? ` (work tree has ${base.dirtyFiles} uncommitted file(s) — the count describes this working tree, not the commit)` : ""}`);
 const started = Date.now();
 const r = spawnSync(process.execPath, [VITEST_ENTRY, "run", "--maxWorkers=1"], {
     stdio: ["ignore", logFd, logFd],
@@ -76,11 +99,11 @@ const updated = readme.replace(/vitest \d+ 例/, `vitest ${total} 例`);
 
 if (updated === readme) {
   // 数字没变也要留痕：调用方要能区分「跑完了没变」和「没跑起来」。
-  console.log(`readme-count: ${before} → ${total} (unchanged, ${elapsed}s)`);
+  console.log(`readme-count: ${before} → ${total} (unchanged, ${elapsed}s) on ${base.branch}@${base.head.slice(0, 8)}`);
   rmSync(logPath, { force: true });
   process.exit(0);
 }
 
 writeFileSync("README.md", updated);
 rmSync(logPath, { force: true });
-console.log(`readme-count: ${before} → ${total} (${elapsed}s)`);
+console.log(`readme-count: ${before} → ${total} (${elapsed}s) on ${base.branch}@${base.head.slice(0, 8)}${base.dirtyFiles > 0 ? " (dirty work tree)" : ""}`);
