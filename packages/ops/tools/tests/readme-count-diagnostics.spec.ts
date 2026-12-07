@@ -24,7 +24,7 @@ describe.skipIf(process.platform === "win32")("README count diagnostics under /b
       // UTF-8 is essential: C locale masks the old Bash 3.2 variable-boundary failure.
       const script = "set -u\nN=0\nF=0\nnode() { printf '      Tests  1 passed (1)\\n'; }\n" + gate;
       const result = spawnSync("/bin/bash", ["-c", script], {
-        cwd: home, env: { ...process.env, LC_ALL: "en_US.UTF-8", README_UNIT_COUNT_GATE: "1", TMPDIR: home }, encoding: "utf8", timeout: 10000,
+        cwd: home, env: { ...process.env, LC_ALL: "en_US.UTF-8", README_UNIT_COUNT_GATE: "1", YGL_UNIT_RESULT_FILE: "", TMPDIR: home }, encoding: "utf8", timeout: 10000,
       });
       expect(result.error).toBeUndefined(); expect(result.signal).toBeNull();
       expect(result.stderr).not.toContain("unbound variable");
@@ -53,7 +53,7 @@ function runDiagnostic(program: string, files: Record<string, string>, producer:
     expect(version.status).toBe(0);
     if (process.platform === "darwin") expect(version.stdout).toContain("version 3.2");
     const result = spawnSync("/bin/bash", ["-c", "set -u\nN=0\nF=0\nnode() { " + producer + "\n}\n" + program], {
-      cwd: home, env: { ...process.env, LC_ALL: "en_US.UTF-8", README_UNIT_COUNT_GATE: "1", TMPDIR: home }, encoding: "utf8", timeout: 10000,
+      cwd: home, env: { ...process.env, LC_ALL: "en_US.UTF-8", README_UNIT_COUNT_GATE: "1", YGL_UNIT_RESULT_FILE: "", TMPDIR: home }, encoding: "utf8", timeout: 10000,
     });
     expect(result.error).toBeUndefined(); expect(result.signal).toBeNull();
     expect(result.stderr).not.toContain("unbound variable");
@@ -89,5 +89,77 @@ describe.skipIf(process.platform === "win32")("README version and producer-failu
     expect(result.stdout).toContain("synthetic-count-fixture");
     expect(result.stdout).toContain("完整输出：tmp/readme-count-vitest-");
     expect(result.stdout).toContain("readme-verify: 0/1 通过");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("#420 reuse YGL_UNIT_RESULT_FILE without spawning vitest", () => {
+  function runReuse(readmeNum: number, resultPayload: string | null) {
+    mkdirSync(join(root, "tmp"), { recursive: true });
+    const home = mkdtempSync(join(root, "tmp/readme-count-reuse-"));
+    try {
+      writeFileSync(join(home, "README.md"), `vitest ${readmeNum} 例\n`);
+      const jsonPath = join(home, "unit-result.json");
+      if (resultPayload !== null) writeFileSync(jsonPath, resultPayload);
+      // Trap any attempt to invoke vitest while allowing `node -e` JSON parsing to run real Node.
+      const script = [
+        "set -u",
+        "N=0",
+        "F=0",
+        'node() { if [ "${1:-}" = "node_modules/vitest/vitest.mjs" ]; then echo "UNEXPECTED_VITEST_INVOCATION" >&2; return 99; fi; command node "$@"; }',
+        gate,
+      ].join("\n");
+      const result = spawnSync("/bin/bash", ["-c", script], {
+        cwd: home,
+        env: { ...process.env, LC_ALL: "en_US.UTF-8", README_UNIT_COUNT_GATE: "1", YGL_UNIT_RESULT_FILE: jsonPath, TMPDIR: home },
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      const logs = readdirSync(join(home, "tmp")).filter((n) => n.startsWith("readme-count-vitest-"));
+      return { result, logs };
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it("passes with zero tmp/ residue and never invokes vitest when README matches numTotalTests", () => {
+    const { result, logs } = runReuse(5, JSON.stringify({ success: true, numTotalTests: 5, numPassedTests: 4, numPendingTests: 1, numFailedTests: 0 }));
+    expect(result.stderr).not.toContain("UNEXPECTED_VITEST_INVOCATION");
+    expect(result.stderr).not.toContain("unbound variable");
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("unit 计数门锚: README 5 == vitest 5");
+    expect(result.stdout).toContain("readme-verify: 1/1 通过");
+    expect(logs).toEqual([]);
+  });
+
+  it("rejects drift and keeps the diagnostic log when README disagrees with numTotalTests", () => {
+    const { result, logs } = runReuse(6, JSON.stringify({ success: true, numTotalTests: 5, numPassedTests: 5, numPendingTests: 0, numFailedTests: 0 }));
+    expect(result.stderr).not.toContain("UNEXPECTED_VITEST_INVOCATION");
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout).toContain("unit 计数漂移: README=6 vitest=5（run: pnpm readme:count）");
+    expect(result.stdout).toContain("完整输出：tmp/readme-count-vitest-");
+    expect(logs).toHaveLength(1);
+  });
+
+  it("fails closed when the reused vitest JSON reports a failed run", () => {
+    const { result, logs } = runReuse(5, JSON.stringify({ success: false, numTotalTests: 5, numPassedTests: 4, numPendingTests: 0, numFailedTests: 1 }));
+    expect(result.stderr).not.toContain("UNEXPECTED_VITEST_INVOCATION");
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout).toContain("unit 计数门：内嵌 vitest rc=1");
+    expect(result.stdout).toContain("完整输出：tmp/readme-count-vitest-");
+    expect(logs).toHaveLength(1);
+  });
+
+  it("fails closed when YGL_UNIT_RESULT_FILE is missing or malformed JSON", () => {
+    const missing = runReuse(5, null);
+    expect(missing.result.stderr).not.toContain("UNEXPECTED_VITEST_INVOCATION");
+    expect(missing.result.status).toBe(1);
+    expect(missing.result.stdout).toContain("missing YGL_UNIT_RESULT_FILE=");
+    expect(missing.logs).toHaveLength(1);
+
+    const malformed = runReuse(5, "{not-valid-json");
+    expect(malformed.result.stderr).not.toContain("UNEXPECTED_VITEST_INVOCATION");
+    expect(malformed.result.status).toBe(1);
+    expect(malformed.result.stdout).toContain("invalid-json");
+    expect(malformed.logs).toHaveLength(1);
   });
 });

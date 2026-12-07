@@ -122,10 +122,41 @@ if [ "${README_UNIT_COUNT_GATE:-1}" != "0" ]; then
   # 每轮一个日志（时间戳 + 本进程号）：同一检出并发跑也不会截断/覆盖另一轮的诊断（#216 ⑤）。
   mkdir -p tmp
   UNIT_LOG="tmp/readme-count-vitest-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
-  node node_modules/vitest/vitest.mjs run --maxWorkers=1 > "$UNIT_LOG" 2>&1
-  UNIT_RC=$?
-  SUMMARY=$(sed 's/\x1b\[[0-9;]*m//g' "$UNIT_LOG" | grep -E '^[[:space:]]*Tests[[:space:]]' | tail -1)
-  ACTUAL=$(printf '%s\n' "$SUMMARY" | sed -n 's/.*(\([0-9][0-9]*\)).*/\1/p')
+  if [ -n "${YGL_UNIT_RESULT_FILE:-}" ]; then
+    # #420：pnpm test 链路传入前段 test:unit 产出的 vitest JSON 报告，直接复用同一份实测 total，
+    # 不再重跑全量 vitest。严格校验文件存在、JSON 合法、success=true、numFailedTests=0、numTotalTests>0（fail-closed）。
+    if [ -f "$YGL_UNIT_RESULT_FILE" ]; then
+      cp "$YGL_UNIT_RESULT_FILE" "$UNIT_LOG"
+      PARSED=$(node -e '
+        const fs = require("node:fs");
+        try {
+          const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          const total = j && Number.isInteger(j.numTotalTests) && j.numTotalTests > 0 ? j.numTotalTests : "";
+          const failed = j && Number.isInteger(j.numFailedTests) ? j.numFailedTests : -1;
+          const ok = Boolean(j && j.success === true && failed === 0 && total !== "");
+          const passed = j && Number.isInteger(j.numPassedTests) ? j.numPassedTests : 0;
+          const pending = j && Number.isInteger(j.numPendingTests) ? j.numPendingTests : 0;
+          console.log(`${ok ? 0 : 1}|${total}|${passed} passed | ${pending} pending | ${failed} failed (${total})`);
+        } catch (e) {
+          console.log(`1||invalid-json: ${e.message}`);
+        }
+      ' "$UNIT_LOG")
+      UNIT_RC=${PARSED%%|*}
+      REST=${PARSED#*|}
+      ACTUAL=${REST%%|*}
+      SUMMARY=${REST#*|}
+    else
+      UNIT_RC=1
+      ACTUAL=""
+      SUMMARY="missing YGL_UNIT_RESULT_FILE=$YGL_UNIT_RESULT_FILE"
+      printf 'missing YGL_UNIT_RESULT_FILE=%s\n' "$YGL_UNIT_RESULT_FILE" > "$UNIT_LOG"
+    fi
+  else
+    node node_modules/vitest/vitest.mjs run --maxWorkers=1 > "$UNIT_LOG" 2>&1
+    UNIT_RC=$?
+    SUMMARY=$(sed 's/\x1b\[[0-9;]*m//g' "$UNIT_LOG" | grep -E '^[[:space:]]*Tests[[:space:]]' | tail -1)
+    ACTUAL=$(printf '%s\n' "$SUMMARY" | sed -n 's/.*(\([0-9][0-9]*\)).*/\1/p')
+  fi
   if [ "$UNIT_RC" != "0" ]; then
     echo "  ✗ unit 计数门：内嵌 vitest rc=${UNIT_RC}（${SUMMARY# *}）README=$README_NUM vitest=${ACTUAL}；失败用例："
     sed 's/\x1b\[[0-9;]*m//g' "$UNIT_LOG" | grep -E '^[[:space:]]*FAIL[[:space:]]' | head -10 | sed 's/^[[:space:]]*/      /'
