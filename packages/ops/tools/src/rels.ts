@@ -1,409 +1,330 @@
-import { sqliteOrm } from "../../../core/database/src/orm-access";
-/**
- * Relation fabric — spec R9 (0.29.0).
- *
- * The `relations` table (type-agnostic, schema-v2 era) finally goes live for
- * ALL entity types: node / claim / evidence / source / query / kb / artifact /
- * skill. Reference syntax `<type>:<ref>`; node ids stored as node.id, skills
- * by name; every other type by row id.
- *
- * @module @ygl/ops-tools/rels
- */
+/** Relation fabric (R9 + #176 W1-L1 PG parity). */
+import { workspaceOrm } from "../../../core/database/src/orm-access";
 import { Env } from "../../../core/database/src/types";
 import { emitJson, ok, bad, out, head, table, paint, C } from "../../../core/text/src/fmt";
 import { nowIso, shortId } from "../../../core/text/src/text";
-
-import { resolveTree } from "../../../core/database/src/selection";
+import { ormDialect } from "../../../core/database/src/orm";
+import { pgFailure } from "../../../core/database/src/pg-workspace";
+import { resolveTree, sessionChain } from "../../../core/database/src/selection";
 import { kbSupersedeGuard } from "../../../research/pipeline/src/writes";
+import { REL_TYPES, REL_TYPE_SET, RelError, parseRefSyntax, relPreflight } from "./rel-preflight";
 
-export const REL_TYPES = ["node", "claim", "evidence", "source", "query", "kb", "artifact", "task", "skill"] as const;
+export { REL_TYPES, RelError, relPreflight };
 
-/** Resolve one `<type>:<ref>` against the database → { type, id, display }.
- *  Throws RelError(code) on unknown type / missing row. */
-export class RelError extends Error {
-  constructor(public code: 1 | 2, message: string) {
-    super(message);
-  }
+export interface SqlRunner { query(sql: string, params?: any[]): Promise<any>; }
+
+export function toDialectSql(sql: string, isPg: boolean): string {
+  if (!isPg) return sql;
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
 }
 
-const DISPLAY: Record<string, (db: any, ref: string) => { id: string; display: string }> = {
-  node: (db, ref) => {
-    // node:<tree>/<key> explicit, or node:<key> resolved in the current tree
-    // (R16: resolved selection — session-aware, not the raw global pointer)
-    const [treeName, key] = ref.includes("/") ? [ref.slice(0, ref.indexOf("/")), ref.slice(ref.indexOf("/") + 1)] : [null, ref];
-    const cur = treeName || resolveTree(db).name || "";
-    if (!cur) {
-      // 0.81: bare node:<key> with NO current tree used to die as a generic
-      // "node not found" — name the real cause (parallel session cleared the
-      // selection) and both ways out.
-      throw new RelError(1, `no current tree — qualify as node:<tree>/${key} or run 'ygl-trees tree use <name>' first`);
-    }
-    const rows = db.all("SELECT n.id, n.key, n.name FROM nodes n JOIN trees t ON t.id=n.tree_id WHERE (t.name=? OR t.id=?) AND (n.key=? OR n.id=?)", [cur, cur, key, key]);
-    if (!rows.length) throw new RelError(1, `node not found: ${ref}${treeName ? "" : ` (searched current tree '${cur}' — qualify as node:<tree>/${key} for another tree)`}`);
-    return { id: String(rows[0].id), display: String(rows[0].name || rows[0].key) };
-  },
-  claim: (db, ref) => {
-    const r = db.get("SELECT id, text FROM claims WHERE id=? LIMIT 1", [ref]);
-    if (!r) throw new RelError(1, `claim not found: ${ref}`);
-    return { id: String(r.id), display: String(r.text).slice(0, 60) };
-  },
-  evidence: (db, ref) => {
-    const r = db.get("SELECT id, quote FROM evidence WHERE id=? LIMIT 1", [ref]);
-    if (!r) throw new RelError(1, `evidence not found: ${ref}`);
-    return { id: String(r.id), display: String(r.quote).slice(0, 60) };
-  },
-  source: (db, ref) => {
-    const r = db.get("SELECT id, title FROM sources WHERE id=? LIMIT 1", [ref]);
-    if (!r) throw new RelError(1, `source not found: ${ref}`);
-    return { id: String(r.id), display: String(r.title) };
-  },
-  query: (db, ref) => {
-    const r = db.get("SELECT id, text FROM queries WHERE id=? LIMIT 1", [ref]);
-    if (!r) throw new RelError(1, `query not found: ${ref}`);
-    return { id: String(r.id), display: String(r.text).slice(0, 60) };
-  },
-  kb: (db, ref) => {
-    const r = db.get("SELECT id, title FROM kb_notes WHERE id=? OR title=? LIMIT 1", [ref, ref]);
-    if (!r) throw new RelError(1, `kb note not found: ${ref}`);
-    return { id: String(r.id), display: String(r.title) };
-  },
-  artifact: (db, ref) => {
-    const r = db.get("SELECT id, title FROM artifacts WHERE id=? OR title=? LIMIT 1", [ref, ref]);
-    if (!r) throw new RelError(1, `artifact not found: ${ref}`);
-    return { id: String(r.id), display: String(r.title) };
-  },
-  task: (db, ref) => {
-    // tasks are artifacts kind='task' (0.81: task:<id|title> so `task add
-    // --node` can link without spelling artifact:)
-    const r = db.get("SELECT id, title FROM artifacts WHERE kind='task' AND (id=? OR title=?) LIMIT 1", [ref, ref]);
-    if (!r) throw new RelError(1, `task not found: ${ref}`);
-    return { id: String(r.id), display: String(r.title) };
-  },
-  skill: (db, ref) => {
-    const r = db.get("SELECT name, description FROM skills WHERE name=? LIMIT 1", [ref]);
-    if (!r) throw new RelError(1, `skill not found: ${ref}`);
-    return { id: String(r.name), display: String(r.name) };
-  },
+const qRows = (r: SqlRunner, isPg: boolean, sql: string, p: any[] = []): Promise<any[]> =>
+  r.query(toDialectSql(sql, isPg), p) as Promise<any[]>;
+
+const NODE_SQL = "SELECT n.id,n.key,n.name FROM nodes n JOIN trees t ON t.id=n.tree_id WHERE (t.name=? OR t.id=?) AND (n.key=? OR n.id=?)";
+const REL_W = "src_type=? AND src_id=? AND dst_type=? AND dst_id=? AND rel=?";
+const CLAIM_SUP = "SELECT dst_id FROM relations WHERE src_type='claim' AND src_id=? AND dst_type='claim' AND rel='superseded-by'";
+const ORPHAN_Q = "SELECT id,src_type,src_id,dst_type,dst_id,rel,created FROM relations ORDER BY created";
+const INS_REL = "INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES(?,?,?,?,?,?,1,?)";
+const noTreeMsg = (k: string) => `no current tree — qualify as node:<tree>/${k} or run 'ygl-trees tree use <name>' first`;
+const noNodeMsg = (id: string, tn: string | null, cur: string, k: string) =>
+  `node not found: ${id}${tn ? "" : ` (searched current tree '${cur}' — qualify as node:<tree>/${k} for another tree)`}`;
+
+// [table, idCol, dispCol, slice, label, extraWhere, matchTitle]
+const REF_DEF: Record<string, [string, string, string, number, string, string, boolean]> = {
+  claim: ["claims", "id", "text", 60, "claim", "", false],
+  evidence: ["evidence", "id", "quote", 60, "evidence", "", false],
+  source: ["sources", "id", "title", 0, "source", "", false],
+  query: ["queries", "id", "text", 60, "query", "", false],
+  kb: ["kb_notes", "id", "title", 0, "kb note", "", true],
+  artifact: ["artifacts", "id", "title", 0, "artifact", "", true],
+  task: ["artifacts", "id", "title", 0, "task", "kind='task' AND ", true],
+  skill: ["skills", "name", "name", 0, "skill", "", false],
 };
 
-export function resolveRef(env: Env, ref: string): { type: string; id: string; display: string } {
-  const i = ref.indexOf(":");
-  if (i < 1) throw new RelError(2, `bad reference '${ref}' — want <type>:<ref> where type ∈ ${REL_TYPES.join("|")}`);
-  const type = ref.slice(0, i);
-  const ident = ref.slice(i + 1);
-  const fn = DISPLAY[type];
-  if (!fn) throw new RelError(2, `unknown reference type '${type}' — want ${REL_TYPES.join("|")}`);
-  const r = fn(env.db, ident);
-  return { type, id: r.id, display: r.display };
+const refSql = (t: string, ident: string): [string, any[], (typeof REF_DEF)[string]] => {
+  const d = REF_DEF[t];
+  const cond = d[6] ? `(${d[1]}=? OR ${d[2]}=?)` : `${d[1]}=?`;
+  return [`SELECT ${d[1]},${d[2]} FROM ${d[0]} WHERE ${d[5]}${cond} LIMIT 1`, d[6] ? [ident, ident] : [ident], d];
+};
+
+const fmtRow = (d: (typeof REF_DEF)[string], row: any) => {
+  const raw = String(row[d[2]]);
+  return { id: String(row[d[1]]), display: d[3] ? raw.slice(0, d[3]) : raw };
+};
+
+const splitNode = (ident: string): [string | null, string] => {
+  const s = ident.indexOf("/");
+  return s >= 0 ? [ident.slice(0, s), ident.slice(s + 1)] : [null, ident];
+};
+
+const fmtNode = (rows: any[], ident: string, tn: string | null, cur: string, k: string) => {
+  if (!rows.length) throw new RelError(1, noNodeMsg(ident, tn, cur, k));
+  return { id: String(rows[0].id), display: String(rows[0].name || rows[0].key) };
+};
+
+function resolveSync(db: any, type: string, ident: string): { id: string; display: string } {
+  if (type === "node") {
+    const [tn, key] = splitNode(ident), cur = tn || resolveTree(db).name || "";
+    if (!cur) throw new RelError(1, noTreeMsg(key));
+    return fmtNode(db.all(NODE_SQL, [cur, cur, key, key]), ident, tn, cur, key);
+  }
+  const [sql, params, d] = refSql(type, ident), r = db.get(sql, params);
+  if (!r) throw new RelError(1, `${d[4]} not found: ${ident}`);
+  return fmtRow(d, r);
 }
 
-/** Reverse lookup: type+id → display (for the webui related section). */
-export function resolveId(env: Env, type: string, id: string): string {
-  const fn = DISPLAY[type];
-  if (!fn) return id;
-  try {
-    return fn(env.db, id).display;
-  } catch {
-    return id; // dangling relation: show the raw id
+export const resolveRef = (env: Env, ref: string) => {
+  const { type, ident } = parseRefSyntax(ref);
+  return { type, ...resolveSync(env.db, type, ident) };
+};
+
+export const resolveId = (env: Env, type: string, id: string): string => {
+  if (!REL_TYPE_SET.has(type)) return id;
+  try { return resolveSync(env.db, type, id).display; } catch { return id; }
+};
+
+async function curTreeAsync(r: SqlRunner, isPg: boolean): Promise<string> {
+  if (process.env.YGL_TREE) return process.env.YGL_TREE;
+  const ks = isPg ? sessionChain("current_tree") : [...sessionChain("current_tree"), "current_tree"];
+  for (const k of ks) {
+    const s = await qRows(r, isPg, "SELECT value FROM meta WHERE key=? LIMIT 1", [k]);
+    if (s[0]?.value) return String(s[0].value);
   }
+  const c = await qRows(r, isPg, "SELECT COUNT(*) AS n FROM trees");
+  return Number(c[0]?.n ?? 0) === 1 ? String((await qRows(r, isPg, "SELECT name FROM trees LIMIT 1"))[0]?.name || "") : "";
+}
+
+export async function resolveRefAsync(r: SqlRunner, isPg: boolean, ref: string): Promise<{ type: string; id: string; display: string }> {
+  const { type, ident } = parseRefSyntax(ref);
+  if (type === "node") {
+    const [tn, key] = splitNode(ident), cur = tn || (await curTreeAsync(r, isPg));
+    if (!cur) throw new RelError(1, noTreeMsg(key));
+    return { type, ...fmtNode(await qRows(r, isPg, NODE_SQL, [cur, cur, key, key]), ident, tn, cur, key) };
+  }
+  const [sql, params, d] = refSql(type, ident), rows = await qRows(r, isPg, sql, params);
+  if (!rows.length) throw new RelError(1, `${d[4]} not found: ${ident}`);
+  return { type, ...fmtRow(d, rows[0]) };
+}
+
+export async function resolveIdAsync(r: SqlRunner, isPg: boolean, type: string, id: string): Promise<string> {
+  if (!REL_TYPE_SET.has(type)) return id;
+  try {
+    if (type === "node") {
+      const rows = await qRows(r, isPg, "SELECT key,name FROM nodes WHERE id=? LIMIT 1", [id]);
+      return rows.length ? String(rows[0].name || rows[0].key) : id;
+    }
+    return (await resolveRefAsync(r, isPg, `${type}:${id}`)).display;
+  } catch { return id; }
 }
 
 // ── transactional write service ──
 
 export async function relAdd(env: Env, srcRef: string, dstRef: string, rel = "related"): Promise<{ row: any; duplicate: boolean }> {
-  const src = resolveRef(env, srcRef);
-  const dst = resolveRef(env, dstRef);
-  const ds = await sqliteOrm(env);
+  const ds = await workspaceOrm(env);
+  const isPg = Boolean(env.pgUrl) || ormDialect(ds) === "postgres";
   return ds.transaction(async (mgr: any) => {
-    const ex = (await mgr.query(
-      `SELECT id FROM relations WHERE src_type=? AND src_id=? AND dst_type=? AND dst_id=? AND rel=?`,
-      [src.type, src.id, dst.type, dst.id, rel]
-    )) as any[];
-    if (ex.length) {
-      const rows = (await mgr.query(`SELECT * FROM relations WHERE id=?`, [ex[0].id])) as any[];
-      return { row: rows[0], duplicate: true };
-    }
-    // #241: superseded-by between claims is an ordering, not a free-form tag.
-    // (review round 2) Guards, all naming both endpoints:
-    //  1. one replacement per claim — a second superseded-by from the same
-    //     claim to a DIFFERENT claim is refused (swap: rel rm then rel add);
-    //  2. cross-project rel refused (the replacement must live where the
-    //     report can see both);
-    //  3. cycle check walks ALL successors (historic data may carry multiple
-    //     outgoing rels; LIMIT 1 let an id-order-dependent escape through).
+    const src = await resolveRefAsync(mgr, isPg, srcRef);
+    const dst = await resolveRefAsync(mgr, isPg, dstRef);
+    const keyP = [src.type, src.id, dst.type, dst.id, rel];
+    const ex = await qRows(mgr, isPg, `SELECT * FROM relations WHERE ${REL_W}`, keyP);
+    if (ex.length) return { row: ex[0], duplicate: true };
     if (rel === "superseded-by" && src.type === "claim" && dst.type === "claim") {
-      const rows = (await mgr.query(
-        `SELECT id, project_id FROM claims WHERE id IN (?, ?)`,
-        [src.id, dst.id]
-      )) as Array<{ id: string; project_id: string }>;
+      if (isPg) await qRows(mgr, true, "SELECT pg_advisory_xact_lock(hashtext(?))", ["ygl:rel:superseded-by:claim"]);
+      const rows = (await qRows(mgr, isPg, "SELECT id,project_id FROM claims WHERE id IN (?,?)", [src.id, dst.id])) as Array<{ id: string; project_id: string }>;
       const byId = new Map(rows.map((r) => [String(r.id), String(r.project_id)]));
-      const srcProj = byId.get(String(src.id));
-      const dstProj = byId.get(String(dst.id));
-      if (srcProj && dstProj && srcProj !== dstProj) {
-        throw new RelError(2, `superseded-by crosses projects: claim ${src.id} (project ${srcProj}) → claim ${dst.id} (project ${dstProj}) — a replacement must stay inside one project`);
-      }
-      const existing = (await mgr.query(
-        `SELECT dst_id FROM relations WHERE src_type='claim' AND src_id=? AND dst_type='claim' AND rel='superseded-by' AND dst_id<>?`,
-        [src.id, dst.id]
-      )) as Array<{ dst_id: string }>;
-      if (existing.length) {
-        throw new RelError(2, `claim ${src.id} already has a superseded-by to ${existing[0].dst_id} — one replacement per claim (rm it first with: ygl-trees rel rm claim:${src.id} claim:${existing[0].dst_id} --rel superseded-by)`);
-      }
-      // walk every successor from dst; reaching src closes a cycle
-      const seen = new Set<string>();
-      const queue: string[] = [String(dst.id)];
-      while (queue.length) {
-        const cur = queue.shift()!;
-        if (cur === String(src.id)) {
-          throw new RelError(2, `superseded-by would close a cycle: claim ${src.id} → ${dst.id} reaches ${src.id} through the replacement chain`);
-        }
+      const sp = byId.get(String(src.id)), dp = byId.get(String(dst.id));
+      if (sp && dp && sp !== dp) throw new RelError(2, `superseded-by crosses projects: claim ${src.id} (project ${sp}) → claim ${dst.id} (project ${dp}) — a replacement must stay inside one project`);
+      const dup = await qRows(mgr, isPg, `${CLAIM_SUP} AND dst_id<>?`, [src.id, dst.id]);
+      if (dup.length) throw new RelError(2, `claim ${src.id} already has a superseded-by to ${dup[0].dst_id} — one replacement per claim (rm it first with: ygl-trees rel rm claim:${src.id} claim:${dup[0].dst_id} --rel superseded-by)`);
+      const seen = new Set<string>(), q = [String(dst.id)];
+      while (q.length) {
+        const cur = q.shift()!;
+        if (cur === String(src.id)) throw new RelError(2, `superseded-by would close a cycle: claim ${src.id} → ${dst.id} reaches ${src.id} through the replacement chain`);
         if (seen.has(cur)) continue;
         seen.add(cur);
-        const next = (await mgr.query(
-          `SELECT dst_id FROM relations WHERE src_type='claim' AND src_id=? AND dst_type='claim' AND rel='superseded-by'`,
-          [cur]
-        )) as Array<{ dst_id: string }>;
-        for (const n of next) queue.push(String(n.dst_id));
+        for (const n of await qRows(mgr, isPg, CLAIM_SUP, [cur])) q.push(String(n.dst_id));
       }
     }
-    // #321: kb notes get the same ordering (self / scope / one replacement / cycle).
     if (rel === "superseded-by" && src.type === "kb" && dst.type === "kb") {
+      if (isPg) await qRows(mgr, true, "SELECT pg_advisory_xact_lock(hashtext(?))", ["ygl:rel:superseded-by:kb"]);
       try { await kbSupersedeGuard(mgr, String(src.id), String(dst.id)); }
       catch (e: any) { throw new RelError(e?.rc === 1 ? 1 : 2, e?.message || String(e)); }
     }
-    // #321: `deprecated` retires a note only as a self-relation (kb:<id> → kb:<id>, what `kb deprecate` writes); between two
-    // different notes it would be read as nothing, so it is refused rather than stored as a misleading tag.
     if (rel === "deprecated" && src.type === "kb" && dst.type === "kb" && String(src.id) !== String(dst.id)) {
       throw new RelError(2, `deprecated is a self-relation (kb:<id> → kb:<id>): to retire note ${src.id} use \`ygl-trees kb deprecate ${src.id} --reason "<why>"\``);
     }
-    const id = shortId(["rel", src.id, dst.id, rel], 10);
-    await mgr.query(
-      `INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES(?,?,?,?,?,?,1,?)`,
-      [id, src.type, src.id, dst.type, dst.id, rel, nowIso()]
-    );
-    await mgr.query(`INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload) VALUES(?,?,?,?,?,?,?)`, [
-      shortId(["ev", "rel.add", id], 12), nowIso(), "cli", "rel.add", "relation", id,
+    const id = shortId(["rel", src.id, dst.id, rel], 10), ts = nowIso();
+    const insP = [id, ...keyP, ts];
+    let row: any = { id, src_type: src.type, src_id: src.id, dst_type: dst.type, dst_id: dst.id, rel, weight: 1, created: ts };
+    if (isPg) {
+      const ins = await qRows(mgr, true, `${INS_REL} ON CONFLICT (src_type,src_id,dst_type,dst_id,rel) DO NOTHING RETURNING *`, insP);
+      if (!ins.length) return { row: (await qRows(mgr, true, `SELECT * FROM relations WHERE ${REL_W}`, keyP))[0], duplicate: true };
+      row = ins[0];
+    } else await qRows(mgr, false, INS_REL, insP);
+    await qRows(mgr, isPg, "INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload) VALUES(?,?,?,?,?,?,?)", [
+      shortId(["ev", "rel.add", id], 12), ts, "cli", "rel.add", "relation", id,
       JSON.stringify({ src: `${src.type}:${src.id}`, dst: `${dst.type}:${dst.id}`, rel }),
     ]);
-    const rows = (await mgr.query(`SELECT * FROM relations WHERE id=?`, [id])) as any[];
-    return { row: rows[0], duplicate: false };
+    return { row, duplicate: false };
   });
 }
 
 export async function relRm(env: Env, srcRef: string, dstRef: string, rel = "related"): Promise<void> {
-  const src = resolveRef(env, srcRef);
-  const dst = resolveRef(env, dstRef);
-  const ds = await sqliteOrm(env);
+  const ds = await workspaceOrm(env);
+  const isPg = Boolean(env.pgUrl) || ormDialect(ds) === "postgres";
   await ds.transaction(async (mgr: any) => {
-    const ex = (await mgr.query(
-      `SELECT id FROM relations WHERE src_type=? AND src_id=? AND dst_type=? AND dst_id=? AND rel=?`,
-      [src.type, src.id, dst.type, dst.id, rel]
-    )) as any[];
-    if (!ex.length) throw new RelError(1, `relation not found: ${srcRef} → ${dstRef} (${rel})`);
-    await mgr.query(
-      `DELETE FROM relations WHERE src_type=? AND src_id=? AND dst_type=? AND dst_id=? AND rel=?`,
-      [src.type, src.id, dst.type, dst.id, rel]
-    );
+    const src = await resolveRefAsync(mgr, isPg, srcRef);
+    const dst = await resolveRefAsync(mgr, isPg, dstRef);
+    const keyP = [src.type, src.id, dst.type, dst.id, rel];
+    if (!(await qRows(mgr, isPg, `SELECT id FROM relations WHERE ${REL_W}`, keyP)).length) {
+      throw new RelError(1, `relation not found: ${srcRef} → ${dstRef} (${rel})`);
+    }
+    await qRows(mgr, isPg, `DELETE FROM relations WHERE ${REL_W}`, keyP);
   });
 }
 
-/** Endpoint existence probes for the relation fabric (K3 0.106.0: `relations`
- *  has no FK cascade, so deleting a node/evidence/claim can leave a relation
- *  pointing at nothing). Unknown types are treated as alive — a future entity
- *  type must not be reported dangling just because this table is stale. */
-const EXISTS_SQL: Record<string, string> = {
-  node: "SELECT 1 AS hit FROM nodes WHERE id=?",
-  claim: "SELECT 1 AS hit FROM claims WHERE id=?",
-  evidence: "SELECT 1 AS hit FROM evidence WHERE id=?",
-  source: "SELECT 1 AS hit FROM sources WHERE id=?",
-  query: "SELECT 1 AS hit FROM queries WHERE id=?",
-  kb: "SELECT 1 AS hit FROM kb_notes WHERE id=?",
-  artifact: "SELECT 1 AS hit FROM artifacts WHERE id=?",
-  task: "SELECT 1 AS hit FROM artifacts WHERE kind='task' AND id=?",
-  skill: "SELECT 1 AS hit FROM skills WHERE name=?",
+const existsSql = (type: string): string | null => {
+  if (type === "node") return "SELECT 1 AS hit FROM nodes WHERE id=?";
+  const d = REF_DEF[type];
+  return d ? `SELECT 1 AS hit FROM ${d[0]} WHERE ${d[5]}${d[1]}=?` : null;
 };
 
-export function relationEndExists(db: any, type: string, id: string): boolean {
-  const sql = EXISTS_SQL[type];
-  if (!sql) return true;
-  return !!db.get(sql, [id]);
-}
+export const relationEndExists = (db: any, type: string, id: string): boolean => {
+  const sql = existsSql(type);
+  return sql ? !!db.get(sql, [id]) : true;
+};
 
-/** F4 (0.110.x): stored project name for a relation end — the link-time fact,
- *  not dynamic visibility. Returns null for project-less types (kb/skill) and
- *  unset projects, which must never produce a cross-project hint. */
+const endExistsAsync = async (r: SqlRunner, isPg: boolean, type: string, id: string): Promise<boolean> => {
+  const sql = existsSql(type);
+  return sql ? (await qRows(r, isPg, sql, [id])).length > 0 : true;
+};
+
+const PROJ_TBL: Record<string, string> = { claim: "claims", evidence: "evidence", source: "sources", query: "queries", artifact: "artifacts", task: "artifacts" };
+const projectSql = (t: string): string | null =>
+  t === "node" ? "SELECT p.name FROM nodes n JOIN trees t ON t.id=n.tree_id JOIN projects p ON p.id=t.project_id WHERE n.id=?"
+  : PROJ_TBL[t] ? `SELECT p.name FROM ${PROJ_TBL[t]} x JOIN projects p ON p.id=x.project_id WHERE x.id=?${t === "task" ? " AND x.kind='task'" : ""}`
+  : null;
+
 export function projectNameOf(db: any, type: string, id: string): string | null {
-  const SQL: Record<string, string> = {
-    node: "SELECT p.name FROM nodes n JOIN trees t ON t.id=n.tree_id JOIN projects p ON p.id=t.project_id WHERE n.id=?",
-    claim: "SELECT p.name FROM claims x JOIN projects p ON p.id=x.project_id WHERE x.id=?",
-    evidence: "SELECT p.name FROM evidence x JOIN projects p ON p.id=x.project_id WHERE x.id=?",
-    source: "SELECT p.name FROM sources x JOIN projects p ON p.id=x.project_id WHERE x.id=?",
-    query: "SELECT p.name FROM queries x JOIN projects p ON p.id=x.project_id WHERE x.id=?",
-    artifact: "SELECT p.name FROM artifacts x JOIN projects p ON p.id=x.project_id WHERE x.id=?",
-    task: "SELECT p.name FROM artifacts x JOIN projects p ON p.id=x.project_id WHERE x.id=? AND x.kind='task'",
-  };
-  const sql = SQL[type];
-  if (!sql) return null;
-  const row = db.get(sql, [id]) as any;
+  const sql = projectSql(type);
+  const row = sql ? (db.get(sql, [id]) as any) : null;
   return row?.name ? String(row.name) : null;
 }
 
-/** Relations whose src or dst row no longer exists (detection; `rel prune`
- *  is the explicit cleanup — deletion paths must not cascade silently). */
-export function orphanRelations(env: Env): any[] {
-  const rows = env.db.all("SELECT id, src_type, src_id, dst_type, dst_id, rel, created FROM relations ORDER BY created") as any[];
-  return rows.filter(
-    (r) => !relationEndExists(env.db, r.src_type, r.src_id) || !relationEndExists(env.db, r.dst_type, r.dst_id)
-  );
+export async function projectNameOfAsync(r: SqlRunner, isPg: boolean, type: string, id: string): Promise<string | null> {
+  const sql = projectSql(type);
+  if (!sql) return null;
+  const rows = await qRows(r, isPg, sql, [id]);
+  return rows[0]?.name ? String(rows[0].name) : null;
+}
+
+export const orphanRelations = (env: Env): any[] =>
+  (env.db.all(ORPHAN_Q) as any[]).filter((r) => !relationEndExists(env.db, r.src_type, r.src_id) || !relationEndExists(env.db, r.dst_type, r.dst_id));
+
+export async function orphanRelationsAsync(r: SqlRunner, isPg: boolean): Promise<any[]> {
+  const outList: any[] = [];
+  for (const row of await qRows(r, isPg, `${ORPHAN_Q},id`)) {
+    if (!(await endExistsAsync(r, isPg, row.src_type, row.src_id)) || !(await endExistsAsync(r, isPg, row.dst_type, row.dst_id))) outList.push(row);
+  }
+  return outList;
 }
 
 // ── CLI ──
 
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
   const { ctx } = env;
+  const isPg = Boolean(env.pgUrl);
+  const handleError = (e: any): number => {
+    if (e instanceof RelError) { bad(ctx, e.message); return e.code; }
+    if (isPg) { bad(ctx, pgFailure()); return 1; }
+    throw e;
+  };
 
-  if (action === "add") {
+  if (action === "add" || action === "rm") {
     const [a, b] = rest;
-    if (!a || !b) {
-      bad(ctx, 'usage: rel add <type>:<ref> <type>:<ref> [--rel <type>]');
-      return 2;
-    }
+    if (!a || !b) { bad(ctx, `usage: rel ${action} <type>:<ref> <type>:<ref> [--rel <type>]`); return 2; }
     const rel = String(args.flags.rel || "related");
     return (async () => {
       try {
+        if (action === "rm") {
+          await relRm(env, a, b, rel);
+          if (ctx.json) emitJson(ctx, { removed: `${a} -${rel}-> ${b}` });
+          else ok(ctx, `unlinked: ${a} (${rel}) ${b}`);
+          return 0;
+        }
         const r = await relAdd(env, a, b, rel);
-        // F4: cross-project hint (stored project is the criterion; either end
-        // project-less → no hint). The link itself always succeeds.
-        const srcP = projectNameOf(env.db, r.row.src_type, r.row.src_id);
-        const dstP = projectNameOf(env.db, r.row.dst_type, r.row.dst_id);
-        const crossProject = srcP && dstP && srcP !== dstP ? { src: srcP, dst: dstP } : null;
+        const ds = isPg ? await workspaceOrm(env) : null;
+        const pOf = (t: string, id: string) => ds ? projectNameOfAsync(ds, true, t, id) : Promise.resolve(projectNameOf(env.db, t, id));
+        const srcP = await pOf(r.row.src_type, r.row.src_id), dstP = await pOf(r.row.dst_type, r.row.dst_id);
+        const xp = srcP && dstP && srcP !== dstP ? { src: srcP, dst: dstP } : null;
         if (ctx.json) {
-          emitJson(ctx, { id: r.row.id, src: `${r.row.src_type}:${r.row.src_id}`, dst: `${r.row.dst_type}:${r.row.dst_id}`, rel: r.row.rel, duplicate: r.duplicate, ...(crossProject ? { cross_project: crossProject } : {}) });
+          emitJson(ctx, { id: r.row.id, src: `${r.row.src_type}:${r.row.src_id}`, dst: `${r.row.dst_type}:${r.row.dst_id}`, rel: r.row.rel, duplicate: r.duplicate, ...(xp ? { cross_project: xp } : {}) });
           return 0;
         }
         if (r.duplicate) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${a} ${rel} ${b} (already linked)`, ctx.color));
         else ok(ctx, `linked: ${a} ${paint(C.dim, `—${rel}→`, ctx.color)} ${b}`);
-        if (crossProject) {
-          out(ctx, paint(C.yellow, `  跨项目：${a} 属 '${crossProject.src}'，${b} 属 '${crossProject.dst}'（实体 project 字段是判定口径）`, ctx.color));
-        }
+        if (xp) out(ctx, paint(C.yellow, `  跨项目：${a} 属 '${xp.src}'，${b} 属 '${xp.dst}'（实体 project 字段是判定口径）`, ctx.color));
         return 0;
-      } catch (e: any) {
-        if (e instanceof RelError) {
-          bad(ctx, e.message);
-          return e.code;
-        }
-        throw e;
-      }
-    })();
-  }
-
-  if (action === "rm") {
-    const [a, b] = rest;
-    if (!a || !b) {
-      bad(ctx, 'usage: rel rm <type>:<ref> <type>:<ref> [--rel <type>]');
-      return 2;
-    }
-    const rel = String(args.flags.rel || "related");
-    return (async () => {
-      try {
-        await relRm(env, a, b, rel);
-        if (ctx.json) emitJson(ctx, { removed: `${a} -${rel}-> ${b}` });
-        else ok(ctx, `unlinked: ${a} (${rel}) ${b}`);
-        return 0;
-      } catch (e: any) {
-        if (e instanceof RelError) {
-          bad(ctx, e.message);
-          return e.code;
-        }
-        throw e;
-      }
+      } catch (e: any) { return handleError(e); }
     })();
   }
 
   if (action === "list" || action === "") {
-    const rows = (() => {
-      const params: any[] = [];
-      let where = "1=1";
-      const srcF = String(args.flags.src || "");
-      const dstF = String(args.flags.dst || "");
-      const relF = String(args.flags.rel || "");
-      if (srcF) {
-        const s = resolveRef(env, srcF); // may throw RelError(1)
-        where += " AND src_type=? AND src_id=?";
-        params.push(s.type, s.id);
-      }
-      if (dstF) {
-        const d = resolveRef(env, dstF);
-        where += " AND dst_type=? AND dst_id=?";
-        params.push(d.type, d.id);
-      }
-      if (relF) {
-        where += " AND rel=?";
-        params.push(relF);
-      }
-      return env.db.all(`SELECT * FROM relations WHERE ${where} ORDER BY rowid DESC LIMIT 200`, params);
+    return (async () => {
+      try {
+        const ds = await workspaceOrm(env);
+        const params: any[] = [];
+        let where = "1=1";
+        const srcF = String(args.flags.src || ""), dstF = String(args.flags.dst || ""), relF = String(args.flags.rel || "");
+        if (srcF) { const s = await resolveRefAsync(ds, isPg, srcF); where += " AND src_type=? AND src_id=?"; params.push(s.type, s.id); }
+        if (dstF) { const d = await resolveRefAsync(ds, isPg, dstF); where += " AND dst_type=? AND dst_id=?"; params.push(d.type, d.id); }
+        if (relF) { where += " AND rel=?"; params.push(relF); }
+        const rows = await qRows(ds, isPg, `SELECT * FROM relations WHERE ${where} ORDER BY ${isPg ? "created DESC,id DESC" : "rowid DESC"} LIMIT 200`, params);
+        const outRows = [];
+        for (const r of rows) {
+          outRows.push({
+            src: `${r.src_type}:${r.src_id}`, dst: `${r.dst_type}:${r.dst_id}`, rel: r.rel,
+            src_display: await resolveIdAsync(ds, isPg, r.src_type, r.src_id),
+            dst_display: await resolveIdAsync(ds, isPg, r.dst_type, r.dst_id),
+          });
+        }
+        if (ctx.json) { emitJson(ctx, outRows, 2); return 0; }
+        head(ctx, `Relations (${outRows.length})`);
+        table(ctx, outRows, ["src", "rel", "dst"], ["src_display", "rel", "dst_display"]);
+        return 0;
+      } catch (e: any) { return handleError(e); }
     })();
-    const outRows = rows.map((r: any) => ({
-      src: `${r.src_type}:${r.src_id}`,
-      dst: `${r.dst_type}:${r.dst_id}`,
-      rel: r.rel,
-      src_display: resolveId(env, r.src_type, r.src_id),
-      dst_display: resolveId(env, r.dst_type, r.dst_id),
-    }));
-    if (ctx.json) {
-      emitJson(ctx, outRows, 2);
-      return 0;
-    }
-    head(ctx, `Relations (${outRows.length})`);
-    table(ctx, outRows, ["src", "rel", "dst"], ["src_display", "rel", "dst_display"]);
-    return 0;
   }
 
-  // K3 0.106.0: explicit cleanup for relations whose endpoints are gone.
-  // Detection lives in doctor (`relation_orphans`); deletion paths deliberately
-  // do not cascade — a node delete must not quietly erase "who was related to
-  // it", or the user cannot tell what their delete actually removed.
   if (action === "prune") {
     const dry = !!args.flags["dry-run"] || args.flags.dry === true;
     return (async () => {
-      const dangling = orphanRelations(env);
-      if (!dangling.length) {
-        if (ctx.json) emitJson(ctx, { pruned: 0, dry_run: dry, rows: [] }, 2);
-        else ok(ctx, "no orphan relations");
-        return 0;
-      }
-      if (dry) {
-        if (ctx.json) emitJson(ctx, { pruned: 0, dry_run: true, rows: dangling }, 2);
-        else {
-          head(ctx, `Would prune ${dangling.length} orphan relation(s)`);
-          table(
-            ctx,
-            dangling.map((r: any) => ({ src: `${r.src_type}:${r.src_id}`, rel: r.rel, dst: `${r.dst_type}:${r.dst_id}` })),
-            ["src", "rel", "dst"],
-            ["src", "rel", "dst"]
-          );
+      try {
+        const ds = await workspaceOrm(env);
+        const dangling = dry
+          ? await orphanRelationsAsync(ds, isPg)
+          : await ds.transaction(async (mgr: any) => {
+              const found = await orphanRelationsAsync(mgr, isPg);
+              if (!found.length) return [];
+              for (const r of found) await qRows(mgr, isPg, "DELETE FROM relations WHERE id=?", [r.id]);
+              await qRows(mgr, isPg, "INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level) VALUES(?,?,?,?,?,?,?,?)", [
+                shortId(["rel.prune"], 12), nowIso(), "cli", "rel.prune", "relation", "", JSON.stringify({ pruned: found.length }), "info",
+              ]);
+              return found;
+            });
+        if (!dangling.length) {
+          if (ctx.json) emitJson(ctx, { pruned: 0, dry_run: dry, rows: [] }, 2);
+          else ok(ctx, "no orphan relations");
+          return 0;
         }
+        if (ctx.json) { emitJson(ctx, { pruned: dry ? 0 : dangling.length, dry_run: dry, rows: dangling }, 2); return 0; }
+        if (dry) head(ctx, `Would prune ${dangling.length} orphan relation(s)`);
+        else ok(ctx, `pruned ${dangling.length} orphan relation(s)`);
+        table(ctx, dangling.map((r: any) => ({ src: `${r.src_type}:${r.src_id}`, rel: r.rel, dst: `${r.dst_type}:${r.dst_id}` })), ["src", "rel", "dst"], ["src", "rel", "dst"]);
         return 0;
-      }
-      const ds = await sqliteOrm(env);
-      await ds.transaction(async (mgr: any) => {
-        for (const r of dangling) await mgr.query("DELETE FROM relations WHERE id=?", [r.id]);
-        await mgr.query(
-          "INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level) VALUES(?,?,?,?,?,?,?,?)",
-          [shortId(["rel.prune"], 12), nowIso(), "cli", "rel.prune", "relation", "", JSON.stringify({ pruned: dangling.length }), "info"]
-        );
-      });
-      if (ctx.json) emitJson(ctx, { pruned: dangling.length, dry_run: false, rows: dangling }, 2);
-      else {
-        ok(ctx, `pruned ${dangling.length} orphan relation(s)`);
-        table(
-          ctx,
-          dangling.map((r: any) => ({ src: `${r.src_type}:${r.src_id}`, rel: r.rel, dst: `${r.dst_type}:${r.dst_id}` })),
-          ["src", "rel", "dst"],
-          ["src", "rel", "dst"]
-        );
-      }
-      return 0;
+      } catch (e: any) { return handleError(e); }
     })();
   }
 

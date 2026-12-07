@@ -920,10 +920,10 @@ export async function kbRemove(ds: DataSource, id: string): Promise<WriteResult>
  */
 /** The project a note is known to belong to: via the artifact it was ingested from (`origin = artifact:<id>`); else unknown. */
 async function kbNoteProject(mgr: EntityManager, noteId: string): Promise<string | undefined> {
-  const n = (await mgr.query(`SELECT origin FROM kb_notes WHERE id=?`, [noteId])) as Array<{ origin: string }>;
+  const n = (await stateRows(mgr, `SELECT origin FROM kb_notes WHERE id=?`, [noteId])) as Array<{ origin: string }>;
   const origin = String(n[0]?.origin ?? "");
   if (!origin.startsWith("artifact:")) return undefined;
-  const a = (await mgr.query(`SELECT project_id FROM artifacts WHERE id=?`, [origin.slice("artifact:".length)])) as Array<{ project_id: string }>;
+  const a = (await stateRows(mgr, `SELECT project_id FROM artifacts WHERE id=?`, [origin.slice("artifact:".length)])) as Array<{ project_id: string }>;
   const p = a[0]?.project_id;
   return p === undefined || p === null || String(p) === "" ? undefined : String(p);
 }
@@ -931,7 +931,7 @@ async function kbNoteProject(mgr: EntityManager, noteId: string): Promise<string
 export async function kbSupersedeGuard(mgr: EntityManager, srcId: string, dstId: string): Promise<void> {
   const fail = (msg: string): never => { throw Object.assign(new Error(msg), { rc: 2 }); };
   if (srcId === dstId) fail(`kb note ${srcId} cannot supersede itself`);
-  const rows = (await mgr.query(`SELECT id, scope FROM kb_notes WHERE id IN (?, ?)`, [srcId, dstId])) as Array<{ id: string; scope: string }>;
+  const rows = (await stateRows(mgr, `SELECT id, scope FROM kb_notes WHERE id IN (?, ?)`, [srcId, dstId])) as Array<{ id: string; scope: string }>;
   const scopeOf = new Map(rows.map((r) => [String(r.id), String(r.scope || "")]));
   const a = scopeOf.get(srcId), b = scopeOf.get(dstId);
   if (a !== undefined && b !== undefined && a !== b) {
@@ -945,7 +945,8 @@ export async function kbSupersedeGuard(mgr: EntityManager, srcId: string, dstId:
   if (pa !== undefined && pb !== undefined && pa !== pb) {
     fail(`superseded-by crosses projects: kb ${srcId} (project ${pa}) → kb ${dstId} (project ${pb}) — a replacement must stay inside one project`);
   }
-  const existing = (await mgr.query(
+  const existing = (await stateRows(
+    mgr,
     `SELECT dst_id FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND rel='superseded-by' AND dst_id<>?`,
     [srcId, dstId]
   )) as Array<{ dst_id: string }>;
@@ -959,7 +960,8 @@ export async function kbSupersedeGuard(mgr: EntityManager, srcId: string, dstId:
     if (cur === srcId) fail(`superseded-by would close a cycle: kb ${srcId} → ${dstId} reaches ${srcId} through the replacement chain`);
     if (seen.has(cur)) continue;
     seen.add(cur);
-    const next = (await mgr.query(
+    const next = (await stateRows(
+      mgr,
       `SELECT dst_id FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND rel='superseded-by'`,
       [cur]
     )) as Array<{ dst_id: string }>;

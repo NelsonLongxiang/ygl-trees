@@ -185,6 +185,49 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
   });
 
+  it("W1-L1: rel add/rm/list/prune enter PG business path (session gate, preflight rc2, masked rc1, no SQLite fallback)", () => {
+    const noSessHome = join(HOME, "rel-no-sess");
+    const rNoSess = run(["rel", "list", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    // Invalid usage / refs / flags must return rc=2 before attempting PG connection
+    const badHome = join(HOME, "rel-bad");
+    for (const argv of [
+      ["rel", "add", "claim:c1", "--json"],
+      ["rel", "add", "badref", "claim:c2", "--json"],
+      ["rel", "rm", "unknown:x", "claim:c2", "--json"],
+      ["rel", "list", "--src", "badref", "--json"],
+      ["rel", "prune", "--dry-run=yes", "--json"],
+      ["rel", "bogus", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: badHome, YGL_DB_URL: PG, YGL_SESSION: "w1-l1", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(badHome, "ygl-trees.db"))).toBe(false);
+
+    // Valid rel commands enter PG path (rc=1 unreachable port 1, password masked, not allowlist-refused)
+    const connHome = join(HOME, "rel-conn");
+    for (const argv of [
+      ["rel", "--json"],
+      ["rel", "list", "--json"],
+      ["rel", "add", "claim:c1", "claim:c2", "--json"],
+      ["rel", "rm", "claim:c1", "claim:c2", "--json"],
+      ["rel", "prune", "--dry-run", "--json"],
+      ["rel", "prune", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "w1-l1", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(1);
+      expect(JSON.parse(r.out).error).not.toContain("needs the SQLite workspace face");
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("#205 S5 Slice 3: verify instance cutover-check enters PG read-only path (preflight rc2, session rc2, masked rc1, zero SQLite files)", () => {
     const badHome = join(HOME, "cutover-bad");
     for (const argv of [
