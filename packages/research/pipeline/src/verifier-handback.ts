@@ -28,9 +28,17 @@ import {
   VerifierLeaseError,
 } from "./verifier-leases";
 
+import {
+  VerifierPackError,
+  verifierPackResolveIn,
+  type VerifierPackKeyTable,
+  type VerifierPackRecord,
+} from "./verifier-packs";
+
 export const S2_VERDICTS = new Set(["PASS", "FAIL", "NEEDS-MATERIAL", "ERROR"]);
 export const S2_PUBLISH_STATES = new Set(["pending", "ready", "evidence_unavailable"]);
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const EVIDENCE_REF_RE = /^sha256:[0-9a-f]{64}$/;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -80,6 +88,13 @@ export interface VerifierRunAcceptInput {
   binding_rev?: number;
   pack?: string;
   pack_version?: string;
+  /** #205 S4 Slice 5: enforce registered pack resolution + pinned spec match atomically in the accept tx. */
+  require_registered_pack?: boolean;
+  allow_unsigned_pack?: boolean;
+  pack_key_table?: VerifierPackKeyTable | null;
+  pack_canonical_manifest?: Buffer | string;
+  expected_manifest_sha256?: string;
+  expected_engine?: string;
 }
 
 export interface VerifierRunAcceptReceipt {
@@ -107,6 +122,8 @@ export interface VerifierRunAcceptReceipt {
   tuple_sha256: string;
   created: string;
   mode: "s2";
+  pack_id?: string;
+  pack_manifest_sha256?: string;
 }
 
 export interface VerifierRunPublishInput {
@@ -126,7 +143,7 @@ export interface VerifierRunPublishResult {
   changed: boolean;
 }
 
-type InstRow = { id: string; state: string; incarnation: string; binding_rev: number; pack: string; pack_version: string };
+type InstRow = { id: string; state: string; incarnation: string; binding_rev: number; pack: string; pack_version: string; kind?: string; binding?: string };
 type LeaseRow = { generation: string; holder: string | null; attempt_id: string | null; terminal_run_id: string | null; is_live: boolean };
 
 export function validateSha256Hex(raw: unknown, field: string, optional = false): string {
@@ -239,6 +256,28 @@ export async function verifierRunAccept(
     throw new VerifierLeaseError(2, "invalid", "binding_rev must be a positive integer");
   }
 
+  const requirePack = input.require_registered_pack === true;
+  if (!requirePack) {
+    if (
+      input.allow_unsigned_pack === true ||
+      input.pack_key_table !== undefined ||
+      input.pack_canonical_manifest !== undefined ||
+      input.expected_manifest_sha256 !== undefined ||
+      input.expected_engine !== undefined
+    ) {
+      throw new VerifierLeaseError(2, "invalid", "pack enforcement options require require_registered_pack: true");
+    }
+  }
+  const expectedManifest =
+    requirePack && input.expected_manifest_sha256 !== undefined
+      ? validateSha256Hex(input.expected_manifest_sha256, "expected_manifest_sha256")
+      : "";
+  const expectedEngine =
+    requirePack && input.expected_engine !== undefined ? String(input.expected_engine).trim() : "";
+  if (expectedEngine && !SEMVER_RE.test(expectedEngine)) {
+    throw new VerifierLeaseError(2, "invalid", "expected_engine must be MAJOR.MINOR.PATCH");
+  }
+
   const reqHash = canonicalRequestHash({
     kind: "accept",
     instance_id: instanceId,
@@ -262,6 +301,14 @@ export async function verifierRunAccept(
     binding_rev: input.binding_rev ?? null,
     pack: input.pack ?? null,
     pack_version: input.pack_version ?? null,
+    ...(requirePack
+      ? {
+          require_registered_pack: true,
+          allow_unsigned_pack: Boolean(input.allow_unsigned_pack),
+          expected_manifest_sha256: expectedManifest || null,
+          expected_engine: expectedEngine || null,
+        }
+      : {}),
   });
 
   try {
@@ -271,8 +318,21 @@ export async function verifierRunAccept(
       const pre = await replayAcceptPrior(mgr, instanceId, holder, opId, reqHash, reg);
       if (pre) return pre;
 
-      // Shared canonical lock order (§3): verifier_instances → verifier_leases → verifier_runs.
-      const inst = ((await mgr.query(`SELECT id,state,incarnation,binding_rev,pack,pack_version FROM verifier_instances WHERE id=$1 FOR UPDATE`, [instanceId])) as InstRow[])[0];
+      // Shared canonical lock order (§3 + S4): verifier_packs (FOR SHARE) → verifier_instances → verifier_leases → verifier_runs.
+      // Acquire verifier_packs FOR SHARE before locking verifier_instances so concurrent verifierPackRetire +
+      // verifierInstanceCreateBound + verifierRunAccept follow a strict total order (deadlock-free).
+      if (requirePack) {
+        const hint = ((await mgr.query(`SELECT id,pack,pack_version FROM verifier_instances WHERE id=$1`, [instanceId])) as Array<{ id: string; pack: string; pack_version: string }>)[0];
+        if (hint && hint.pack && hint.pack_version) {
+          await mgr.query(`SELECT id FROM verifier_packs WHERE name=$1 AND version=$2 FOR SHARE`, [hint.pack, hint.pack_version]);
+        }
+      }
+      const inst = ((await mgr.query(
+        requirePack
+          ? `SELECT id,state,incarnation,binding_rev,pack,pack_version,kind,binding FROM verifier_instances WHERE id=$1 FOR UPDATE`
+          : `SELECT id,state,incarnation,binding_rev,pack,pack_version FROM verifier_instances WHERE id=$1 FOR UPDATE`,
+        [instanceId]
+      )) as InstRow[])[0];
       const post = await replayAcceptPrior(mgr, instanceId, holder, opId, reqHash, reg, inst);
       if (post) return post;
 
@@ -289,12 +349,85 @@ export async function verifierRunAccept(
         throw new VerifierLeaseError(2, "conflict", `acquisition gen ${genStr} already has terminal_run_id ${lease.terminal_run_id}`);
       }
 
-      // Priority 2: pack / pack_version evidence binding mismatch.
+      // Priority 2: pack / pack_version evidence binding mismatch & S4 registered pack + pinned spec enforcement.
       if (inst && input.pack !== undefined && input.pack !== inst.pack) {
         throw new VerifierLeaseError(2, "invalid_evidence", `pack mismatch: expected ${inst.pack}`);
       }
       if (inst && input.pack_version !== undefined && input.pack_version !== inst.pack_version) {
         throw new VerifierLeaseError(2, "invalid_evidence", `pack_version mismatch: expected ${inst.pack_version}`);
+      }
+      let verifiedPack: VerifierPackRecord | null = null;
+      if (inst && requirePack) {
+        if (inst.kind !== "pack") {
+          throw new VerifierLeaseError(
+            2,
+            "invalid_evidence",
+            `instance ${inst.id} has kind=${String(inst.kind ?? "")}; --require-registered-pack requires a pack instance`
+          );
+        }
+        let target = "";
+        try {
+          const parsedBinding = JSON.parse(String(inst.binding || ""));
+          if (!parsedBinding || typeof parsedBinding !== "object" || Array.isArray(parsedBinding) || typeof parsedBinding.target !== "string" || !parsedBinding.target.trim()) {
+            throw new Error("missing target");
+          }
+          target = parsedBinding.target.trim();
+        } catch {
+          throw new VerifierLeaseError(2, "invalid_evidence", `instance ${inst.id} binding JSON missing valid target`);
+        }
+        try {
+          verifiedPack = await verifierPackResolveIn(
+            mgr,
+            {
+              name: inst.pack,
+              version: inst.pack_version,
+              target,
+              expected_manifest_sha256: expectedManifest || undefined,
+              expected_engine: expectedEngine || undefined,
+              require_signed: input.allow_unsigned_pack !== true,
+              key_table: input.pack_key_table ?? undefined,
+              canonical_manifest: input.pack_canonical_manifest,
+            },
+            false
+          );
+        } catch (e) {
+          if (e instanceof VerifierPackError) {
+            throw new VerifierLeaseError(
+              2,
+              "invalid_evidence",
+              `registered pack ${inst.pack}@${inst.pack_version} refused (${e.reason}): ${e.message}`
+            );
+          }
+          throw e;
+        }
+        const exactSpec = verifiedPack.specs.find(
+          (s) => s.spec_id === specId && s.spec_version === specVersion && s.sha256 === specSha
+        );
+        if (!exactSpec) {
+          const sameIdVer = verifiedPack.specs.find(
+            (s) => s.spec_id === specId && s.spec_version === specVersion
+          );
+          if (sameIdVer) {
+            throw new VerifierLeaseError(
+              2,
+              "invalid_evidence",
+              `registered pack ${inst.pack}@${inst.pack_version} spec ${specId}@v${specVersion} sha256 mismatch (report=${specSha.slice(0, 12)} != pinned=${sameIdVer.sha256.slice(0, 12)})`
+            );
+          }
+          const sameId = verifiedPack.specs.find((s) => s.spec_id === specId);
+          if (sameId) {
+            throw new VerifierLeaseError(
+              2,
+              "invalid_evidence",
+              `registered pack ${inst.pack}@${inst.pack_version} spec ${specId} version mismatch (report=v${specVersion} not pinned)`
+            );
+          }
+          throw new VerifierLeaseError(
+            2,
+            "invalid_evidence",
+            `spec ${specId}@v${specVersion} is not pinned in registered pack ${inst.pack}@${inst.pack_version}`
+          );
+        }
       }
 
       // Priority 3: instance active & binding_rev match.
@@ -379,6 +512,7 @@ export async function verifierRunAccept(
         tuple_sha256: tupleSha,
         created: ts,
         mode: "s2",
+        ...(verifiedPack ? { pack_id: verifiedPack.id, pack_manifest_sha256: verifiedPack.manifest_sha256 } : {}),
       };
 
       await mgr.query(
@@ -397,6 +531,7 @@ export async function verifierRunAccept(
         tuple_sha256: tupleSha,
         evidence_ref: evidenceRef,
         publish_state: "pending",
+        ...(verifiedPack ? { pack_id: verifiedPack.id, pack_manifest_sha256: verifiedPack.manifest_sha256 } : {}),
       });
       if (hooks?.afterAuditWrite) await hooks.afterAuditWrite();
 
