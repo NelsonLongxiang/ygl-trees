@@ -5,12 +5,15 @@ import { join, resolve } from "node:path";
 // @ts-ignore — .mjs gate script in scripts/
 import {
   DEFAULT_MAX_SAFE_ROOT_LEN,
+  DEFAULT_MAX_SAFE_VITEST_ROOT_LEN,
   DEFAULT_PNPM_REL_BUDGET,
+  DEFAULT_VITEST_REL_BUDGET,
   WIN_MAX_PATH,
   WIN_MAX_USABLE_PATH,
   evaluateWinClonePath,
   formatWinPathAdvice,
   measurePnpmStoreMaxRelLen,
+  measureVitestPnpmMaxRelLen,
   parseLongPathsRegOutput,
 } from "../../../scripts/check-win-path.mjs";
 
@@ -173,5 +176,194 @@ describe("Preventive Windows clone-root MAX_PATH guard", () => {
     const hook = readFileSync(join(REPO, ".githooks", "pre-push"), "utf8");
     expect(hook).toContain("node scripts/check-win-path.mjs");
     expect(hook).not.toContain("#module-evaluator");
+  });
+
+  it("#377: blocks Windows roots exceeding the vitest subpath budget (111->112 and 65 vs 165) even when LongPathsEnabled=1, while allowing --warn-only and env bypass", () => {
+    expect(DEFAULT_VITEST_REL_BUDGET).toBe(148);
+    expect(DEFAULT_MAX_SAFE_VITEST_ROOT_LEN).toBe(111);
+
+    // #377 short root (65 chars): 65 + 148 = 213 <= 259 -> within_max_path
+    const short65 = "F:\\" + "a".repeat(62);
+    expect(short65.length).toBe(65);
+    expect(evaluateWinClonePath({ root: short65, platform: "win32", longPathsEnabled: true })).toMatchObject({
+      ok: true,
+      reason: "within_max_path",
+      projected_vitest_path: 213,
+    });
+
+    // Exact boundary with LongPathsEnabled=1: 111 chars passes (259), 112 chars fails (260)
+    const ok111 = "C:\\" + "a".repeat(108);
+    expect(ok111.length).toBe(111);
+    expect(evaluateWinClonePath({ root: ok111, platform: "win32", longPathsEnabled: true })).toMatchObject({
+      ok: true,
+      reason: "long_paths_enabled",
+      projected_vitest_path: WIN_MAX_USABLE_PATH,
+    });
+
+    const fail112 = "C:\\" + "a".repeat(109);
+    expect(fail112.length).toBe(112);
+    const res112 = evaluateWinClonePath({ root: fail112, platform: "win32", longPathsEnabled: true });
+    expect(res112).toMatchObject({
+      ok: false,
+      reason: "win_vitest_path_exceeded",
+      projected_vitest_path: WIN_MAX_PATH,
+      long_paths_enabled: true,
+    });
+    const advice = formatWinPathAdvice(res112);
+    expect(advice).toContain("#377");
+    expect(advice).toContain("#module-evaluator");
+    expect(advice).toContain("conservative");
+    expect(advice).toContain("interval untested");
+    expect(advice).toContain("did NOT prevent");
+    expect(advice).toContain("<= 111 chars");
+
+    // #377 long root (165 chars) with LongPathsEnabled=1: CLI exits 1; --warn-only exits 0 with warning; env bypass exits 0
+    const long165 = "C:\\" + "w".repeat(162);
+    expect(long165.length).toBe(165);
+    const cliFail = runGuard(["--json", "--platform", "win32", "--root", long165, "--long-paths", "1"]);
+    expect(cliFail.status).toBe(1);
+    expect(JSON.parse(cliFail.stdout)).toMatchObject({
+      ok: false,
+      reason: "win_vitest_path_exceeded",
+      projected_vitest_path: 313,
+    });
+
+    const cliWarn = runGuard(["--warn-only", "--json", "--platform", "win32", "--root", long165, "--long-paths", "1"]);
+    expect(cliWarn.status).toBe(0);
+    expect(JSON.parse(cliWarn.stdout)).toMatchObject({
+      ok: true,
+      warned: true,
+      reason: "win_vitest_path_warn",
+      projected_vitest_path: 313,
+    });
+
+    // Pin N8/N11: human-readable --warn-only emits the vitest-specific warning with <= 111 fix guidance (not generic MAX_PATH advice).
+    const cliWarnText = runGuard(["--warn-only", "--platform", "win32", "--root", long165, "--long-paths", "1"]);
+    expect(cliWarnText.status).toBe(0);
+    expect(cliWarnText.stderr).toContain("vitest subpath");
+    expect(cliWarnText.stderr).toContain("<= 111 chars");
+    expect(cliWarnText.stderr).not.toContain("Enable Windows Long Paths");
+
+    const cliBypass = runGuard(["--json", "--platform", "win32", "--root", long165, "--long-paths", "1"], {
+      YGL_ALLOW_LONG_WIN_PATH: "1",
+    });
+    expect(cliBypass.status).toBe(0);
+    expect(JSON.parse(cliBypass.stdout)).toMatchObject({ ok: true, reason: "env_bypass", bypass: true });
+  });
+
+  it("#377: measureVitestPnpmMaxRelLen measures vitest/dist/chunks/index*.js only (ignores .d.ts and unrelated chunks) and enforces exact 259/260 boundary", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const scratch = mkdtempSync(join(REPO, "tmp/win-vitest-budget-"));
+    cleanups.push(scratch);
+    const vitestChunks = join(
+      scratch,
+      "node_modules",
+      ".pnpm",
+      "vitest@5.0.5_" + "h".repeat(80),
+      "node_modules",
+      "vitest",
+      "dist",
+      "chunks"
+    );
+    mkdirSync(vitestChunks, { recursive: true });
+    writeFileSync(join(vitestChunks, "index.1TqnEahn.js"), "");
+    writeFileSync(join(vitestChunks, "evaluatedModules.d.BxJ5omdx.d.ts"), "");
+    writeFileSync(join(vitestChunks, "module-dependencies.CwNPkcV4.js"), "");
+    const measured = measureVitestPnpmMaxRelLen(scratch);
+    expect(measured).toBe(
+      "node_modules/.pnpm/vitest@5.0.5_".length + 80 + "/node_modules/vitest/dist/chunks/index.1TqnEahn.js".length
+    );
+    expect(measured).toBeGreaterThan(DEFAULT_VITEST_REL_BUDGET);
+
+    const safeRootLen = WIN_MAX_USABLE_PATH - (measured + 1);
+    const safeRoot = "C:\\" + "v".repeat(safeRootLen - 3);
+    expect(evaluateWinClonePath({
+      root: safeRoot,
+      platform: "win32",
+      longPathsEnabled: true,
+      measuredVitestRelLen: measured,
+    })).toMatchObject({ ok: true, reason: "long_paths_enabled", projected_vitest_path: WIN_MAX_USABLE_PATH });
+
+    expect(evaluateWinClonePath({
+      root: safeRoot + "z",
+      platform: "win32",
+      longPathsEnabled: true,
+      measuredVitestRelLen: measured,
+    })).toMatchObject({ ok: false, reason: "win_vitest_path_exceeded", projected_vitest_path: WIN_MAX_PATH });
+
+    // Measured vitest budget also feeds pnpmRelBudget when LongPathsEnabled=0.
+    expect(evaluateWinClonePath({
+      root: "C:\\" + "a".repeat(77),
+      platform: "win32",
+      longPathsEnabled: false,
+      measuredVitestRelLen: 180,
+    })).toMatchObject({ ok: false, reason: "win_max_path_exceeded", pnpm_rel_budget: 181, projected_max_path: 261 });
+  });
+
+  it("#377: CLI allows installed 97..111 roots despite longer non-runtime .d.ts/unrelated chunks, and blocks when index*.js itself pushes past 259", () => {
+    const tmpRoot = join(REPO, "tmp");
+    mkdirSync(tmpRoot, { recursive: true });
+    const baseScratch = mkdtempSync(join(tmpRoot, "win-cli-"));
+    cleanups.push(baseScratch);
+    const TARGET_ROOT_LEN = 108; // strictly inside 97..111
+    const padLen = TARGET_ROOT_LEN - baseScratch.length - 1;
+    expect(padLen).toBeGreaterThanOrEqual(4);
+
+    // Case 1: Exact locked vitest@5.0.5 layout (index.1TqnEahn.js=147, plus longer .d.ts=162 and module-dependencies.js=161).
+    const installedOk = join(baseScratch, "a" + "p".repeat(padLen - 1));
+    expect(installedOk.length).toBe(TARGET_ROOT_LEN);
+    const lockedChunks = join(
+      installedOk,
+      "node_modules",
+      ".pnpm",
+      "vitest@5.0.5_@types+node@20.19.43_vite@6.4.4_@types+node@20.19.43_tsx@4.23.15_",
+      "node_modules",
+      "vitest",
+      "dist",
+      "chunks"
+    );
+    mkdirSync(lockedChunks, { recursive: true });
+    writeFileSync(join(lockedChunks, "index.1TqnEahn.js"), "");
+    writeFileSync(join(lockedChunks, "evaluatedModules.d.BxJ5omdx.d.ts"), "");
+    writeFileSync(join(lockedChunks, "module-dependencies.CwNPkcV4.js"), "");
+
+    const cliOk = runGuard(["--json", "--platform", "win32", "--root", installedOk, "--long-paths", "1"]);
+    expect(cliOk.status).toBe(0);
+    expect(JSON.parse(cliOk.stdout)).toMatchObject({
+      ok: true,
+      reason: "long_paths_enabled",
+      root_len: TARGET_ROOT_LEN,
+      vitest_rel_budget: DEFAULT_VITEST_REL_BUDGET,
+      max_safe_vitest_root_len: DEFAULT_MAX_SAFE_VITEST_ROOT_LEN,
+      projected_vitest_path: TARGET_ROOT_LEN + DEFAULT_VITEST_REL_BUDGET,
+    });
+
+    // Case 2: Deeper vitest@5.0.5_<long> where index.1TqnEahn.js itself is 165 chars (108 + 166 = 274 > 259).
+    // Pins real CLI invocation of measureVitestPnpmMaxRelLen (kills setting measuredVitest = 0 in CLI).
+    const installedDeep = join(baseScratch, "b" + "p".repeat(padLen - 1));
+    expect(installedDeep.length).toBe(TARGET_ROOT_LEN);
+    const deepChunks = join(
+      installedDeep,
+      "node_modules",
+      ".pnpm",
+      "vitest@5.0.5_" + "q".repeat(85),
+      "node_modules",
+      "vitest",
+      "dist",
+      "chunks"
+    );
+    mkdirSync(deepChunks, { recursive: true });
+    writeFileSync(join(deepChunks, "index.1TqnEahn.js"), "");
+
+    const cliDeep = runGuard(["--json", "--platform", "win32", "--root", installedDeep, "--long-paths", "1"]);
+    expect(cliDeep.status).toBe(1);
+    const deepJson = JSON.parse(cliDeep.stdout);
+    expect(deepJson).toMatchObject({
+      ok: false,
+      reason: "win_vitest_path_exceeded",
+      root_len: TARGET_ROOT_LEN,
+    });
+    expect(deepJson.vitest_rel_budget).toBeGreaterThan(DEFAULT_VITEST_REL_BUDGET);
+    expect(deepJson.projected_vitest_path).toBeGreaterThan(WIN_MAX_USABLE_PATH);
   });
 });

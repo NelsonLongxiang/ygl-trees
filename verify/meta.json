@@ -85,7 +85,7 @@
     },
     {
       "path": "scripts/check-win-path.mjs",
-      "sha256": "9120bd1cc2abe440768f298666218707d72f33a3b67cd51919a749136866b870",
+      "sha256": "1477f43c84ceace0d117b48e0fcf1bb136006003e91212feac7b6d0cc6f300d9",
       "role": "gate"
     },
     {
@@ -1801,6 +1801,14 @@
       "reason": "initial registration (--add; #37 item 1 anchor)",
       "actor": "workbench-local",
       "at": "2026-12-07T13:46:58.241Z"
+    },
+    {
+      "path": "scripts/check-win-path.mjs",
+      "old_sha256": "9120bd1cc2abe440768f298666218707d72f33a3b67cd51919a749136866b870",
+      "new_sha256": "1477f43c84ceace0d117b48e0fcf1bb136006003e91212feac7b6d0cc6f300d9",
+      "reason": "#377 rework r2: rebase onto master@d6d92b55 after real-calls.mjs registration",
+      "actor": "longxiang",
+      "at": "2026-12-07T16:07:52.326Z"
     }
   ],
   "kind": "engine",
