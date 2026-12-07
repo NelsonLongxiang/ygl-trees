@@ -1,3 +1,9 @@
+---
+name: 35-recursive-verifier-identity-design
+description: 递归验证器身份与 Q4 边界句的去向——#35 属主 2026-11-29 裁定的记录、当前 master 仍缺什么、D1–D6/Q7/Q4 现状与六条待裁定点（设计页，不改 charter、不关 #35、不选逐字措辞）
+kind: 设计
+---
+
 # #35 设计页：递归验证器身份与边界句的去向
 
 状态：Draft。只记录现状与待裁定点。不改 `docs/validator-charter.md`，不关 #35，不替属主选措辞或版本号。
