@@ -204,6 +204,41 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
   });
 
+  it("#205 S5 Slice 4: verify instance fleet enters PG read-only path (preflight rc2, session rc2, masked rc1, zero SQLite files)", () => {
+    const badHome = join(HOME, "fleet-bad");
+    for (const argv of [
+      ["verify", "instance", "fleet", "stray-arg", "--json"],
+      ["verify", "instance", "fleet", "--strict=yes", "--json"],
+      ["verify", "instance", "fleet", "--kind", "bogus", "--json"],
+      ["verify", "instance", "fleet", "--owner", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: badHome, YGL_DB_URL: PG, YGL_SESSION: "s5-fleet", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(badHome, "ygl-trees.db"))).toBe(false);
+
+    const noSessHome = join(HOME, "fleet-no-sess");
+    const rNoSess = run(["verify", "instance", "fleet", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    const connHome = join(HOME, "fleet-conn");
+    for (const argv of [
+      ["verify", "instance", "fleet", "--json"],
+      ["verify", "instance", "fleet", "--strict", "--kind", "pack", "--owner", "alice", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "s5-fleet", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(1);
+      expect(JSON.parse(r.out).error).not.toContain("needs the SQLite workspace face");
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("db stats in PG mode → pg connection error (not sqlite no-database)", () => {
     const r = run(["db", "stats", "--json"], { YGL_DB_URL: PG });
     expect(r.rc).toBe(1);
