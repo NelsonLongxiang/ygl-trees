@@ -599,3 +599,240 @@ export function planVerifierRetention(
     instances: planInstances,
   };
 }
+
+// ---------------------------------------------------------------- #205 S5 Slice 3: cutover-check
+
+export interface CutoverInstanceRow {
+  id: string;
+  kind: string;
+  scope: string;
+  pack: string;
+  pack_version: string;
+  target: string;
+  owner: string;
+  state: string;
+  created: string;
+}
+
+export interface CutoverRunRow {
+  id: string;
+  instance_id: string;
+  verdict: string;
+  judged_at: string;
+  target_sha: string;
+  created: string;
+  publish_state?: string;
+}
+
+export type CutoverParity =
+  | "verdict_mismatch"
+  | "unbound"
+  | "target_sha_mismatch"
+  | "awaiting_pack_run"
+  | "awaiting_legacy_run"
+  | "matched";
+
+export interface CutoverRunSummary {
+  id: string;
+  verdict: string;
+  target_sha: string;
+  judged_at: string;
+}
+
+export interface CutoverItem {
+  legacy_id: string;
+  pack: string;
+  scope: string;
+  owner: string;
+  state: string;
+  target: string;
+  parity: CutoverParity;
+  legacy_run: CutoverRunSummary | null;
+  matched_pack_id: string | null;
+  matched_pack_ref: string | null;
+  pack_run: CutoverRunSummary | null;
+  candidate_pack_ids: string[];
+}
+
+export interface CutoverReport {
+  read_only: true;
+  ready: boolean;
+  filters: { owner: string | null; scope: string | null };
+  active_legacy_count: number;
+  open_legacy_count: number;
+  retired_legacy_count: number;
+  total_legacy_count: number;
+  active_pack_count: number;
+  total_pack_count: number;
+  summary: Record<CutoverParity, number>;
+  items: CutoverItem[];
+}
+
+const CUTOVER_CLOSED = new Set(["retired", "archived"]);
+const PARITY_ORDER: Record<CutoverParity, number> = {
+  verdict_mismatch: 0,
+  unbound: 1,
+  target_sha_mismatch: 2,
+  awaiting_pack_run: 3,
+  awaiting_legacy_run: 4,
+  matched: 5,
+};
+
+function isConfirmedRun(r: CutoverRunRow): boolean {
+  const s = (r.publish_state ?? "").trim();
+  return s === "" || s === "ready" || s === "published" || s === "reclaimed";
+}
+
+function summarizeRun(r: CutoverRunRow | null): CutoverRunSummary | null {
+  return r ? { id: r.id, verdict: r.verdict, target_sha: r.target_sha, judged_at: r.judged_at } : null;
+}
+
+/**
+ * #205 S5 Slice 3: pure read-only dual-run parity & cutover readiness evaluator.
+ *
+ * Indexes ALL live `pack` instances by canonical `target` (so a global pack or another owner's
+ * registered replacement is never hidden by `--scope`/`--owner` filters on the legacy inventory),
+ * ignores unconfirmed `pending`/`evidence_unavailable` runs, and reports whether `open_legacy_count === 0`.
+ */
+export function evaluateCutoverReadiness(
+  instances: CutoverInstanceRow[],
+  runs: CutoverRunRow[],
+  opts: { owner?: string; scope?: string } = {}
+): CutoverReport {
+  const ownerFilter = opts.owner?.trim() || null;
+  const scopeFilter = opts.scope?.trim() || null;
+
+  // Latest confirmed run per instance (judged_at DESC, created DESC, id DESC).
+  const latestByInst = new Map<string, CutoverRunRow>();
+  for (const r of runs) {
+    if (!isConfirmedRun(r)) continue;
+    const prev = latestByInst.get(r.instance_id);
+    if (!prev || compareRunsDesc(r as LifecycleRunRow, prev as LifecycleRunRow) < 0) {
+      latestByInst.set(r.instance_id, r);
+    }
+  }
+
+  const allPacks = instances.filter((i) => i.kind === "pack");
+  const livePacksByTarget = new Map<string, CutoverInstanceRow[]>();
+  for (const p of allPacks) {
+    if (CUTOVER_CLOSED.has(p.state)) continue;
+    const t = (p.target || "").trim();
+    if (!t) continue;
+    const list = livePacksByTarget.get(t) ?? [];
+    list.push(p);
+    livePacksByTarget.set(t, list);
+  }
+  for (const list of livePacksByTarget.values()) list.sort((a, b) => a.id.localeCompare(b.id));
+
+  const scopedLegacy = instances.filter((i) => {
+    if (i.kind !== "legacy-repo") return false;
+    if (ownerFilter && i.owner !== ownerFilter) return false;
+    if (scopeFilter && i.scope !== scopeFilter) return false;
+    return true;
+  });
+
+  const scopedPacks = allPacks.filter((i) => {
+    if (ownerFilter && i.owner !== ownerFilter) return false;
+    if (scopeFilter && i.scope !== scopeFilter) return false;
+    return true;
+  });
+
+  const summary: Record<CutoverParity, number> = {
+    verdict_mismatch: 0,
+    unbound: 0,
+    target_sha_mismatch: 0,
+    awaiting_pack_run: 0,
+    awaiting_legacy_run: 0,
+    matched: 0,
+  };
+
+  let activeLegacy = 0;
+  let openLegacy = 0;
+  let retiredLegacy = 0;
+  const items: CutoverItem[] = [];
+
+  for (const leg of scopedLegacy) {
+    if (CUTOVER_CLOSED.has(leg.state)) {
+      retiredLegacy++;
+      continue;
+    }
+    openLegacy++;
+    if (leg.state === "active") activeLegacy++;
+
+    const target = (leg.target || "").trim();
+    const candidates = target ? (livePacksByTarget.get(target) ?? []) : [];
+    const legRun = latestByInst.get(leg.id) ?? null;
+
+    let parity: CutoverParity = "unbound";
+    let bestPack: CutoverInstanceRow | null = null;
+    let bestPackRun: CutoverRunRow | null = null;
+
+    if (candidates.length === 0) {
+      parity = "unbound";
+    } else if (!legRun) {
+      parity = "awaiting_legacy_run";
+      bestPack = candidates[0];
+      bestPackRun = latestByInst.get(bestPack.id) ?? null;
+    } else {
+      // Pick the best replacement candidate: matched > verdict_mismatch > target_sha_mismatch > awaiting_pack_run (id ASC tie-break).
+      const rank: Record<CutoverParity, number> = {
+        matched: 0,
+        verdict_mismatch: 1,
+        target_sha_mismatch: 2,
+        awaiting_pack_run: 3,
+        awaiting_legacy_run: 4,
+        unbound: 5,
+      };
+      let bestRank = 99;
+      for (const cand of candidates) {
+        const cRun = latestByInst.get(cand.id) ?? null;
+        let cParity: CutoverParity;
+        if (!cRun) {
+          cParity = "awaiting_pack_run";
+        } else if (legRun.target_sha && cRun.target_sha && legRun.target_sha === cRun.target_sha) {
+          cParity = legRun.verdict === cRun.verdict ? "matched" : "verdict_mismatch";
+        } else {
+          cParity = "target_sha_mismatch";
+        }
+        if (rank[cParity] < bestRank) {
+          bestRank = rank[cParity];
+          parity = cParity;
+          bestPack = cand;
+          bestPackRun = cRun;
+        }
+      }
+    }
+
+    summary[parity]++;
+    items.push({
+      legacy_id: leg.id,
+      pack: leg.pack,
+      scope: leg.scope,
+      owner: leg.owner,
+      state: leg.state,
+      target,
+      parity,
+      legacy_run: summarizeRun(legRun),
+      matched_pack_id: bestPack?.id ?? null,
+      matched_pack_ref: bestPack ? `${bestPack.pack}@${bestPack.pack_version}` : null,
+      pack_run: summarizeRun(bestPackRun),
+      candidate_pack_ids: candidates.map((c) => c.id),
+    });
+  }
+
+  items.sort((a, b) => PARITY_ORDER[a.parity] - PARITY_ORDER[b.parity] || a.legacy_id.localeCompare(b.legacy_id));
+
+  return {
+    read_only: true,
+    ready: openLegacy === 0,
+    filters: { owner: ownerFilter, scope: scopeFilter },
+    active_legacy_count: activeLegacy,
+    open_legacy_count: openLegacy,
+    retired_legacy_count: retiredLegacy,
+    total_legacy_count: scopedLegacy.length,
+    active_pack_count: scopedPacks.filter((p) => p.state === "active" || p.state === "graduated").length,
+    total_pack_count: scopedPacks.length,
+    summary,
+    items,
+  };
+}

@@ -170,6 +170,40 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
   });
 
+  it("#205 S5 Slice 3: verify instance cutover-check enters PG read-only path (preflight rc2, session rc2, masked rc1, zero SQLite files)", () => {
+    const badHome = join(HOME, "cutover-bad");
+    for (const argv of [
+      ["verify", "instance", "cutover-check", "stray-arg", "--json"],
+      ["verify", "instance", "cutover-check", "--strict=yes", "--json"],
+      ["verify", "instance", "cutover-check", "--owner", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: badHome, YGL_DB_URL: PG, YGL_SESSION: "s5-cutover", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(badHome, "ygl-trees.db"))).toBe(false);
+
+    const noSessHome = join(HOME, "cutover-no-sess");
+    const rNoSess = run(["verify", "instance", "cutover-check", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    const connHome = join(HOME, "cutover-conn");
+    for (const argv of [
+      ["verify", "instance", "cutover-check", "--json"],
+      ["verify", "instance", "cutover-check", "--strict", "--owner", "alice", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "s5-cutover", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(1);
+      expect(JSON.parse(r.out).error).not.toContain("needs the SQLite workspace face");
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("db stats in PG mode → pg connection error (not sqlite no-database)", () => {
     const r = run(["db", "stats", "--json"], { YGL_DB_URL: PG });
     expect(r.rc).toBe(1);
