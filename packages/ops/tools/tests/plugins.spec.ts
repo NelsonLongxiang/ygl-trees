@@ -4,7 +4,7 @@ import * as path from "node:path";
 import {
   initProfile, readUserBundle, writeUserBundle, installPlugin, removePlugin,
   listPlugins, loadUserPlugins, profileDir, userBundleFile,
-  setPluginEnabled, setPluginConfig,
+  setPluginEnabled, setPluginConfig, buildPmArgs, parsePmTimeoutMs,
 } from "../src/plugins";
 
 let home: string;
@@ -104,4 +104,115 @@ describe("用户层 Entry-option 等价能力（0.40，adopt 能力不 adopt loa
     expect(() => setPluginEnabled(home, "nope", false)).toThrow(/not in the user bundle/);
     expect(() => setPluginConfig(home, "nope", {})).toThrow(/not in the user bundle/);
   });
+});
+
+describe("#336 plugin PM offline & timeout guards", () => {
+  it("buildPmArgs & parsePmTimeoutMs enforce offline/update-notifier flags and timeout bounds", () => {
+    const off = buildPmArgs(home, ["add", "link:/tmp/p"], { offline: true });
+    expect(off).toContain("--offline");
+    expect(off).toContain("--config.update-notifier=false");
+    expect(off).toContain("--ignore-workspace");
+    const online = buildPmArgs(home, ["add", "some-pkg"], { offline: false });
+    expect(online).not.toContain("--offline");
+    expect(online).toContain("--config.update-notifier=false");
+
+    expect(parsePmTimeoutMs({})).toBeUndefined();
+    expect(parsePmTimeoutMs({ YGL_PLUGIN_PM_TIMEOUT_MS: "" })).toBeUndefined();
+    expect(parsePmTimeoutMs({ YGL_PLUGIN_PM_TIMEOUT_MS: "500" })).toBeUndefined();
+    expect(parsePmTimeoutMs({ YGL_PLUGIN_PM_TIMEOUT_MS: "abc" })).toBeUndefined();
+    expect(parsePmTimeoutMs({ YGL_PLUGIN_PM_TIMEOUT_MS: "45000" })).toBe(45_000);
+  });
+
+  it("installPlugin passes --offline for zero-dep local links and omits --offline when dependencies exist", async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), "tmp", "plugins-offline-"));
+    const prevPm = process.env.YGL_PACKAGE_MANAGER;
+    try {
+      const argsLog = path.join(dir, "argv.jsonl");
+      const isWin = process.platform === "win32";
+      const fakePm = path.join(dir, isWin ? "fake-pm.cmd" : "fake-pm.js");
+      const worker = path.join(dir, "fake-pm-worker.cjs");
+      fs.writeFileSync(
+        worker,
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `const logFile = ${JSON.stringify(argsLog)};`,
+          "const argv = process.argv.slice(2);",
+          "fs.appendFileSync(logFile, JSON.stringify(argv) + '\\n', 'utf8');",
+          "const dirIdx = argv.indexOf('--dir');",
+          "const pDir = argv[dirIdx + 1];",
+          "const spec = argv[1] || '';",
+          "const localDir = spec.startsWith('link:') ? spec.slice(5) : '';",
+          "const pkgName = localDir ? JSON.parse(fs.readFileSync(path.join(localDir, 'package.json'), 'utf8')).name : spec;",
+          "const profPkg = path.join(pDir, 'package.json');",
+          "const doc = JSON.parse(fs.readFileSync(profPkg, 'utf8'));",
+          "doc.dependencies = { ...(doc.dependencies || {}), [pkgName]: spec };",
+          "fs.writeFileSync(profPkg, JSON.stringify(doc, null, 2) + '\\n', 'utf8');",
+        ].join("\n"),
+        "utf8"
+      );
+      if (isWin) {
+        fs.writeFileSync(fakePm, `@echo off\r\n"${process.execPath}" "${worker}" %*\r\n`, "utf8");
+      } else {
+        fs.writeFileSync(fakePm, `#!/bin/sh\nexec "${process.execPath}" "${worker}" "$@"\n`, { mode: 0o755 });
+      }
+      process.env.YGL_PACKAGE_MANAGER = fakePm;
+
+      const noDepsDir = path.join(dir, "plug-nodeps");
+      fs.mkdirSync(noDepsDir, { recursive: true });
+      fs.writeFileSync(path.join(noDepsDir, "package.json"), JSON.stringify({ name: "plug-nodeps", version: "0.1.0" }));
+
+      const withDepsDir = path.join(dir, "plug-withdeps");
+      fs.mkdirSync(withDepsDir, { recursive: true });
+      fs.writeFileSync(path.join(withDepsDir, "package.json"), JSON.stringify({ name: "plug-withdeps", version: "0.1.0", dependencies: { lodash: "^4.0.0" } }));
+
+      const h1 = path.join(dir, "h1");
+      await installPlugin(h1, noDepsDir);
+      const h2 = path.join(dir, "h2");
+      await installPlugin(h2, withDepsDir);
+
+      const calls = fs.readFileSync(argsLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toContain("--offline");
+      expect(calls[0]).toContain("--config.update-notifier=false");
+      expect(calls[1]).not.toContain("--offline");
+      expect(calls[1]).toContain("--config.update-notifier=false");
+      expect(fs.readFileSync(path.join(profileDir(h1), ".npmrc"), "utf8")).toContain("update-notifier=false");
+    } finally {
+      if (prevPm === undefined) delete process.env.YGL_PACKAGE_MANAGER;
+      else process.env.YGL_PACKAGE_MANAGER = prevPm;
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, T);
+
+  it("YGL_PLUGIN_PM_TIMEOUT_MS bounds a hung package manager with a clear timeout error", async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), "tmp", "plugins-timeout-"));
+    const prevPm = process.env.YGL_PACKAGE_MANAGER;
+    const prevTimeout = process.env.YGL_PLUGIN_PM_TIMEOUT_MS;
+    try {
+      const isWin = process.platform === "win32";
+      const hangPm = path.join(dir, isWin ? "hang-pm.cmd" : "hang-pm.sh");
+      if (isWin) {
+        fs.writeFileSync(hangPm, `@echo off\r\n"${process.execPath}" -e "setTimeout(() => {}, 30000)"\r\n`, "utf8");
+      } else {
+        fs.writeFileSync(hangPm, `#!/bin/sh\nexec "${process.execPath}" -e "setTimeout(() => {}, 30000)"\n`, { mode: 0o755 });
+      }
+      const plugDir = path.join(dir, "plug-hang");
+      fs.mkdirSync(plugDir, { recursive: true });
+      fs.writeFileSync(path.join(plugDir, "package.json"), JSON.stringify({ name: "plug-hang", version: "0.1.0" }));
+
+      process.env.YGL_PACKAGE_MANAGER = hangPm;
+      process.env.YGL_PLUGIN_PM_TIMEOUT_MS = "1000";
+
+      const t0 = Date.now();
+      await expect(installPlugin(path.join(dir, "h"), plugDir)).rejects.toThrow(/timed out after 1000ms/);
+      expect(Date.now() - t0).toBeLessThan(10_000);
+    } finally {
+      if (prevPm === undefined) delete process.env.YGL_PACKAGE_MANAGER;
+      else process.env.YGL_PACKAGE_MANAGER = prevPm;
+      if (prevTimeout === undefined) delete process.env.YGL_PLUGIN_PM_TIMEOUT_MS;
+      else process.env.YGL_PLUGIN_PM_TIMEOUT_MS = prevTimeout;
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, T);
 });
