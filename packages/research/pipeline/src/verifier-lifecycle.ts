@@ -836,3 +836,235 @@ export function evaluateCutoverReadiness(
     items,
   };
 }
+
+// ---------------------------------------------------------------- #205 S5 Slice 4: registry fleet aggregation
+
+export type FleetStatus = "fail" | "orphaned" | "stale" | "missing_run" | "pass";
+export type FleetVerdict = "PASS" | "FAIL" | "EMPTY";
+
+export interface FleetItem {
+  id: string;
+  kind: string;
+  pack: string;
+  pack_version: string;
+  scope: string;
+  target: string;
+  owner: string;
+  state: string;
+  fleet_status: FleetStatus;
+  latest_run: CutoverRunSummary | null;
+}
+
+export interface FleetScopeRollup {
+  scope: string;
+  verdict: FleetVerdict;
+  evaluated: number;
+  pass: number;
+  fail: number;
+  missing_run: number;
+  stale: number;
+  orphaned: number;
+  pack_count: number;
+  legacy_count: number;
+}
+
+export interface FleetReport {
+  read_only: true;
+  verdict: FleetVerdict;
+  registry_only: boolean;
+  filters: { owner: string | null; scope: string | null; kind: string | null };
+  pack_active_count: number;
+  legacy_active_count: number;
+  counts: {
+    total: number;
+    evaluated: number;
+    pass: number;
+    fail: number;
+    missing_run: number;
+    stale: number;
+    orphaned: number;
+    draft_excluded: number;
+    retired_excluded: number;
+    unconfirmed_runs_skipped: number;
+  };
+  by_scope: FleetScopeRollup[];
+  items: FleetItem[];
+}
+
+const FLEET_STATUS_ORDER: Record<FleetStatus, number> = {
+  fail: 0,
+  orphaned: 1,
+  stale: 2,
+  missing_run: 3,
+  pass: 4,
+};
+
+/**
+ * #205 S5 Slice 4: pure read-only registry-backed fleet M-criteria aggregation
+ * (`docs/reviews/verifier-scale-plan.md` §0.3 & §7 S5).
+ *
+ * Excludes `retired`/`archived` and `draft` instances (reported transparently in counts),
+ * skips unconfirmed S2 runs (`pending`/`evidence_unavailable`), and classifies every
+ * live instance (`active`/`graduated`/`stale`/`orphaned`) with strict priority:
+ * `fail` > `orphaned` > `stale` > `missing_run` > `pass`.
+ */
+export function evaluateVerifierFleet(
+  instances: CutoverInstanceRow[],
+  runs: CutoverRunRow[],
+  opts: { owner?: string; scope?: string; kind?: string } = {}
+): FleetReport {
+  const ownerFilter = opts.owner?.trim() || null;
+  const scopeFilter = opts.scope?.trim() || null;
+  const kindFilter = opts.kind?.trim() || null;
+
+  const filtered = instances.filter((i) => {
+    if (ownerFilter && i.owner !== ownerFilter) return false;
+    if (scopeFilter && i.scope !== scopeFilter) return false;
+    if (kindFilter && i.kind !== kindFilter) return false;
+    return true;
+  });
+
+  const filteredIds = new Set(filtered.map((i) => i.id));
+  const latestByInst = new Map<string, CutoverRunRow>();
+  let unconfirmedSkipped = 0;
+  for (const r of runs) {
+    if (!filteredIds.has(r.instance_id)) continue;
+    if (!isConfirmedRun(r)) {
+      unconfirmedSkipped++;
+      continue;
+    }
+    const prev = latestByInst.get(r.instance_id);
+    if (!prev || compareRunsDesc(r as LifecycleRunRow, prev as LifecycleRunRow) < 0) {
+      latestByInst.set(r.instance_id, r);
+    }
+  }
+
+  let draftExcluded = 0;
+  let retiredExcluded = 0;
+  let packActive = 0;
+  let legacyActive = 0;
+  const countsByStatus: Record<FleetStatus, number> = {
+    fail: 0,
+    orphaned: 0,
+    stale: 0,
+    missing_run: 0,
+    pass: 0,
+  };
+  const scopeMap = new Map<string, FleetScopeRollup>();
+  const items: FleetItem[] = [];
+
+  for (const inst of filtered) {
+    if (CUTOVER_CLOSED.has(inst.state)) {
+      retiredExcluded++;
+      continue;
+    }
+    if (inst.state === "draft") {
+      draftExcluded++;
+      continue;
+    }
+
+    if (inst.kind === "legacy-repo") legacyActive++;
+    else packActive++;
+
+    const latest = latestByInst.get(inst.id) ?? null;
+    let status: FleetStatus;
+    if (latest && latest.verdict !== "PASS") {
+      status = "fail";
+    } else if (inst.state === "orphaned") {
+      status = "orphaned";
+    } else if (inst.state === "stale") {
+      status = "stale";
+    } else if (!latest) {
+      status = "missing_run";
+    } else {
+      status = "pass";
+    }
+
+    countsByStatus[status]++;
+    items.push({
+      id: inst.id,
+      kind: inst.kind,
+      pack: inst.pack,
+      pack_version: inst.pack_version,
+      scope: inst.scope,
+      target: (inst.target || "").trim(),
+      owner: inst.owner,
+      state: inst.state,
+      fleet_status: status,
+      latest_run: summarizeRun(latest),
+    });
+
+    let sc = scopeMap.get(inst.scope);
+    if (!sc) {
+      sc = {
+        scope: inst.scope,
+        verdict: "PASS",
+        evaluated: 0,
+        pass: 0,
+        fail: 0,
+        missing_run: 0,
+        stale: 0,
+        orphaned: 0,
+        pack_count: 0,
+        legacy_count: 0,
+      };
+      scopeMap.set(inst.scope, sc);
+    }
+    sc.evaluated++;
+    sc[status]++;
+    if (inst.kind === "legacy-repo") sc.legacy_count++;
+    else sc.pack_count++;
+  }
+
+  const byScope = [...scopeMap.values()]
+    .map((sc) => ({
+      ...sc,
+      verdict: (sc.evaluated === 0
+        ? "EMPTY"
+        : sc.fail === 0 && sc.missing_run === 0 && sc.stale === 0 && sc.orphaned === 0
+          ? "PASS"
+          : "FAIL") as FleetVerdict,
+    }))
+    .sort((a, b) => a.scope.localeCompare(b.scope));
+
+  items.sort(
+    (a, b) =>
+      FLEET_STATUS_ORDER[a.fleet_status] - FLEET_STATUS_ORDER[b.fleet_status] ||
+      a.scope.localeCompare(b.scope) ||
+      a.id.localeCompare(b.id)
+  );
+
+  const evaluated = items.length;
+  const verdict: FleetVerdict =
+    evaluated === 0
+      ? "EMPTY"
+      : countsByStatus.fail === 0 &&
+          countsByStatus.missing_run === 0 &&
+          countsByStatus.stale === 0 &&
+          countsByStatus.orphaned === 0
+        ? "PASS"
+        : "FAIL";
+
+  return {
+    read_only: true,
+    verdict,
+    registry_only: evaluated > 0 && legacyActive === 0,
+    filters: { owner: ownerFilter, scope: scopeFilter, kind: kindFilter },
+    pack_active_count: packActive,
+    legacy_active_count: legacyActive,
+    counts: {
+      total: filtered.length,
+      evaluated,
+      pass: countsByStatus.pass,
+      fail: countsByStatus.fail,
+      missing_run: countsByStatus.missing_run,
+      stale: countsByStatus.stale,
+      orphaned: countsByStatus.orphaned,
+      draft_excluded: draftExcluded,
+      retired_excluded: retiredExcluded,
+      unconfirmed_runs_skipped: unconfirmedSkipped,
+    },
+    by_scope: byScope,
+    items,
+  };
+}
