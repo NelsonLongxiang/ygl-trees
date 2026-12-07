@@ -602,23 +602,64 @@ describe.skipIf(!hasBundle)("verify 命令面（发布产物）", () => {
     expect(tables).toEqual(["orders"]);
   });
 
-  it("run --no-archive → rc=0 且不产归档（旗标在 ACTION_FLAGS 里）", () => {
+  // #259 C1：`--no-archive` 是开关，两个方向都要钉住——只断言「开了不归档」，
+  // 不足以证明「不开仍归档」：把默认改坏、或把旗标读反，单向用例都会照样绿。
+  // 同一夹具跑两次，各用独立 verify root，避免前一次产物污染后一次计数。
+  it("run 默认产归档、--no-archive 不产归档（#259 C1 两方向成对断言）", () => {
     const caseDir = join(REPO, "packages", "verify", "core", "corpus", "cases", "sql-find-violation");
     const spec = JSON.parse(readFileSync(join(caseDir, "spec.json"), "utf8")) as { spec_id: string };
-    const specDir = join(home, "verify", "specs", spec.spec_id);
-    mkdirSync(specDir, { recursive: true });
-    writeFileSync(join(specDir, "spec.json"), readFileSync(join(caseDir, "spec.json")));
     const dbFile = join(home, "case.sqlite");
     const db = new DatabaseSync(dbFile);
     db.exec(readFileSync(join(caseDir, "db.sql"), "utf8"));
     db.close();
-    const r = run(["verify", "run", spec.spec_id, "--db", dbFile, "--no-archive", "--json"]);
-    expect(r.rc).toBe(0);
-    const obj = JSON.parse(r.out) as { overall: string; archive: unknown };
-    expect(obj.overall).toBe("FAIL");
-    expect(obj.archive).toBeNull();
-    const archives = join(home, "verify", "archives");
-    expect(existsSync(archives) ? readdirSync(archives).length : 0).toBe(0);
+
+    // 归档需要 prepare.json 里的 material_id（否则 archive_error = "has no material_id"），
+    // 所以两个方向都用同一套：submit 拿真 material_id → 写 spec + prepare。
+    const material = join(home, "c1-material.txt");
+    writeFileSync(material, "合同总额须等于申报总额。\n", "utf8");
+    const seedSpec = (root: string) => {
+      expect(run(["db", "init"], { YGL_HOME: root }).rc).toBe(0);
+      const sub = run(["verify", "submit", "--title", "c1", "--text", material, "--json"], { YGL_HOME: root });
+      expect(sub.rc).toBe(0);
+      const materialId = (JSON.parse(sub.out) as { material_id: string }).material_id;
+      const specDir = join(root, "verify", "specs", spec.spec_id);
+      mkdirSync(specDir, { recursive: true });
+      writeFileSync(join(specDir, "spec.json"), readFileSync(join(caseDir, "spec.json")));
+      writeFileSync(join(specDir, "prepare.json"), JSON.stringify({ material_id: materialId, materials_sha256: "" }, null, 2));
+    };
+    const archiveCount = (root: string) => {
+      const archives = join(root, "verify", "archives");
+      return existsSync(archives) ? readdirSync(archives).length : 0;
+    };
+
+    // 方向一：不给 --no-archive → 默认归档，archives/ 出现这个 run 的产物。
+    const rootDefault = mkdtempSync(join(tmpdir(), "ygl-verify-c1-def-"));
+    try {
+      seedSpec(rootDefault);
+      const r = run(["verify", "run", spec.spec_id, "--db", dbFile, "--json"], { YGL_HOME: rootDefault });
+      expect(r.rc).toBe(0);
+      const obj = JSON.parse(r.out) as { overall: string; archive: { path?: string } | null };
+      expect(obj.overall).toBe("FAIL");
+      expect(obj.archive).not.toBeNull();
+      expect(obj.archive?.path).toBeTruthy();
+      expect(archiveCount(rootDefault)).toBeGreaterThan(0);
+    } finally {
+      rmSync(rootDefault, { recursive: true, force: true });
+    }
+
+    // 方向二：给 --no-archive → rc=0、archive 为 null、archives/ 一个文件都不多。
+    const rootNoArchive = mkdtempSync(join(tmpdir(), "ygl-verify-c1-noarc-"));
+    try {
+      seedSpec(rootNoArchive);
+      const r = run(["verify", "run", spec.spec_id, "--db", dbFile, "--no-archive", "--json"], { YGL_HOME: rootNoArchive });
+      expect(r.rc).toBe(0);
+      const obj = JSON.parse(r.out) as { overall: string; archive: unknown };
+      expect(obj.overall).toBe("FAIL");
+      expect(obj.archive).toBeNull();
+      expect(archiveCount(rootNoArchive)).toBe(0);
+    } finally {
+      rmSync(rootNoArchive, { recursive: true, force: true });
+    }
   });
 
   it("prepare --draft 干跑：不写 spec/prepare/trace、不消耗 spec_version（r15 小项）", () => {
