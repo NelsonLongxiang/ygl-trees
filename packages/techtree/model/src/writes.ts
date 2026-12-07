@@ -61,6 +61,13 @@ export function isPgMgr(mgr: EntityManager): boolean {
   return (mgr as any).connection?.options?.type === "postgres";
 }
 
+/** PG: serialise tree-name creation/import lookup before a tree id is known.
+ *  Lock hierarchy (deadlock-free): always acquire lockTreeName(name) BEFORE lockTree(sorted ids). */
+export async function lockTreeName(mgr: EntityManager, name: string): Promise<void> {
+  if (!isPgMgr(mgr)) return;
+  await mgr.query(`SELECT pg_advisory_xact_lock(hashtext(?))`, ["ygl-trees:tree-name:" + name]);
+}
+
 /** PG: serialise structural writes per tree (closure rebuild deletes and re-inserts the whole tree).
  *  SQLite already has a single writer, so this is a no-op there. */
 export async function lockTree(mgr: EntityManager, ...treeIds: string[]): Promise<void> {
@@ -256,6 +263,7 @@ export async function treeCreate(ds: DataSource, name: string, projectId = "", n
   return runTx(ds, async (mgr) => {
     // Idempotency (frozen contract): an existing tree name is selected, not a
     // UNIQUE-constraint crash — `tree new <same>` is how a caller switches.
+    await lockTreeName(mgr, name);
     const id = shortId(["tree", name], 10);
     if (isPgMgr(mgr)) {
       // PG: concurrent `tree new <same>` must yield one row (B4 rule) — insert-or-nothing, then read.
@@ -288,6 +296,7 @@ export async function nodeAdd(
   o: { key: string; name?: string; kind?: string; tier?: number; cost?: number; cost_unit?: string; payload?: string; tags?: string }
 ): Promise<{ row: Record<string, any>; created: boolean }> {
   return runTx(ds, async (mgr) => {
+    await lockTree(mgr, treeId);
     const id = shortId(["node", treeId, o.key], 10);
     const name = o.name || o.key;
     if (isPgMgr(mgr)) {
@@ -790,7 +799,7 @@ function gatingCycle(nodes: string[], edges: Array<{ parent: string; child: stri
 export async function importTree(
   ds: DataSource,
   spec: any,
-  opts: { name?: string; merge?: boolean } = {}
+  opts: { name?: string; merge?: boolean; session?: string } = {}
 ): Promise<{ tree: Record<string, any>; nodes: number; edges: number; conditions: number }> {
   const errs: string[] = [];
   const name = opts.name || spec?.tree?.name;
@@ -825,47 +834,93 @@ export async function importTree(
   const cyc = gatingCycle([...keys], edges.map((e) => ({ parent: String(e.parent), child: String(e.child), rel: String(e.rel) })));
   if (cyc) throw new Error(`import rejected — cycle among gating edges: ${cyc}`);
 
-  const existing = (await ds.query(`SELECT * FROM trees WHERE name=? OR id=?`, [name, name])) as any[];
-  if (existing.length && !opts.merge) throw new Error(`tree already exists: ${name} (use --merge to upsert into it)`);
-
+  // #176 W1-T4b: name lookup, conflict check, locks (name → tree id), nodes/edges/conditions,
+  // merged gating-graph cycle check, closure/index rebuild, audit, and session selection all run
+  // inside ONE transaction on both SQLite and PG.
   return runTx(ds, async (mgr) => {
-    let tid: string;
-    if (existing.length) tid = existing[0].id;
-    else {
-      tid = shortId(["tree", name], 10);
-      await mgr.query(`INSERT INTO trees(id,project_id,name,note,created) VALUES(?,?,?,?,?)`, [
-        tid,
-        null,
-        name,
-        String(spec.tree?.note || ""),
-        nowIso(),
-      ]);
+    const pg = isPgMgr(mgr);
+    await lockTreeName(mgr, name);
+    let existing = (await mgr.query(`SELECT * FROM trees WHERE name=? OR id=?`, [name, name])) as any[];
+    if (existing.length && !opts.merge) {
+      throw new Error(`tree already exists: ${name} (use --merge to upsert into it)`);
     }
+
+    let tid: string;
+    if (existing.length) {
+      tid = String(existing[0].id);
+      await lockTree(mgr, tid);
+    } else {
+      tid = shortId(["tree", name], 10);
+      await lockTree(mgr, tid);
+      if (pg) {
+        const ins = (await mgr.query(
+          `INSERT INTO trees(id,project_id,name,note,created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`,
+          [tid, null, name, String(spec.tree?.note || ""), nowIso()]
+        )) as any[];
+        if (!ins.length) {
+          existing = (await mgr.query(`SELECT * FROM trees WHERE name=?`, [name])) as any[];
+          if (!existing.length || !opts.merge) {
+            throw new Error(`tree already exists: ${name} (use --merge to upsert into it)`);
+          }
+          tid = String(existing[0].id);
+          await lockTree(mgr, tid);
+        }
+      } else {
+        await mgr.query(`INSERT INTO trees(id,project_id,name,note,created) VALUES(?,?,?,?,?)`, [
+          tid,
+          null,
+          name,
+          String(spec.tree?.note || ""),
+          nowIso(),
+        ]);
+      }
+    }
+
     const nodeId = new Map<string, string>();
     for (const n of nodes) {
-      const ex = (await mgr.query(`SELECT id FROM nodes WHERE tree_id=? AND key=?`, [tid, String(n.key)])) as any[];
+      const k = String(n.key);
+      const ex = (await mgr.query(`SELECT id FROM nodes WHERE tree_id=? AND key=?`, [tid, k])) as any[];
       if (ex.length) {
-        nodeId.set(String(n.key), ex[0].id);
+        nodeId.set(k, String(ex[0].id));
         continue;
       }
-      const id = shortId(["node", tid, String(n.key)], 10);
-      nodeId.set(String(n.key), id);
-      const nm = n.name === undefined ? String(n.key) : String(n.name);
-      await mgr.query(
-        `INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          id, tid, String(n.key), nm, n.kind === undefined ? "tech" : String(n.kind),
-          n.tier === undefined ? 0 : Number(n.tier), n.cost === undefined ? 0 : Number(n.cost),
-          n.cost_unit === undefined ? "" : String(n.cost_unit),
-          n.payload === undefined || n.payload === null ? "" : typeof n.payload === "object" ? JSON.stringify(n.payload) : String(n.payload),
-          n.tags === undefined ? "" : String(n.tags), nowIso(),
-        ]
-      );
-      await mgr.query(`INSERT INTO nodes_fts(id,key,name,tags,ngram) VALUES(?,?,?,?,?)`, [
-        id, String(n.key), nm, n.tags === undefined ? "" : String(n.tags),
-        ngram(`${n.key} ${nm} ${n.tags || ""}`),
-      ]);
+      const id = shortId(["node", tid, k], 10);
+      const nm = n.name === undefined ? k : String(n.name);
+      const kind = n.kind === undefined ? "tech" : String(n.kind);
+      const tier = n.tier === undefined ? 0 : Number(n.tier);
+      const cost = n.cost === undefined ? 0 : Number(n.cost);
+      const costUnit = n.cost_unit === undefined ? "" : String(n.cost_unit);
+      const payload =
+        n.payload === undefined || n.payload === null
+          ? ""
+          : typeof n.payload === "object"
+            ? JSON.stringify(n.payload)
+            : String(n.payload);
+      const tags = n.tags === undefined ? "" : String(n.tags);
+      const ng = ngram(`${k} ${nm} ${tags}`);
+      if (pg) {
+        // PG: search input lives in nodes.ngram (no SQLite nodes_fts shadow table).
+        const ins = (await mgr.query(
+          `INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created,ngram)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`,
+          [id, tid, k, nm, kind, tier, cost, costUnit, payload, tags, nowIso(), ng]
+        )) as any[];
+        if (!ins.length) {
+          const raced = (await mgr.query(`SELECT id FROM nodes WHERE tree_id=? AND key=?`, [tid, k])) as any[];
+          nodeId.set(k, String(raced[0].id));
+        } else {
+          nodeId.set(k, id);
+        }
+      } else {
+        await mgr.query(
+          `INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          [id, tid, k, nm, kind, tier, cost, costUnit, payload, tags, nowIso()]
+        );
+        await mgr.query(`INSERT INTO nodes_fts(id,key,name,tags,ngram) VALUES(?,?,?,?,?)`, [id, k, nm, tags, ng]);
+        nodeId.set(k, id);
+      }
     }
+
     for (const e of edges) {
       const pid = nodeId.get(String(e.parent))!;
       const cid = nodeId.get(String(e.child))!;
@@ -882,6 +937,24 @@ export async function importTree(
         ]
       );
     }
+
+    // #176 W1-T4b: validate the ENTIRE merged gating graph (required + optional prereq/unlock),
+    // not just the imported file's subgraph — rollback everything if existing + imported form a cycle.
+    const mergedNodes = ((await mgr.query(`SELECT key FROM nodes WHERE tree_id=?`, [tid])) as any[]).map((r) => String(r.key));
+    const mergedGateEdges = (await mgr.query(
+      `SELECT p.key AS parent, c.key AS child, e.rel
+         FROM node_edges e
+         JOIN nodes p ON p.id = e.parent_id
+         JOIN nodes c ON c.id = e.child_id
+        WHERE e.tree_id = ? AND e.rel IN ('prereq','unlock')`,
+      [tid]
+    )) as any[];
+    const mergedCyc = gatingCycle(
+      mergedNodes,
+      mergedGateEdges.map((e) => ({ parent: String(e.parent), child: String(e.child), rel: String(e.rel) }))
+    );
+    if (mergedCyc) throw new Error(`import rejected — cycle among gating edges: ${mergedCyc}`);
+
     for (const c of conds) {
       const nid = nodeId.get(String(c.node))!;
       await mgr.query(`DELETE FROM node_conditions WHERE node_id=? AND name=?`, [nid, String(c.name)]);
@@ -895,9 +968,41 @@ export async function importTree(
         ]
       );
     }
+
     await rebuildClosure(mgr, tid);
     await buildIndex(mgr, tid);
+
     const rows = (await mgr.query(`SELECT * FROM trees WHERE id=?`, [tid])) as any[];
-    return { tree: rows[0], nodes: nodes.length, edges: edges.length, conditions: conds.length };
+    const treeRow = rows[0];
+    const resolvedName = String(treeRow.name);
+
+    await logEvent(mgr, "node.import", tid, {
+      tree: resolvedName,
+      nodes: nodes.length,
+      edges: edges.length,
+      conditions: conds.length,
+      merge: !!opts.merge,
+    });
+
+    if (opts.session) {
+      // R16.2 / #176 W1-T4b: update session-scoped selection atomically in the same transaction
+      // (never writes global current_tree, never opens SQLite on PG).
+      await mgr.query(
+        `INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+        [`current_tree@${opts.session}`, resolvedName]
+      );
+      const evTs = nowIso();
+      const evPayload = JSON.stringify({ name: resolvedName, session: opts.session });
+      await mgr.query(
+        `INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level) VALUES(?,?,?,?,?,?,?,?)`,
+        [shortId(["tree.use", resolvedName], 12), evTs, eventActor(), "tree.use", "tree", resolvedName, evPayload, "info"]
+      );
+      const pending: YglEvent[] | undefined = (mgr as any).__yglPendingEvents;
+      const snap: YglEvent = { kind: "tree.use", entity: "tree", entityId: resolvedName, payload: evPayload, ts: evTs };
+      if (pending) pending.push(snap);
+      else emitEvent(snap);
+    }
+
+    return { tree: treeRow, nodes: nodes.length, edges: edges.length, conditions: conds.length };
   });
 }

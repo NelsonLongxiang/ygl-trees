@@ -157,15 +157,25 @@ export function readListIndex<T>(home:string,read:(db:any)=>T):T {
 export function watchListIndex(home:string) {
   const root=join(home,"verify"),watchers:FSWatcher[]=[];
   let chain=Promise.resolve(),closed=false,fault:unknown;
+  const queued=new Set<string>();
   const faults=new Map<string,unknown>(),key=resolve(root);
   let owners=unsettled.get(key);if(!owners){owners=new Set();unsettled.set(key,owners);}owners.add(faults);
   const enqueue=(kind:string,name:string|null)=>{
     if(closed)return;
     if(name&&(!name.endsWith(".json")||!ID.test(name.slice(0,-5))))return;
     const record=kind+"/"+name;
+    // A link that is queued but has not started yet will read the newest bytes when it
+    // runs, so further notifications for the same record need no link of their own.
+    // Coalescing here keeps the queue bounded by records in flight instead of by how
+    // many notifications arrived (#202: one re-read per notification, 34 s for 40).
+    // A link already running is not covered: writes landing after its read still need
+    // a new link, so the record leaves queued as soon as its link starts.
+    if(name&&queued.has(record))return;
+    if(name)queued.add(record);
     const pending=new Error("verifier list record unsettled or incomplete");
     faults.set(record,pending);
     chain=chain.then(async()=>{
+      if(name)queued.delete(record);
       if(closed)return;
       if(!name)throw new Error("verifier list watcher lost filename; restart to reconcile index");
       if(!name.endsWith(".json")||!ID.test(name.slice(0,-5)))return;

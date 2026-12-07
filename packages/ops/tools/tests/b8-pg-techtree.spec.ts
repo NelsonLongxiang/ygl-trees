@@ -157,10 +157,10 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     const due = cli("pg", ["node", "cond", "--due", "--json"]);
     expect(due.rc).toBe(2);
     expect(JSON.parse(due.out).error).toMatch(/cond --due needs the SQLite workspace face/);
-    for (const args of [["node", "import", "--file", "x.json", "--json"], ["node", "search", "q", "--json"]]) {
+    for (const args of [["node", "search", "q", "--json"], ["node", "timeline", "--json"]]) {
       const other = cli("pg", args);
       expect(other.rc, other.text).toBe(2);
-      expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export \(no --eval, no cond --due, no import\)/);
+      expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import \(no --eval, no cond --due, no search\/timeline\)/);
     }
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
   });

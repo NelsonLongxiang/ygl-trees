@@ -24,6 +24,7 @@ import {
   PACK_GLOBAL_NAMES,
   PACK_MODES,
   packPreflight,
+  parseExpectSpecFlags,
   signPackManifest,
 } from "../src/verify-pack";
 import { GLOBAL_PACKS } from "../src/verify-instance";
@@ -85,6 +86,47 @@ describe("#205 S4 Slice 1 preflight & DB-free CLI usage", () => {
     expect(packPreflight(["lint", "p"], { target: "not-a-target" })).toMatch(/<kind>:<ref>/);
     expect(PACK_MODES).toEqual(["gate", "patrol", "tree", "release", "construct", "loop"]);
     expect(PACK_GLOBAL_NAMES).toEqual(GLOBAL_PACKS);
+  });
+
+  it("validates parseExpectSpecFlags and verify pack resolve preflight with zero I/O", () => {
+    const shaA = "a".repeat(64);
+    const shaB = "B".repeat(64);
+    expect(parseExpectSpecFlags(undefined)).toEqual({});
+    expect(parseExpectSpecFlags(`main=${shaA}`)).toEqual({ main: shaA });
+    expect(parseExpectSpecFlags([`main=${shaA}`, `sec-check=${shaB}`, `main=${shaA.toUpperCase()}`])).toEqual({
+      main: shaA,
+      "sec-check": shaB.toLowerCase(),
+    });
+    expect(parseExpectSpecFlags([`main=${shaA}`, `main=${"c".repeat(64)}`])).toMatch(/conflicting --expect-spec/);
+    expect(parseExpectSpecFlags(true)).toMatch(/needs <name>=<64 hex sha256>/);
+    expect(parseExpectSpecFlags("main")).toMatch(/must be <name>=<64 hex sha256>/);
+    expect(parseExpectSpecFlags(`BAD_NAME=${shaA}`)).toMatch(/lowercase slug/);
+    expect(parseExpectSpecFlags("main=not-hex")).toMatch(/64 hex chars/);
+
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json" })).toBeNull();
+    expect(
+      packPreflight(["resolve", "@demo/ygl-v-gate@1.2.3"], {
+        keys: "k.json",
+        manifest: "./pack.json",
+        target: "git:org/demo",
+        "expect-manifest": shaA,
+        "expect-engine": "0.130.0",
+        "expect-spec": [`main=${shaA}`, `sec=${shaB}`],
+      })
+    ).toBeNull();
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { "allow-unsigned": true })).toBeNull();
+
+    expect(packPreflight(["resolve"], { keys: "k.json" })).toMatch(/needs <name@version>/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0", "extra"], { keys: "k.json" })).toMatch(/needs <name@version>/);
+    expect(packPreflight(["resolve", "ygl-v-unofficial@1.0.0"], { keys: "k.json" })).toMatch(/reserved for global packs/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@bad"], { keys: "k.json" })).toMatch(/semver/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], {})).toMatch(/requires --keys/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json", reason: "nope" })).toMatch(/--reason does not apply/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json", note: "nope" })).toMatch(/--note does not apply/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json", "expect-manifest": "bad" })).toMatch(/64 hex/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json", "expect-engine": "1.2" })).toMatch(/MAJOR\.MINOR\.PATCH/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json", "expect-spec": "main=bad" })).toMatch(/64 hex/);
+    expect(packPreflight(["resolve", "ygl-v-core-aggregate@1.0.0"], { keys: "k.json", target: "bad-target" })).toMatch(/<kind>:<ref>/);
   });
 
   it.skipIf(!existsSync(BIN))("bundled CLI refuses bad pack flags with rc 2 and touches zero workspace files even under YGL_DB_URL", () => {

@@ -473,3 +473,38 @@ describe('#125 durable index requirements',()=>{
   }finally{await watcher?.close();rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:50});}
  });
 });
+
+// #202: every filename notification for one record used to append its own chain link,
+// so N notifications cost N re-reads and a single settled() never drained while writes
+// kept arriving. On the production watcher (real fs events) 40 same-size rewrites at
+// 10 ms took 34 s to settle; 80 at 5 ms took 76 s.
+// The regression asserts the shape of the work, not wall-clock time: coalescing must
+// make the number of re-reads independent of how many notifications arrived.
+describe('#202 settled() work is bounded by records, not by notifications',()=>{
+ it('a burst of notifications for one record does not re-read it once per notification',async()=>{
+  mkdirSync('tmp',{recursive:true});const home=mkdtempSync(join(process.cwd(),'tmp/durable-burst-'));
+  const callbacks:((event:string,file:string)=>void)[]=[];
+  const watchSpy=vi.mocked(nativeFs.watch).mockImplementation(((_dir:any,callback:any)=>{callbacks.push(callback);return {unref(){},on(){return this;},close(){}};})as any);
+  const watcher=watchListIndex(home);
+  watchSpy.mockRestore();
+  try{
+   await prepareListIndex(home);
+   const file=join(home,'verify/reports/external.json');
+   writeFileSync(file,JSON.stringify({run_id:'external',spec_id:'watched',overall:'FAIL',pad:'x'.repeat(30)}));
+   callbacks[0]('rename','external.json');
+   await watcher.settled();
+   // 40 notifications for the same record, all queued before the drain starts: the shape
+   // a busy full-suite run produces, and the shape that timed out in #202.
+   const writes:number[]=[];
+   for(let n=0;n<40;n++){writeFileSync(file,JSON.stringify({run_id:'external',spec_id:'watched',overall:n%2?'PASS':'FAIL',pad:'x'.repeat(30)}));callbacks[0]('change','external.json');writes.push(n);}
+   const reads=vi.mocked(fsp.readFile);reads.mockClear();
+   await watcher.settled();
+   const rereads=reads.mock.calls.filter((c)=>String(c[0]).includes('reports')).length;
+   expect(rereads,'one re-read per notification means the burst is not coalesced').toBeLessThan(40);
+   // Coalescing must not drop the newest bytes: the final projection is the last write.
+   const db=new Sqlite(listIndexPath(join(home,'verify')),{readonly:true});
+   try{const row:any=db.prepare("SELECT overall FROM reports WHERE run_id='external'").get();
+    expect(row.overall).toBe('PASS');}finally{db.close();}
+  }finally{await watcher.close();rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:50});}
+ });
+});

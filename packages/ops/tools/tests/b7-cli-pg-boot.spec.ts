@@ -40,7 +40,6 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
 
   it.each([
     { action: "timeline", args: [] },
-    { action: "import", args: ["--file", "unopened.json"] },
     { action: "search", args: ["fixture"] },
   ])("W1: node $action is refused before workspace setup on PG", ({ action, args }) => {
     const home = join(HOME, "refused-" + action);

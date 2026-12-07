@@ -76,7 +76,7 @@ const BOOLEAN_FLAGS = new Set(["json", "no-color", "no-colour", "quiet", "debug"
 // #206: `verify instance create --param k=v --param k2=v2` — binding params are an ordered list.
 // #222: `verify prune --repo a --repo b --keep-runs-in x --keep-runs-in y` — last-wins would silently drop a pin
 // (and so delete the runs it names) or skip a repository.
-const MULTI_FLAGS = new Set(["attach", "db", "param", "keep-runs-in", "repo", "dir", "tag"]);
+const MULTI_FLAGS = new Set(["attach", "db", "param", "keep-runs-in", "repo", "dir", "tag", "expect-spec"]);
 
 /** #91：MULTI_FLAGS 的重复旗标收集为数组；单值消费方一律经本取值器取**末位**
  *  （= 数组化之前的「后者覆盖前者」语义显式化）。全仓 --db 消费方共用这一个入口。 */
