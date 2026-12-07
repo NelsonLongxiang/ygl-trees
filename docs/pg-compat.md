@@ -142,9 +142,9 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | `node export` | 已接入（[W1-T4a](https://github.com/NelsonLongxiang/ygl-trees/pull/337)）；PG 在单个 `REPEATABLE READ READ ONLY` 事务快照内只读解析选择并导出，不写库；导出数组按契约显式排序，`--out` 原子落盘；真 PG 对照用例见 [B8 node export 测试](../packages/ops/tools/tests/b8-pg-node-export.spec.ts)（离线单测不代替真 PG 验收）。 |
 | `node import` | 已接入（W1-T4b）；单事务锁树、写 `ngram`、环检与原子选择。 |
 | `node search` | 仍返回 rc2；SQLite FTS 查询尚未接入 PG 搜索，待 W4。 |
-| `node timeline` | 仍返回 rc2；树事件投影仍走 SQLite 读路径，尚无 PG 适配。 |
+| `node timeline` | 已接入（W1-T5）；按 `ts DESC, seq DESC NULLS LAST, id DESC` 只读投影当前树节点事件，不写库。 |
 
-拒绝不会回落到 SQLite。`node timeline/search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。
+拒绝不会回落到 SQLite。`node search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。
 
 ## B4 并发语义（2026-10-25 成文）
 

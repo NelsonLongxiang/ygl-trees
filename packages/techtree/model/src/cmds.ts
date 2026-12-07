@@ -103,7 +103,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
   }
 }
 
-async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: string[], args: any): Promise<number> {
+export async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: string[], args: any): Promise<number> {
   const { ctx, db } = env;
 
   // 0.83 (user report ①): --tree long alias alongside -t — pointer-hijack
@@ -1287,14 +1287,15 @@ async function runWith(env: Env, trees: AsyncTreeStore, action: string, rest: st
 
     // Report ⑤: tree-scoped growth timeline — workspace-level `db timeline`
     // already existed; this projects a single tree's unlock/add milestones.
+    // #176 W1-T5: async read path shared across SQLite and PG (no writes).
     if (sub === "timeline") {
-      const rows = db.all(
-        `SELECT e.ts, e.kind, e.payload FROM events e
-          WHERE e.entity = 'node'
-            AND e.entity_id IN (SELECT id FROM nodes WHERE tree_id = ?)
-          ORDER BY e.ts DESC LIMIT 30`,
-        [tid]
-      );
+      let rows: any[];
+      try {
+        rows = await trees.nodeTimeline(tid);
+      } catch (e: any) {
+        bad(ctx, env.pgUrl ? pgFailure() : e?.message || String(e));
+        return 1;
+      }
       if (ctx.json) {
         emitJson(ctx, rows.map((r: any) => ({
           ts: r.ts, kind: r.kind, ...(JSON.parse(r.payload || "{}") as any),
