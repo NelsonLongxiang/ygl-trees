@@ -101,8 +101,25 @@ export class AsyncResearchStore {
   async artifactGet(id: string): Promise<Row | null> { this.guard(); return this.sync!.artifactGet(id); }
 
   // ================================================================ skills
-  async skillList(scope?: string): Promise<Row[]> { this.guard(); return this.sync!.skillList(scope); }
-  async skillGet(name: string): Promise<Row | null> { this.guard(); return this.sync!.skillGet(name); }
+  /** #176 W1-S1: skill list/show are read-only and their tables (skills/skill_refs/relations) are mirrored to PG.
+   *  Match stays on the SQLite FTS5 face until W4 (tsvector) — it is not part of this slice. */
+  async skillList(scope?: string): Promise<Row[]> {
+    if (this.adb.dialect === "pg") return this.adb.all("SELECT name,description,version,enabled,hits,tags,updated" + (scope === undefined ? "" : ",scope") + " FROM skills" + (scope === undefined ? "" : " WHERE scope=?") + " ORDER BY hits DESC, updated DESC", scope === undefined ? [] : [scope]);
+    this.guard(); return this.sync!.skillList(scope);
+  }
+  async skillGet(name: string): Promise<Row | null> {
+    if (this.adb.dialect === "pg") {
+      const skill = await this.adb.get("SELECT * FROM skills WHERE name=? OR id=?", [name, name]);
+      if (!skill) return null;
+      const support_refs = await this.adb.all("SELECT DISTINCT dst_type AS type,dst_id AS id FROM relations WHERE src_type='skill' AND src_id=? AND rel='promoted-with' ORDER BY dst_type,dst_id", [skill.name]);
+      return { ...skill, support_refs };
+    }
+    this.guard(); return this.sync!.skillGet(name);
+  }
+  async skillRefs(skillId: string): Promise<Row[]> {
+    if (this.adb.dialect === "pg") return this.adb.all("SELECT id,path,LENGTH(content) AS size FROM skill_refs WHERE skill_id=? ORDER BY path", [skillId]);
+    this.guard(); return this.sync!.skillRefs(skillId);
+  }
   async skillMatch(q: string, limit?: number, includeRetired?: boolean): Promise<Row[]> { this.guard(); return this.sync!.skillMatch(q, limit, includeRetired); }
 
   // ================================================================ events
