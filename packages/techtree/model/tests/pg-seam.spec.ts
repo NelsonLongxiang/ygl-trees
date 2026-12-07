@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { isDomainError, pgPlaceholders, withoutSearchCols } from "../src/writes";
+import { importTree, isDomainError, pgPlaceholders, withoutSearchCols } from "../src/writes";
 
 describe("#176 W1-T1 pgPlaceholders", () => {
   it.each([
@@ -74,3 +74,51 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
     expect(run(["tree", "use", "x", "--global"]).rc).toBe(2);
   }, 60_000);
 });
+// #176 W1-T4b (after #381): the import path writes the SQLite search shadow too. Master writes
+// `nodes_fts` on the SQLite branch of `importTree` and on the PG branch it writes `nodes.ngram`
+// instead. Neither shape had an assertion here, so a rewrite of that branch could drop either
+// silently. This pins both, using a supplied manager — no PG, no lock ordering.
+describe("#176 W1-T4b importTree and the search columns per dialect", () => {
+  /** A manager of the given dialect that records every statement it is handed. */
+  function recording(dialect: "postgres" | "sqlite", answer: (sql: string) => any[] | undefined) {
+    const seen: { sql: string; params: any[] }[] = []
+    const mgr: any = {
+      connection: { options: { type: dialect } },
+      query: async (sql: string, params: any[] = []) => {
+        seen.push({ sql: sql.trim(), params })
+        return answer(sql.trim()) ?? []
+      },
+    }
+    const ds: any = { query: async () => [], transaction: async (fn: any) => fn(mgr) }
+    return { ds, seen }
+  }
+
+  it("writes nodes.ngram on PG and never the SQLite-only nodes_fts shadow", async () => {
+    const { ds, seen } = recording("postgres", (sql) =>
+      // The tree insert is new: it must come back with an id, or the service thinks the name was taken.
+      // The node insert is new too: PG asks RETURNING id and treats an empty answer as a lost race.
+      /^INSERT INTO trees\(/.test(sql) ? [{ id: "t1" }]
+        : /^INSERT INTO nodes\(/.test(sql) ? [{ id: "n1" }]
+        : /^SELECT [*] FROM trees WHERE id=[$]1/.test(sql) ? [{ id: "t1", name: "t" }]
+        : undefined)
+    await importTree(ds, { tree: { name: "t" }, nodes: [{ key: "a" }], edges: [], conditions: [] })
+    const sql = seen.map((s) => s.sql).join("\n")
+    expect(sql).not.toMatch(/nodes_fts/)
+    const nodeInserts = seen.filter((s) => /^INSERT INTO nodes\(/.test(s.sql))
+    expect(nodeInserts.length).toBe(1)
+    expect(nodeInserts[0].sql).toMatch(/ngram\)\s*VALUES/)
+  })
+
+  it("keeps the SQLite shape: nodes_fts is written when the manager is not PG", async () => {
+    const { ds, seen } = recording("sqlite", (sql) =>
+      /^SELECT [*] FROM trees WHERE id=[?]/.test(sql) ? [{ id: "t1", name: "t" }]
+        : /^SELECT [*] FROM nodes WHERE tree_id=[?] AND key=[?]/.test(sql) ? []
+        : undefined)
+    await importTree(ds, { tree: { name: "t" }, nodes: [{ key: "a" }], edges: [], conditions: [] })
+    const fts = seen.filter((s) => /^INSERT INTO nodes_fts/.test(s.sql))
+    expect(fts.length).toBe(1)
+    // The shadow row carries the same key the node row does, plus its ngram.
+    expect(fts[0].params.length).toBe(5)
+    expect(fts[0].params[1]).toBe("a")
+  })
+})
