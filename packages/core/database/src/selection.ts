@@ -122,7 +122,7 @@ export function resolveProject(db: DB, explicit?: string): Selection {
  *  further segments (see workerSessionId). A child that never selected a
  *  project must inherit the nearest ancestor's — otherwise every bare-command
  *  job in a multi-project workspace died "ambiguous project" (GitHub #7). */
-function sessionChain(prefix: "current_project" | "current_tree"): string[] {
+export function sessionChain(prefix: "current_project" | "current_tree"): string[] {
   const parts = sessionId().split("/").filter(Boolean);
   const keys: string[] = [];
   for (let i = parts.length; i > 0; i--) keys.push(`${prefix}@${parts.slice(0, i).join("/")}`);
