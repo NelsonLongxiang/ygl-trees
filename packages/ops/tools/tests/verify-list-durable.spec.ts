@@ -563,9 +563,13 @@ describe('#202 settled() work is bounded by records, not by notifications',()=>{
    try{
     await Promise.all([prepareListIndex(homeA),prepareListIndex(homeB)]);
     const fileA=join(homeA,'verify/reports/external.json');
-    wA=watchListIndex(homeA);
-    wB=watchListIndex(homeB);
-    await new Promise(r=>setTimeout(r,60));
+    const {watch}=await vi.importActual<typeof import('node:fs')>('node:fs');
+    let readyA=false;
+    const readyProbe=vi.mocked(nativeFs.watch).mockImplementation(((dir:any,callback:any)=>watch(dir,(event:any,name:any)=>{if(String(dir).startsWith(homeA)&&name?.toString()==='watch-ready')readyA=true;callback(event,name);}))as any);
+    try{wA=watchListIndex(homeA);wB=watchListIndex(homeB);}finally{readyProbe.mockRestore();}
+    const sentinel=join(homeA,'verify/reports/watch-ready');
+    await vi.waitFor(()=>{writeFileSync(sentinel,'ready');expect(readyA).toBe(true);},{timeout:3000,interval:20});
+    rmSync(sentinel);await wA.settled();
     writeFileSync(fileA,JSON.stringify({run_id:'external',spec_id:'watched',overall:'FAIL'}));
     await vi.waitFor(async()=>{await wA!.settled();const r:any=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));expect(r.body.total).toBe(1);},{timeout:3000,interval:20});
     writeFileSync(fileA,JSON.stringify({run_id:'external',spec_id:'watched',overall:'PASS'}));
