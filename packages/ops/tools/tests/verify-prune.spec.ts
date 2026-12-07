@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { applyPrune, parsePruneOptions, planPrune, planSelfcheckHistory, prunePreflight, PRUNE_DEFAULTS, repoTarget, type PruneOptions } from "../src/verify-prune";
+import { applyPrune, measureVerifyStorage, parsePruneOptions, planPrune, planSelfcheckHistory, prunePreflight, PRUNE_DEFAULTS, repoTarget, STORAGE_BUDGET_DEFAULTS, type PruneOptions } from "../src/verify-prune";
 import { listIndexPath, prepareListIndex } from "../src/verify-list-index";
 // @ts-ignore — existing runtime dependency has no in-repo type declarations.
 import Sqlite from "better-sqlite3";
@@ -581,6 +581,127 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("verif
     }
     expect(r.status, r.stdout + r.stderr).toBe(1);
     expect(JSON.parse(r.stdout).error).toMatch(/cannot read pin source .*ledger\.sql/);
+    expect([...tree(a.dir), ...tree(b.dir)]).toEqual(before);
+  });
+});
+
+describe("verify prune --check-budget (#259 C3/D3 read-only storage budget audit)", () => {
+  it("measureVerifyStorage enforces exact C3 boundaries (reports_files and verify_bytes), ignores symlinks, and summarizes prune-log.jsonl", () => {
+    expect(STORAGE_BUDGET_DEFAULTS).toEqual({ maxReports: 2000, maxBytes: 1024 ** 3 });
+    const h = home();
+    const v = join(h, "verify");
+    series(v, "spec_budget", 1, 3);
+    writeFileSync(
+      join(v, "prune-log.jsonl"),
+      JSON.stringify({ at: "2026-11-05T07:03:00.000Z", deleted: { reports: 10 } }) + "\n"
+    );
+    // Symlink inside verify/ pointing to a large outside file must not be followed into verify_bytes.
+    const outside = join(h, "outside.bin");
+    writeFileSync(outside, Buffer.alloc(64 * 1024, 0x41));
+    if (process.platform !== "win32") symlinkSync(outside, join(v, "ext-link.bin"));
+
+    const baseline = measureVerifyStorage(v, { maxReports: 3, maxBytes: 1024 * 1024 });
+    expect(baseline.reports_files).toBe(3);
+    expect(baseline.archives_files).toBe(6); // 3 sidecars + 3 zips
+    expect(baseline.verify_bytes).toBeLessThan(64 * 1024);
+    expect(baseline.prune_log_entries).toBe(1);
+    expect(baseline.last_pruned_at).toBe("2026-11-05T07:03:00.000Z");
+    expect(baseline.over_budget).toBe(false);
+    expect(baseline.breaches).toEqual([]);
+    expect(baseline.verdict).toBe("PASS");
+
+    // Exact byte boundary = PASS; 1 byte below = FAIL ["verify_bytes"].
+    expect(measureVerifyStorage(v, { maxReports: 3, maxBytes: baseline.verify_bytes }).verdict).toBe("PASS");
+    const overBytes = measureVerifyStorage(v, { maxReports: 3, maxBytes: baseline.verify_bytes - 1 });
+    expect(overBytes.over_budget).toBe(true);
+    expect(overBytes.breaches).toEqual(["verify_bytes"]);
+    expect(overBytes.verdict).toBe("FAIL");
+
+    // 1 report over = FAIL ["reports_files"]; both over = FAIL ["reports_files", "verify_bytes"].
+    const overReports = measureVerifyStorage(v, { maxReports: 2, maxBytes: baseline.verify_bytes });
+    expect(overReports.breaches).toEqual(["reports_files"]);
+    expect(overReports.verdict).toBe("FAIL");
+
+    const overBoth = measureVerifyStorage(v, { maxReports: 2, maxBytes: baseline.verify_bytes - 1 });
+    expect(overBoth.breaches).toEqual(["reports_files", "verify_bytes"]);
+    expect(overBoth.verdict).toBe("FAIL");
+  });
+
+  it("prunePreflight enforces --check-budget mutual exclusion and positive-integer budget bounds (rc=2)", () => {
+    expect(prunePreflight({ "check-budget": true })).toBeNull();
+    expect(prunePreflight({ "check-budget": true, "max-reports": "2000", "max-bytes": "1073741824" })).toBeNull();
+    expect(prunePreflight({ "check-budget": "yes" })).toMatch(/--check-budget takes no value/);
+    for (const conflict of ["apply", "keep-last", "keep-flips", "keep-runs-in", "min-age-minutes"]) {
+      expect(prunePreflight({ "check-budget": true, [conflict]: conflict === "apply" ? true : "1" }), conflict).toMatch(/cannot be combined with --check-budget/);
+    }
+    expect(prunePreflight({ "max-reports": "100" })).toMatch(/--max-reports only applies with --check-budget/);
+    expect(prunePreflight({ "max-bytes": "100" })).toMatch(/--max-bytes only applies with --check-budget/);
+    expect(prunePreflight({ "check-budget": true, "max-reports": "0" })).toMatch(/--max-reports needs a positive integer/);
+    expect(prunePreflight({ "check-budget": true, "max-bytes": "abc" })).toMatch(/--max-bytes needs a positive integer/);
+  });
+
+  it("bundled CLI --check-budget on workspace home: PASS rc=0, FAIL rc=1, read-only and never opens SQLite", () => {
+    const h = home();
+    const v = join(h, "verify");
+    series(v, "spec_cli_budget", 1, 4);
+    writeFileSync(join(h, "ygl-trees.db"), "corrupt-non-sqlite-bytes");
+    const before = tree(h);
+    const env = { ...process.env, YGL_HOME: h, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+
+    const passRun = spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--max-reports", "4", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(passRun.status, passRun.stdout + passRun.stderr).toBe(0);
+    const passBody = JSON.parse(passRun.stdout);
+    expect(passBody.mode).toBe("check-budget");
+    expect(passBody.overall).toBe("PASS");
+    expect(passBody.reports_files).toBe(4);
+    expect(passBody.breaches).toEqual([]);
+
+    const failRun = spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--max-reports", "3", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(failRun.status, failRun.stdout + failRun.stderr).toBe(1);
+    const failBody = JSON.parse(failRun.stdout);
+    expect(failBody.overall).toBe("FAIL");
+    expect(failBody.over_budget).toBe(true);
+    expect(failBody.breaches).toEqual(["reports_files"]);
+
+    // Pure read-only: zero files added, deleted, or modified.
+    expect(tree(h)).toEqual(before);
+  });
+
+  it("bundled CLI --check-budget --repo <a> --repo <b> names only over-budget fleet members and leaves repos untouched", () => {
+    const a = repo();
+    const b = repo();
+    series(a.v, "spec_fa", 1, 2);
+    series(b.v, "spec_fb", 10, 5);
+    for (const r of [a, b]) writeFileSync(join(r.results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
+    const before = [...tree(a.dir), ...tree(b.dir)];
+    const node = join(ROOT, "tmp", `verify-budget-fleet-${process.pid}`);
+    mkdirSync(node, { recursive: true });
+    made.push(node);
+    const env = { ...process.env, YGL_HOME: node, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+
+    const failFleet = spawnSync(
+      process.execPath,
+      [BIN, "verify", "prune", "--check-budget", "--repo", a.dir, "--repo", b.dir, "--max-reports", "3", "--json"],
+      { cwd: ROOT, encoding: "utf8", env }
+    );
+    expect(failFleet.status, failFleet.stdout + failFleet.stderr).toBe(1);
+    const body = JSON.parse(failFleet.stdout);
+    expect(body.mode).toBe("check-budget");
+    expect(body.overall).toBe("FAIL");
+    expect(body.over_budget_members).toHaveLength(1);
+    expect(body.repos[0].verdict).toBe("PASS");
+    expect(body.repos[1].verdict).toBe("FAIL");
+    expect(body.repos[1].breaches).toEqual(["reports_files"]);
+    expect(body.over_budget_members).toEqual([body.repos[1].member]);
+    expect(body.totals.reports_files).toBe(7);
+
+    const passFleet = spawnSync(
+      process.execPath,
+      [BIN, "verify", "prune", "--check-budget", "--repo", a.dir, "--repo", b.dir, "--max-reports", "5", "--json"],
+      { cwd: ROOT, encoding: "utf8", env }
+    );
+    expect(passFleet.status, passFleet.stdout + passFleet.stderr).toBe(0);
+    expect(JSON.parse(passFleet.stdout).over_budget_members).toEqual([]);
     expect([...tree(a.dir), ...tree(b.dir)]).toEqual(before);
   });
 });
