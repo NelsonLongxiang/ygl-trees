@@ -241,7 +241,9 @@ describe("Preventive Windows clone-root MAX_PATH guard", () => {
     const cliWarnText = runGuard(["--warn-only", "--platform", "win32", "--root", long165, "--long-paths", "1"]);
     expect(cliWarnText.status).toBe(0);
     expect(cliWarnText.stderr).toContain("vitest subpath");
-    expect(cliWarnText.stderr).toContain("<= 111 chars");
+    // 按行断言：root 行和 fix 行都带这串，只查「出现过」时 fix 行写错也照样通过。
+    expect(cliWarnText.stderr).toMatch(/^\s*root:.*<= 111 chars/m);
+    expect(cliWarnText.stderr).toMatch(/^\s*fix:.*<= 111 chars/m);
     expect(cliWarnText.stderr).not.toContain("Enable Windows Long Paths");
 
     const cliBypass = runGuard(["--json", "--platform", "win32", "--root", long165, "--long-paths", "1"], {
