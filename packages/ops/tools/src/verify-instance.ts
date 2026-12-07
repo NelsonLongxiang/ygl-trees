@@ -19,8 +19,11 @@ import type { Env } from "../../../core/database/src/types";
 import { emitJson, bad, head, out, paint, C, table } from "../../../core/text/src/fmt";
 import { verifierInstanceRetire as writes_verifierInstanceRetire, verifierRunRecord as writes_verifierRunRecord } from "../../../research/pipeline/src/writes";
 import {
+  evaluateCutoverReadiness,
   planVerifierLifecyclePatrol,
   planVerifierRetention,
+  type CutoverInstanceRow,
+  type CutoverRunRow,
   type LifecycleInstanceRow,
   type LifecycleLeaseRow,
   type LifecycleRunRow,
@@ -44,7 +47,7 @@ import { applyVerifierRetention, persistRetentionPlan } from "./verify-lifecycle
 import { jcsCanonical } from "./jcs";
 import { strictIsoTimestamp } from "./as-of";
 
-export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|state|rebind|import-latest|patrol|retention (see ygl-trees verify --help)";
+export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|state|rebind|cutover-check|import-latest|patrol|retention (see ygl-trees verify --help)";
 
 /** Pack names follow verifier-pack-plan §4.1: the `ygl-v-` prefix is a hard rule (scoped form allowed). */
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -62,7 +65,8 @@ const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persi
 const STATE_FLAGS = ["to", "reason", "owner", "quota"];
 const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"];
 const REBIND_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec", "retire", "reason"];
-export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", "retire", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
+const CUTOVER_FLAGS = ["owner", "scope", "strict"];
+export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", "retire", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS, ...CUTOVER_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -308,6 +312,7 @@ const SUB_FLAGS: Record<string, string[]> = {
   retire: ["reason"],
   state: STATE_FLAGS,
   rebind: REBIND_FLAGS,
+  "cutover-check": CUTOVER_FLAGS,
   "import-latest": ["owner"],
   patrol: PATROL_FLAGS,
   retention: RETENTION_FLAGS,
@@ -410,6 +415,15 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
     }
     const p = parseRebind(rest, flags);
     return typeof p === "string" ? p : null;
+  }
+  if (sub === "cutover-check") {
+    if (rest.length > 1) return `verify instance cutover-check takes no positional arguments — ${USAGE_INSTANCE}`;
+    const sErr = boolFlagErr(flags, "strict");
+    if (sErr) return sErr;
+    for (const k of ["owner", "scope"]) {
+      if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+    }
+    return null;
   }
   if (sub === "import-latest") return rest[1] && flag(flags.owner) ? null : `verify instance import-latest needs <latest.json> and --owner — ${USAGE_INSTANCE}`;
   if (sub === "patrol") {
@@ -709,6 +723,56 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         return 0;
       })
       .catch(fail);
+  }
+
+  if (sub === "cutover-check") {
+    const f = args.flags ?? {};
+    const strict = f.strict === true;
+    return (async (): Promise<number> => {
+      const rawInsts = await queryRows(env, `${SELECT_INSTANCE} ORDER BY i.created, i.id`, []);
+      const instances: CutoverInstanceRow[] = rawInsts.map((r) => {
+        const p = present(r);
+        return {
+          id: p.id,
+          kind: p.kind,
+          scope: p.scope,
+          pack: p.pack,
+          pack_version: p.pack_version,
+          target: typeof p.binding?.target === "string" ? p.binding.target : "",
+          owner: p.owner,
+          state: p.state,
+          created: p.created,
+        };
+      });
+      const runs = (await queryRows(env, `SELECT id,instance_id,verdict,judged_at,target_sha,created,publish_state FROM verifier_runs`, [])) as CutoverRunRow[];
+      const report = evaluateCutoverReadiness(instances, runs, {
+        owner: flag(f.owner) || undefined,
+        scope: flag(f.scope) || undefined,
+      });
+      if (ctx.json) {
+        emitJson(ctx, report, 2);
+        return strict && !report.ready ? 1 : 0;
+      }
+      head(ctx, `Verifier S5 cutover-check (${report.ready ? "READY" : "NOT READY"} · open_legacy=${report.open_legacy_count} · active_legacy=${report.active_legacy_count} · active_packs=${report.active_pack_count})`);
+      if (report.items.length) {
+        table(
+          ctx,
+          report.items.map((x) => ({
+            legacy_id: x.legacy_id,
+            scope: x.scope,
+            owner: x.owner,
+            parity: x.parity,
+            pack: x.matched_pack_ref ?? "—",
+            verdicts: `${x.legacy_run?.verdict ?? "—"} / ${x.pack_run?.verdict ?? "—"}`,
+          })),
+          ["legacy_id", "scope", "owner", "parity", "pack", "verdicts"],
+          ["legacy_id", "scope", "owner", "parity", "pack", "verdicts"],
+        );
+      } else {
+        out(ctx, "  ✓ 0 open legacy-repo instances — S5 cutover gate satisfied");
+      }
+      return strict && !report.ready ? 1 : 0;
+    })().catch(fail);
   }
 
   if (sub === "patrol") {

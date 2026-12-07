@@ -214,6 +214,11 @@
       "role": "gate"
     },
     {
+      "path": "scripts/real-calls.mjs",
+      "sha256": "2f29f75a6f4469b35287758a7d961771a7aabd0d63132dbab411982ca2594d7b",
+      "role": "gate"
+    },
+    {
       "path": "scripts/run-sh.mjs",
       "sha256": "6f59329593e5b1014e0f496ec5b59f425ad999c211d7b7f77e473547b7a29267",
       "role": "gate"
@@ -1788,6 +1793,14 @@
       "reason": "#395: refresh registered sha256 after #75 readme-count.mjs reliability rewrite",
       "actor": "longxiang",
       "at": "2026-12-07T01:56:00.574Z"
+    },
+    {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "2f29f75a6f4469b35287758a7d961771a7aabd0d63132dbab411982ca2594d7b",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "workbench-local",
+      "at": "2026-12-07T13:46:58.241Z"
     }
   ],
   "kind": "engine",

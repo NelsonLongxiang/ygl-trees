@@ -484,7 +484,7 @@ describe("#96 G9 new topic against GitHub master", () => {
 
 describe("#96 G1/G7/G8 script surfaces", () => {
   it("gate scripts exist and pass bash -n / node --check", (ctx) => {
-    for (const f of ["scripts/post-release-check.mjs", "scripts/merge-check.mjs", "scripts/commit-claims.mjs", "scripts/mutation-pins.mjs", "scripts/ratchet.mjs"]) {
+    for (const f of ["scripts/post-release-check.mjs", "scripts/merge-check.mjs", "scripts/commit-claims.mjs", "scripts/mutation-pins.mjs", "scripts/ratchet.mjs", "scripts/real-calls.mjs"]) {
       const r = run(["--check", join(REPO, f)]);
       expect(r.status, f).toBe(0);
     }
