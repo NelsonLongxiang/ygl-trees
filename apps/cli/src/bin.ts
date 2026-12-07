@@ -2,7 +2,7 @@
 import { validateScope } from "../../../packages/core/text/src/scope";
 import { LIBRARY_LIST_USAGE, LIBRARY_PROJECT_HELP, validateLibraryProject } from "../../../packages/ops/tools/src/library-usage";
 import { redactPgUrl } from "../../../packages/core/database/src/asyncdb";
-import { checkPgWorkspace, bindPgWorkspace, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion, pgTargetHash } from "../../../packages/core/database/src/pg-workspace";
+import { checkPgWorkspace, bindPgWorkspace, verifyPgBinding, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion } from "../../../packages/core/database/src/pg-workspace";
 /**
  * Command-line entry for ygl-trees (DSH bin.ts shape: shebang + self-execute;
  * root package.json bin field points at the compiled dist file — the old
@@ -23,6 +23,7 @@ import { StartupError, reportStartupFailure } from "./startup-diagnostics";
 import { runWorkspaceInvocation } from "./workspace-invocation";
 import { runPluginCommand } from "./plugin";
 import { maybeNag, maybeRefresh } from "../../../packages/ops/tools/src/update-check";
+import { configPg } from "../../../packages/ops/tools/src/config";
 import Schema from "@deepseek-ai/schemastery";
 
 export const HOME = process.env.YGL_HOME || path.join(os.homedir(), ".ygl-trees");
@@ -583,13 +584,16 @@ export async function main(argv: string[]): Promise<number> {
   // #176 W1-K1: task lifecycle on PG (task add --node waits for rel; task stale waits for config).
   const PG_TASK_WRITES = ["add", "doing", "done", "todo", "reopen", "cancel", "assign"];
   const PG_TASK = group === "task" && ["list", ...PG_TASK_WRITES].includes(action || "");
-  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
+  // #176 W1-C1: config list/get/set/reset on PG (bare `config` = list).
+  const PG_CONFIG_W = group === "config" && (action === "set" || action === "reset");
+  const PG_CONFIG = PG_CONFIG_W || (group === "config" && (!action || action === "list" || action === "get"));
+  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign (no --node, no stale) | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign (no --node, no stale) | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -621,6 +625,10 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "task" && action === "add" && args.flags.node !== undefined) { bad(ctx, "PG mode: task add --node needs rel on PG; omit --node or drop YGL_DB_URL"); return 2; }
     if (!(process.env.YGL_SESSION || process.env.DSH_SESSION_ID || "").trim()) {
       bad(ctx, "PG business commands require YGL_SESSION or DSH_SESSION_ID for session isolation"); return 2;
+    }
+    if (PG_CONFIG) {
+      const usageProblem = configPg.preflight(action || "", args._.slice(2));
+      if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
     try {
       {
@@ -659,14 +667,15 @@ export async function main(argv: string[]): Promise<number> {
         if (PG_TASK) {
           await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns });
         }
+        if (PG_CONFIG) {
+          await requirePgColumns(ds, { config: ["key", "value", "note", "updated"], ...(PG_CONFIG_W ? { events: eventColumns } : {}) });
+        }
         const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (["create", "retire", "state"].includes(args._[2] || "") || (["patrol", "retention"].includes(args._[2] || "") && args.flags?.apply === true))) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || "")) || (PG_VERIFY_PACK && ["register", "retire"].includes(args._[2] || ""));
-        if (PG_VERIFY_WRITE || (PG_TASK && PG_TASK_WRITES.includes(action || "")) || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "done", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use"].includes(action || ""))) {
+        if (PG_VERIFY_WRITE || (PG_TASK && PG_TASK_WRITES.includes(action || "")) || PG_CONFIG_W || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "done", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use"].includes(action || ""))) {
           await bindPgWorkspace(ds, home, pgUrl, appVersion());
         } else {
           // Read commands do not create/update metadata or workspace files.
-          const rows = await ds.query("SELECT value FROM meta WHERE key=$1", ["backend_binding"]);
-          const b = JSON.parse(rows[0]?.value || "null");
-          if (b?.mode !== "pg" || b.url_hash !== pgTargetHash(pgUrl)) throw new Error("PG binding mismatch");
+          await verifyPgBinding(ds, pgUrl);
         }
       }
     } catch (e: any) { bad(ctx, e instanceof PgCapabilityError ? e.message : pgFailure()); return 1; }
