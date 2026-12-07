@@ -44,3 +44,141 @@ describe('#136 G1 scratch allocation safety',()=>{
   }finally{rmSync(base,{recursive:true,force:true,maxRetries:10,retryDelay:50});}
  });
 });
+
+describe('#96 G1 auditable release-tag receipt (--record / --json) and CLI guards', () => {
+  function runG1WithRepo(args: string[], opts: { includeConfig?: boolean; tag?: string; cwd?: string } = {}) {
+    mkdirSync(join(ROOT, 'tmp'), { recursive: true });
+    const base = mkdtempSync(join(ROOT, 'tmp/g1-rec-'));
+    const repo = join(base, 'source');
+    const callerDir = opts.cwd ? join(base, opts.cwd) : join(base, 'caller');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    mkdirSync(callerDir, { recursive: true });
+    writeFileSync(join(repo, 'scripts/offline-gate.sh'), readFileSync(join(ROOT, 'scripts/offline-gate.sh')));
+    const git = (gArgs: string[]) => {
+      const r = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...gArgs], { cwd: repo, encoding: 'utf8', timeout: 10000 });
+      expect(r.error).toBeUndefined();
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { 'build:bundle:only': 'tsdown --config ./tsdown.config.mjs apps/cli/src/bin.ts' } }));
+    if (opts.includeConfig !== false) writeFileSync(join(repo, 'tsdown.config.mjs'), 'export default {};');
+    git(['init', '-q']);
+    git(['add', 'scripts/offline-gate.sh', 'package.json', ...(opts.includeConfig !== false ? ['tsdown.config.mjs'] : [])]);
+    git(['commit', '-qm', 'g1 receipt fixture']);
+    const headSha = git(['rev-parse', 'HEAD']);
+    if (opts.tag) git(['tag', opts.tag]);
+
+    const quotedArgs = args.map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(' ');
+    const chain = [
+      'env() { local cmd="${*: -1}"; if [[ "$cmd" == node* ]]; then command bash -c "${cmd% && pnpm test}"; else return 0; fi; }; export -f env;',
+      `cd "${callerDir.replaceAll('\\', '/')}" && bash "${repo.replaceAll('\\', '/')}/scripts/offline-gate.sh" ${quotedArgs}`,
+    ].join('\n');
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts/run-sh.mjs'), chain], {
+      cwd: ROOT,
+      env: { ...process.env },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    return { base, repo, callerDir, headSha, r };
+  }
+
+  it.each([
+    ['unknown flag', ['--bogus']],
+    ['missing --record value', ['--record']],
+    ['flag-like --record value', ['--record', '--json']],
+    ['duplicate --record', ['--record', 'a.json', '--record', 'b.json']],
+    ['extra positional arg', ['HEAD', 'v0.1.0']],
+  ])('rejects invalid CLI args (%s) with rc=2 before touching tmp/', (_label, badArgs) => {
+    const ctx = runG1WithRepo(badArgs);
+    try {
+      expect(ctx.r.status, ctx.r.stdout + ctx.r.stderr).toBe(2);
+      expect(existsSync(join(ctx.repo, 'tmp'))).toBe(false);
+    } finally {
+      rmSync(ctx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('writes structured JSON receipt relative to caller cwd and emits pure JSON on --json pass', () => {
+    const ctx = runG1WithRepo(['--record', 'out/g1-pass.json', '--json', 'HEAD']);
+    try {
+      expect(ctx.r.status, ctx.r.stdout + ctx.r.stderr).toBe(0);
+      const recordPath = join(ctx.callerDir, 'out/g1-pass.json');
+      expect(existsSync(recordPath)).toBe(true);
+      const fileText = readFileSync(recordPath, 'utf8');
+      expect(ctx.r.stdout).toBe(fileText);
+      const parsed = JSON.parse(fileText);
+      expect(parsed).toMatchObject({
+        gate: 'G1',
+        ref: 'HEAD',
+        commit: ctx.headSha,
+        ok: true,
+        exit_code: 0,
+        failed_step: null,
+        node_version: process.version,
+        platform: process.platform,
+      });
+      expect(parsed.tsdown_config).toMatch(/[/\\]repo[/\\]tsdown\.config\.mjs$/);
+      expect(parsed.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(Number.isFinite(Date.parse(parsed.at))).toBe(true);
+      expect(require('node:fs').readdirSync(join(ctx.repo, 'tmp'))).toEqual([]);
+    } finally {
+      rmSync(ctx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('writes fail-closed receipt (ok:false, failed_step:test) when offline test fails', () => {
+    const ctx = runG1WithRepo(['HEAD', '--record', 'out/g1-fail.json', '--json'], { includeConfig: false });
+    try {
+      expect(ctx.r.status).toBe(1);
+      const recordPath = join(ctx.callerDir, 'out/g1-fail.json');
+      expect(existsSync(recordPath)).toBe(true);
+      const parsed = JSON.parse(readFileSync(recordPath, 'utf8'));
+      expect(ctx.r.stdout).toBe(readFileSync(recordPath, 'utf8'));
+      expect(parsed).toMatchObject({
+        gate: 'G1',
+        ref: 'HEAD',
+        commit: ctx.headSha,
+        ok: false,
+        exit_code: 1,
+        failed_step: 'test',
+        tsdown_config: null,
+      });
+    } finally {
+      rmSync(ctx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('archives release tag commit on pass and records checkout failure on missing tag', () => {
+    const okCtx = runG1WithRepo(['v0.131.0', '--record', 'tag-ok.json'], { tag: 'v0.131.0' });
+    try {
+      expect(okCtx.r.status, okCtx.r.stdout + okCtx.r.stderr).toBe(0);
+      const parsed = JSON.parse(readFileSync(join(okCtx.callerDir, 'tag-ok.json'), 'utf8'));
+      expect(parsed).toMatchObject({
+        gate: 'G1',
+        ref: 'v0.131.0',
+        commit: okCtx.headSha,
+        ok: true,
+        exit_code: 0,
+        failed_step: null,
+      });
+    } finally {
+      rmSync(okCtx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+
+    const badCtx = runG1WithRepo(['v9.9.9-missing', '--record', 'tag-miss.json', '--json']);
+    try {
+      expect(badCtx.r.status).toBe(1);
+      const parsed = JSON.parse(readFileSync(join(badCtx.callerDir, 'tag-miss.json'), 'utf8'));
+      expect(parsed).toMatchObject({
+        gate: 'G1',
+        ref: 'v9.9.9-missing',
+        commit: null,
+        ok: false,
+        exit_code: 1,
+        failed_step: 'checkout',
+      });
+    } finally {
+      rmSync(badCtx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+});

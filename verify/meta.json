@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/offline-gate.sh",
-      "sha256": "3e63ff9ffca30ba55768cdc146abd25509492e85c8fcf40caec3d694b8f97808",
+      "sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
       "role": "gate"
     },
     {
@@ -1830,6 +1830,14 @@
       "reason": "#420: reuse YGL_UNIT_RESULT_FILE from test:unit in readme:verify count gate instead of running full vitest twice",
       "actor": "longxiang",
       "at": "2026-12-07T20:55:00.784Z"
+    },
+    {
+      "path": "scripts/offline-gate.sh",
+      "old_sha256": "3e63ff9ffca30ba55768cdc146abd25509492e85c8fcf40caec3d694b8f97808",
+      "new_sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
+      "reason": "G1 --record/--json after merging master@b33f2192",
+      "actor": "longxiang",
+      "at": "2026-12-07T22:37:45.603Z"
     }
   ],
   "kind": "engine",
