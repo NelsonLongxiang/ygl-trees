@@ -37,12 +37,12 @@ export const PACK_CONTRACT_VERSIONS = ["1.1", "1.2", "1.3"] as const;
 export type PackMode = (typeof PACK_MODES)[number];
 
 export const PACK_READONLY_SUBS = ["lint", "inspect", "discover"] as const;
-export const PACK_REGISTRY_SUBS = ["register", "list", "show", "retire"] as const;
+export const PACK_REGISTRY_SUBS = ["register", "list", "show", "resolve", "retire"] as const;
 const PACK_STATES = ["active", "retired"] as const;
 const PACK_SIG_STATUSES = ["unsigned", "verified", "invalid", "untrusted"] as const;
 
-export const USAGE_PACK = "usage: verify pack lint|inspect|discover|register|list|show|retire [<path>|<name@version>] [--dir <dir>]... [--keys <file>] [--require-signed|--allow-unsigned] [--target <kind:ref>] [--scope <s>] [--state active|retired] [--signature-status unsigned|verified] [--tag <axis=val>]... [--note <text>] [--reason <why>] (see ygl-trees verify --help)";
-export const PACK_FLAGS = ["dir", "keys", "require-signed", "target", "scope", "tag", "allow-unsigned", "note", "state", "signature-status", "reason"];
+export const USAGE_PACK = "usage: verify pack lint|inspect|discover|register|list|show|resolve|retire [<path>|<name@version>] [--dir <dir>]... [--keys <file>] [--require-signed|--allow-unsigned] [--manifest <path>] [--target <kind:ref>] [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]... [--scope <s>] [--state active|retired] [--signature-status unsigned|verified] [--tag <axis=val>]... [--note <text>] [--reason <why>] (see ygl-trees verify --help)";
+export const PACK_FLAGS = ["dir", "keys", "require-signed", "target", "scope", "tag", "allow-unsigned", "note", "state", "signature-status", "reason", "manifest", "expect-manifest", "expect-engine", "expect-spec"];
 
 const SUB_FLAGS: Record<string, string[]> = {
   lint: ["keys", "require-signed", "target"],
@@ -51,6 +51,7 @@ const SUB_FLAGS: Record<string, string[]> = {
   register: ["keys", "allow-unsigned", "note"],
   list: ["scope", "state", "signature-status", "tag"],
   show: [],
+  resolve: ["keys", "allow-unsigned", "manifest", "target", "expect-manifest", "expect-engine", "expect-spec"],
   retire: ["reason"],
 };
 
@@ -521,6 +522,23 @@ export function parsePackRef(raw: string): { name: string; version: string } | s
   return { name, version };
 }
 
+export function parseExpectSpecFlags(raw: unknown): Record<string, string> | string {
+  if (raw === undefined) return {};
+  const out: Record<string, string> = {};
+  for (const item of list(raw)) {
+    if (typeof item !== "string" || !item.trim()) return "--expect-spec needs <name>=<64 hex sha256>";
+    const eq = item.indexOf("=");
+    if (eq <= 0 || eq === item.length - 1) return `--expect-spec must be <name>=<64 hex sha256>, got: ${item}`;
+    const name = item.slice(0, eq).trim();
+    const sha = item.slice(eq + 1).trim().toLowerCase();
+    if (!SLUG_RE.test(name)) return `--expect-spec spec name must be a lowercase slug, got: ${name || "(empty)"}`;
+    if (!SHA256_RE.test(sha)) return `--expect-spec sha256 for "${name}" must be 64 hex chars`;
+    if (Object.hasOwn(out, name) && out[name] !== sha) return `conflicting --expect-spec digests for "${name}"`;
+    out[name] = sha;
+  }
+  return out;
+}
+
 /** I/O-free usage check (#175 ordering): runs before any disk or DB access. */
 export function packPreflight(rest: string[], flags: Record<string, any>): string | null {
   const sub = rest[0];
@@ -531,10 +549,20 @@ export function packPreflight(rest: string[], flags: Record<string, any>): strin
   if ((sub === "lint" || sub === "inspect" || sub === "register") && !rest[1]) return `verify pack ${sub} needs <pack-dir|pack.json> — ${USAGE_PACK}`;
   if (flags["require-signed"] !== undefined && flags["require-signed"] !== true) return "--require-signed takes no value";
   if (flags["allow-unsigned"] !== undefined && flags["allow-unsigned"] !== true) return "--allow-unsigned takes no value";
-  for (const k of ["keys", "target", "scope", "note", "state", "signature-status", "reason"]) {
+  for (const k of ["keys", "target", "scope", "note", "state", "signature-status", "reason", "manifest", "expect-manifest", "expect-engine"]) {
     if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
   }
   if (flags.target !== undefined && !TARGET_RE.test(String(flags.target).trim())) return `--target must be <kind>:<ref>`;
+  if (flags["expect-manifest"] !== undefined && !SHA256_RE.test(String(flags["expect-manifest"]).trim().toLowerCase())) {
+    return "--expect-manifest must be 64 hex chars (sha256)";
+  }
+  if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
+    return "--expect-engine must be MAJOR.MINOR.PATCH";
+  }
+  if (flags["expect-spec"] !== undefined) {
+    const parsedSpecs = parseExpectSpecFlags(flags["expect-spec"]);
+    if (typeof parsedSpecs === "string") return parsedSpecs;
+  }
   for (const d of list(flags.dir)) {
     if (typeof d !== "string" || !d.trim()) return "--dir needs a directory path";
   }
@@ -562,6 +590,14 @@ export function packPreflight(rest: string[], flags: Record<string, any>): strin
     if (!rest[1] || rest.length > 2) return `verify pack show needs <name@version> — ${USAGE_PACK}`;
     const parsed = parsePackRef(rest[1]);
     if (typeof parsed === "string") return parsed;
+  }
+  if (sub === "resolve") {
+    if (!rest[1] || rest.length > 2) return `verify pack resolve needs <name@version> — ${USAGE_PACK}`;
+    const parsed = parsePackRef(rest[1]);
+    if (typeof parsed === "string") return parsed;
+    if (flags["allow-unsigned"] !== true && !flags.keys) {
+      return "verify pack resolve requires --keys <signing-keys.json> to verify live key trust (or pass --allow-unsigned for an unsigned local pack)";
+    }
   }
   if (sub === "retire") {
     if (!rest[1] || rest.length > 2) return `verify pack retire needs <name@version> and --reason — ${USAGE_PACK}`;

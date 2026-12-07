@@ -37,7 +37,7 @@ import {
   verifierInstanceCreateBound,
   VerifierPackError,
 } from "../../../research/pipeline/src/verifier-packs";
-import { loadSigningKeyTable } from "./verify-pack";
+import { loadSigningKeyTable, parseExpectSpecFlags } from "./verify-pack";
 import type { SigningKeyTable } from "../../../verify/core/src/signature";
 import { applyVerifierRetention, persistRetentionPlan } from "./verify-lifecycle-fs";
 import { jcsCanonical } from "./jcs";
@@ -57,7 +57,7 @@ const SHOW_RUNS = 20;
 const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner", "apply"];
 const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
 const STATE_FLAGS = ["to", "reason", "owner", "quota"];
-const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine"];
+const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"];
 export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "quota", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
@@ -263,7 +263,7 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
     }
     const requirePack = flags["require-registered-pack"] === true;
     if (!requirePack) {
-      for (const k of ["keys", "allow-unsigned", "expect-manifest", "expect-engine"]) {
+      for (const k of ["keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"]) {
         if (flags[k] !== undefined) return `--${k} only applies with --require-registered-pack`;
       }
     } else {
@@ -279,6 +279,10 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
       }
       if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
         return "--expect-engine must be MAJOR.MINOR.PATCH";
+      }
+      if (flags["expect-spec"] !== undefined) {
+        const parsedSpecs = parseExpectSpecFlags(flags["expect-spec"]);
+        if (typeof parsedSpecs === "string") return parsedSpecs;
       }
     }
     const p = parseCreate(flags);
@@ -413,12 +417,14 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         try { keyTable = loadSigningKeyTable(String(f.keys).trim()); }
         catch (e: any) { bad(ctx, `signing key table error: ${e?.message || e}`); return 1; }
       }
+      const expectedSpecs = parseExpectSpecFlags(f["expect-spec"]) as Record<string, string>;
       return workspaceOrm(env)
         .then((ds) => verifierInstanceCreateBound(ds, input, {
           require_signed: f["allow-unsigned"] !== true,
           key_table: keyTable,
           expected_manifest_sha256: f["expect-manifest"] !== undefined ? String(f["expect-manifest"]).trim().toLowerCase() : undefined,
           expected_engine: f["expect-engine"] !== undefined ? String(f["expect-engine"]).trim() : undefined,
+          expected_spec_digests: Object.keys(expectedSpecs).length ? expectedSpecs : undefined,
           owner_active_quota: quota,
         }))
         .then(async (r): Promise<number> => {

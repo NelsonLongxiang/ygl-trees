@@ -127,7 +127,7 @@ describe("#96 G4 commit-claims", () => {
       expect(JSON.parse(emptyAllowed.stdout)).toMatchObject({ gate: "G4", ok: true, commits: 0, allow_empty: true, misses: [], exempted: [] });
 
       // Invalid ref and non-commit object (tree hash) -> clean rc=2 JSON error
-      const treeHash = git("rev-parse HEAD^{tree}").trim();
+      const treeHash = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" }).trim();
       for (const badRef of ["nonexistent-ref-xyz", treeHash]) {
         const invalid = run(["scripts/commit-claims.mjs", badRef, "--root", root, "--json"]);
         expect(invalid.status, badRef).toBe(2);
