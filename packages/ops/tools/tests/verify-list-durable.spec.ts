@@ -507,4 +507,76 @@ describe('#202 settled() work is bounded by records, not by notifications',()=>{
     expect(row.overall).toBe('PASS');}finally{db.close();}
   }finally{await watcher.close();rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:50});}
  });
+
+ it('sibling watcher open/close does not lose external FAIL-to-PASS rewrites or deletions (#202 darwin FSEvents reschedule)',async()=>{
+  mkdirSync('tmp',{recursive:true});
+  // Part 1 (darwin deterministic): verify that when libuv reschedules the event-loop FSEventStream
+  // on sibling watcher open or close and drops a buffered rewrite/delete, surviving watchers reconcile
+  // the changed/missing record without periodic polling or request-time scans.
+  if(process.platform==='darwin'){
+   const homeA=mkdtempSync(join(process.cwd(),'tmp/durable-sibling-a-'));
+   const homeB=mkdtempSync(join(process.cwd(),'tmp/durable-sibling-b-'));
+   let wA:ReturnType<typeof watchListIndex>|undefined,wB:ReturnType<typeof watchListIndex>|undefined;
+   const cbsA:((event:string,file:string)=>void)[]=[];
+   const watchSpy=vi.mocked(nativeFs.watch).mockImplementation(((dir:any,callback:any)=>{
+    if(String(dir).startsWith(homeA))cbsA.push(callback);
+    return {unref(){},on(){return this;},close(){}};
+   })as any);
+   try{
+    await Promise.all([prepareListIndex(homeA),prepareListIndex(homeB)]);
+    wA=watchListIndex(homeA);
+    const fileA=join(homeA,'verify/reports/external.json');
+    writeFileSync(fileA,JSON.stringify({run_id:'external',spec_id:'watched',overall:'FAIL'}));
+    cbsA[0]('rename','external.json');
+    await wA.settled();
+    let r:any=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));
+    expect(r.body.items[0].overall).toBe('FAIL');
+    // Rewrite without delivering an fs.watch event to wA: alone, wA does NOT poll or scan on request.
+    writeFileSync(fileA,JSON.stringify({run_id:'external',spec_id:'watched',overall:'PASS'}));
+    await wA.settled();
+    r=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));
+    expect(r.body.items[0].overall).toBe('FAIL');
+    // Opening a sibling watcher triggers Darwin stream-reset reconciliation on wA.
+    wB=watchListIndex(homeB);
+    await wA.settled();
+    r=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));
+    expect(r.body.items[0].overall).toBe('PASS');
+    // Delete without delivering an fs.watch event to wA; closing sibling wB reconciles the deletion.
+    rmSync(fileA);
+    await wB.close();wB=undefined;
+    await wA.settled();
+    r=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));
+    expect(r.body.total).toBe(0);
+   }finally{
+    watchSpy.mockRestore();
+    if(wB)await wB.close();
+    if(wA)await wA.close();
+    rmSync(homeA,{recursive:true,force:true,maxRetries:10,retryDelay:50});
+    rmSync(homeB,{recursive:true,force:true,maxRetries:10,retryDelay:50});
+   }
+  }
+  // Part 2 (all platforms, real fs.watch): concurrent sibling close right after FAIL->PASS rewrite.
+  for(let round=0;round<5;round++){
+   const homeA=mkdtempSync(join(process.cwd(),'tmp/durable-real-a-'));
+   const homeB=mkdtempSync(join(process.cwd(),'tmp/durable-real-b-'));
+   let wA:ReturnType<typeof watchListIndex>|undefined,wB:ReturnType<typeof watchListIndex>|undefined;
+   try{
+    await Promise.all([prepareListIndex(homeA),prepareListIndex(homeB)]);
+    const fileA=join(homeA,'verify/reports/external.json');
+    wA=watchListIndex(homeA);
+    wB=watchListIndex(homeB);
+    await new Promise(r=>setTimeout(r,60));
+    writeFileSync(fileA,JSON.stringify({run_id:'external',spec_id:'watched',overall:'FAIL'}));
+    await vi.waitFor(async()=>{await wA!.settled();const r:any=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));expect(r.body.total).toBe(1);},{timeout:3000,interval:20});
+    writeFileSync(fileA,JSON.stringify({run_id:'external',spec_id:'watched',overall:'PASS'}));
+    await wB.close();wB=undefined;
+    await vi.waitFor(async()=>{await wA!.settled();const r:any=await handleVerifyApi({home:homeA}as any,'GET',new URL('http://local/api/verify/reports?spec=watched'));expect(r.body.items[0].overall).toBe('PASS');},{timeout:3000,interval:20});
+   }finally{
+    if(wB)await wB.close();
+    if(wA)await wA.close();
+    rmSync(homeA,{recursive:true,force:true,maxRetries:10,retryDelay:50});
+    rmSync(homeB,{recursive:true,force:true,maxRetries:10,retryDelay:50});
+   }
+  }
+ });
 });

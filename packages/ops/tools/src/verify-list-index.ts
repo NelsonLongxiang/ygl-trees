@@ -8,6 +8,11 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { ReportRow, ArchiveRow } from "./verify-web";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const unsettled = new Map<string, Set<Map<string, unknown>>>();
+// #202: on macOS, libuv shares one FSEventStream per event loop and restarts it with
+// kFSEventStreamEventIdSinceNow whenever any fs.watch handle opens or closes, discarding
+// buffered events for sibling watchers in the same loop. Reconcile surviving watchers on
+// sibling open/close without adding any periodic polling or request-time scan.
+const darwinWatchers = new Set<() => void>();
 const text = (v: unknown, n = 1024) => String(v ?? "").slice(0, n);
 export const listIndexPath = (root: string) => join(root, ".list-index.sqlite");
 function open(root: string) {
@@ -188,11 +193,37 @@ export function watchListIndex(home:string) {
       if(faults.get(record)===pending)faults.delete(record);
     }).catch(e=>{if(faults.get(record)===pending)faults.set(record,e);});
   };
+  let resyncQueued=false;
+  const resyncOnce=()=>{
+    if(closed||resyncQueued)return;
+    resyncQueued=true;
+    chain=chain.then(async()=>{
+      resyncQueued=false;
+      if(closed)return;
+      const db=open(root);let indexed:Map<string,string>;
+      try{indexed=new Map<string,string>((db.prepare("SELECT kind,id,stamp FROM files").all() as any[]).map((r)=>[r.kind+"/"+r.id,r.stamp]));}finally{db.close();}
+      for(const kind of ["reports","archives"]){
+        const names=(await readdir(join(root,kind))).filter(f=>f.endsWith(".json")&&ID.test(f.slice(0,-5)));
+        if(closed)return;
+        const seen=new Set<string>();
+        for(const f of names){
+          const id=f.slice(0,-5);seen.add(id);
+          const stamp=await fileStamp(join(root,kind,f));if(closed)return;
+          if(indexed.get(kind+"/"+id)!==stamp)enqueue(kind,f);
+        }
+        for(const [k,stamp] of indexed){
+          if(k.startsWith(kind+"/")&&stamp!=="missing"&&!seen.has(k.slice(kind.length+1)))enqueue(kind,k.slice(kind.length+1)+".json");
+        }
+      }
+    }).catch(e=>{if(!closed)fault=e;});
+  };
+  const notifyDarwinReset=()=>{if(process.platform!=="darwin")return;for(const fn of darwinWatchers)if(fn!==resyncOnce)fn();};
   for(const kind of ["reports","archives"]){mkdirSync(join(root,kind),{recursive:true});const w=watch(join(root,kind),(_event,file)=>enqueue(kind,file?.toString()??null));w.unref();w.on("error",e=>{fault=e;});watchers.push(w);}
+  if(process.platform==="darwin"){notifyDarwinReset();darwinWatchers.add(resyncOnce);}
   return { async settled(){
     await new Promise<void>(r=>setImmediate(r));
     let pending;do{pending=chain;await pending;await new Promise<void>(r=>setImmediate(r));}while(pending!==chain);
     if(fault)throw fault;
     if(faults.size)throw faults.values().next().value;
-  }, async close(){closed=true;for(const w of watchers)w.close();await chain;owners!.delete(faults);if(!owners!.size)unsettled.delete(key);} };
+  }, async close(){closed=true;darwinWatchers.delete(resyncOnce);for(const w of watchers)w.close();notifyDarwinReset();await chain;owners!.delete(faults);if(!owners!.size)unsettled.delete(key);} };
 }
