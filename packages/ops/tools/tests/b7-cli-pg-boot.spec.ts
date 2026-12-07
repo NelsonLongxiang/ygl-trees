@@ -51,6 +51,25 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(home)).toBe(false);
   });
 
+  it("W1-R1: research query done enters PG business path (session gate + PG failure, no SQLite fallback)", () => {
+    const noSessHome = join(HOME, "qdone-no-sess");
+    const rNoSess = run(["research", "query", "done", "q-123", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    const connHome = join(HOME, "qdone-pg-conn");
+    const rConn = run(["research", "query", "done", "q-123", "--json"], {
+      YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "w1-r1", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rConn.rc, rConn.raw).toBe(1);
+    expect(JSON.parse(rConn.out).error).not.toContain("needs the SQLite workspace face");
+    expect(rConn.raw).not.toContain("secret");
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("W1-K1: task add/list/status/cancel/assign enter PG path; --node and stale stay rc2 before connection", () => {
     const nodeRefused = run(["task", "add", "linked", "--node", "t/k", "--json"], {
       YGL_HOME: join(HOME, "task-node"), YGL_DB_URL: PG, YGL_SESSION: "w1-k1", YGL_NO_UPDATE_CHECK: "1",

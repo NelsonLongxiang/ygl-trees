@@ -12,7 +12,7 @@ import { validateScope } from "../../../core/text/src/scope";
 
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { resolveProject, ambiguousProject, projectSample, projectCount, currentSelectionVia, selectionChangeWarning, idNotFound, ownerProjectName } from "../../../core/database/src/selection";
-import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
+import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
 import { run as runPredictions } from "./predict-cmds";
 import { configGet, configGetNumber } from "../../../core/database/src/config";
 // 0.91a: bare claim.eval INSERTs gain bus emission — static import per
@@ -405,21 +405,18 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: research query done <queryId>");
         return 2;
       }
-      {
-        const q = store.db.get("SELECT project_id FROM queries WHERE id=?", [rest[1]]) as any;
-        if (!q || q.project_id !== project.id) {
-          bad(ctx, idNotFound(env.db, "queries", rest[1], "query"));
-          return 1;
-        }
-      }
-      await env.asyncStore.queryDone(rest[1]);
-      // #78：--json 只输出一个 JSON 对象（Agent API 契约：写=单对象）
-      if (ctx.json) {
-        emitJson(ctx, { id: rest[1], status: "done" });
-      } else {
-        ok(ctx, `query marked done: ${rest[1]}`);
-      }
-      return 0;
+      return workspaceOrm(env)
+        .then((ds) => writes_queryDone(ds, project.id, rest[1]))
+        .then((r): number => {
+          // #78：--json 只输出一个 JSON 对象（Agent API 契约：写=单对象）
+          if (ctx.json) {
+            emitJson(ctx, { id: r.id, status: r.status });
+          } else {
+            ok(ctx, `query marked done: ${r.id}`);
+          }
+          return 0;
+        })
+        .catch((e: any): number => reportFailure(env, writeError(env, e)));
     }
   }
 

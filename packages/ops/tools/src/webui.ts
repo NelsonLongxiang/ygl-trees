@@ -417,7 +417,18 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
   }
 
   const listWatch = watchListIndex(env.home);
-  const listReady = requests.run(() => prepareListIndex(env.home).then(() => listWatch.settled()));
+  // #298: keep the two readiness stages observable on their own. #298 could not attribute a slow `list-ready`
+  // to either stage because the combined promise reported one number; the stages are recorded here as they run,
+  // so a test can read both from the same run without re-running (and without pre-warming) either of them.
+  const listStageMs: { prepare?: number; watchSettled?: number } = {};
+  const listReady = requests.run(async () => {
+    const prepareStarted = performance.now();
+    await prepareListIndex(env.home);
+    listStageMs.prepare = Math.round(performance.now() - prepareStarted);
+    const watchStarted = performance.now();
+    await listWatch.settled();
+    listStageMs.watchSettled = Math.round(performance.now() - watchStarted);
+  });
   // Keep initialization failures observable without an unhandled rejection before the first request.
   listReady.catch(() => {});
   const handleRequest = async (req: any, res: any) => {
@@ -747,7 +758,7 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
   server.close = (callback?: (error?: Error) => void) => {
     void closeAsync().then(() => callback?.(), error => callback?.(error)); return server;
   };
-  Object.assign(server, { verifyListReady: listReady, closeAsync, closeLive: dropLive, isStopping: () => stopping,
+  Object.assign(server, { verifyListReady: listReady, listReadyStages: listStageMs, closeAsync, closeLive: dropLive, isStopping: () => stopping,
     runBackground: (work: () => Promise<void>) => stopping ? Promise.resolve() : requests.run(work),
     ownBackground: (resource: Parameters<InvocationOwner["own"]>[0]) => requests.own(resource) });
 

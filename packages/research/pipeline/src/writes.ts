@@ -759,6 +759,49 @@ export async function queryAttach(
   });
 }
 
+/** #176 W1-R1: mark a project-scoped research query done inside a transaction on both SQLite and PG. */
+export async function queryDone(
+  ds: DataSource,
+  projectId: string,
+  queryId: string
+): Promise<{ id: string; status: "done" }> {
+  return runTx(ds, async (mgr) => {
+    if (ormDialect(mgr) === "postgres") {
+      await requirePgColumns(mgr, {
+        queries: ["id", "project_id", "status"],
+        projects: ["id", "name", "status"],
+      });
+      await assertPgWriteTarget(mgr);
+      await assertPgProjectWritable(mgr, projectId);
+      const rows = await mgr.query(
+        "SELECT id,status FROM queries WHERE id=$1 AND project_id=$2 FOR UPDATE",
+        [queryId, projectId]
+      );
+      if (!rows.length) {
+        const owner = await mgr.query(
+          "SELECT p.name FROM queries q JOIN projects p ON p.id=q.project_id WHERE q.id=$1 LIMIT 1",
+          [queryId]
+        );
+        const hint = owner[0]?.name ? `  (it belongs to project '${owner[0].name}' — use -p ${owner[0].name})` : "";
+        throw new PgWriteError(`query not found: ${queryId}${hint}`);
+      }
+      await mgr.query("UPDATE queries SET status='done' WHERE id=$1 AND project_id=$2", [queryId, projectId]);
+      return { id: queryId, status: "done" as const };
+    }
+    const q = await mgr.findOne(Query, { where: { id: queryId } });
+    if (!q || q.projectId !== projectId) {
+      let hint = "";
+      if (q && q.projectId !== projectId) {
+        const owner = await mgr.query("SELECT name FROM projects WHERE id=? LIMIT 1", [q.projectId]);
+        if (owner[0]?.name) hint = `  (it belongs to project '${owner[0].name}' — use -p ${owner[0].name})`;
+      }
+      throw new Error(`query not found: ${queryId}${hint}`);
+    }
+    await mgr.update(Query, { id: queryId, projectId }, { status: "done" });
+    return { id: queryId, status: "done" as const };
+  });
+}
+
 export class PgWriteError extends PgCapabilityError {}
 
 async function assertPgSearch(mgr: EntityManager, table: "sources" | "evidence"): Promise<void> {
