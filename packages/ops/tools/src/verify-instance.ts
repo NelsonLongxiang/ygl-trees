@@ -52,13 +52,15 @@ const TARGET_RE = /^[a-z][a-z0-9-]{0,31}:\S+$/;
 const PARAM_KEY_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
 const SCHEDULE_RE = /^(manual|on-push|every:[1-9]\d{0,5}m)$/;
 const STATES: readonly string[] = LIFECYCLE_STATES;
+/** #205 S5: the closed set of instance kinds a row can carry — 'pack' (registry-bound) or 'legacy-repo' (S1 bridge). */
+const INSTANCE_KINDS: readonly string[] = ["pack", "legacy-repo"];
 const SHOW_RUNS = 20;
 /** Flags `verify instance` accepts (verify-cmds ACTION_FLAGS reads this list — one source). */
 const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner", "apply"];
 const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
 const STATE_FLAGS = ["to", "reason", "owner", "quota"];
 const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"];
-export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "quota", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
+export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -226,7 +228,7 @@ const fileSha = (p: string): string => (p && existsSync(p) ? createHash("sha256"
 /** Which instance flags each subcommand reads; any other instance flag is a usage error, not silently ignored. */
 const SUB_FLAGS: Record<string, string[]> = {
   create: ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota", ...CREATE_PACK_FLAGS],
-  list: ["owner", "state", "pack", "scope"],
+  list: ["owner", "state", "pack", "scope", "kind"],
   show: [],
   retire: ["reason"],
   state: STATE_FLAGS,
@@ -289,11 +291,14 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
     return typeof p === "string" ? p : null;
   }
   if (sub === "list") {
-    for (const k of ["owner", "state", "pack", "scope"]) {
+    for (const k of ["owner", "state", "pack", "scope", "kind"]) {
       const v = flags[k];
       if (v === undefined) continue;
       if (typeof v !== "string" || !v.trim()) return `--${k} needs a value`;
       if (k === "state" && !STATES.includes(v)) return `--state must be one of ${STATES.join("|")}, got: ${v}`;
+      // #205 S5: kind is a closed set (registry rows are 'pack', the S1 bridge rows are 'legacy-repo');
+      // reject anything else instead of silently matching nothing.
+      if (k === "kind" && !INSTANCE_KINDS.includes(v)) return `--kind must be one of ${INSTANCE_KINDS.join("|")}, got: ${v}`;
     }
     return null;
   }
@@ -452,7 +457,7 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
   if (sub === "list") {
     const scope = args.flags?.scope === undefined ? null : String(args.flags.scope).trim();
     const where: string[] = [], params: string[] = [];
-    for (const [k, col] of [["owner", "i.owner"], ["state", "i.state"], ["pack", "i.pack"]] as const) {
+    for (const [k, col] of [["owner", "i.owner"], ["state", "i.state"], ["pack", "i.pack"], ["kind", "i.kind"]] as const) {
       if (args.flags?.[k] !== undefined) { where.push(`${col}=?`); params.push(String(args.flags[k]).trim()); }
     }
     return queryRows(env, `${SELECT_INSTANCE}${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY i.created, i.id`, params)
