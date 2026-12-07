@@ -112,9 +112,9 @@ export class AsyncTreeStore {
   private readonly sync: TreeStore;
   private readonly adb: AsyncDb;
 
-  constructor(db: DB) {
+  constructor(db: DB, adb?: AsyncDb) {
     this.sync = new TreeStore(db);
-    this.adb = getAsyncDb(db);
+    this.adb = adb ?? getAsyncDb(db);
   }
 
   /** Release the PG connection (no-op on SQLite). The CLI process cannot exit while it is open. */
@@ -369,6 +369,27 @@ export class AsyncTreeStore {
 
   async exportTree(treeId: string): Promise<unknown> {
     this.guard(); return this.sync.exportTree(treeId);
+  }
+
+  /** #176 W1-T5: tree-scoped node growth timeline (read-only on both SQLite and PG). */
+  async nodeTimeline(treeId: string, limit = 30): Promise<Row[]> {
+    if (this.pg) {
+      return this.adb.all(
+        `SELECT e.ts, e.kind, e.payload FROM events e
+          WHERE e.entity = 'node'
+            AND e.entity_id IN (SELECT id FROM nodes WHERE tree_id = ?)
+          ORDER BY e.ts DESC, e.seq DESC NULLS LAST, e.id DESC LIMIT ?`,
+        [treeId, limit]
+      );
+    }
+    this.guard();
+    return this.sync.db.all(
+      `SELECT e.ts, e.kind, e.payload FROM events e
+        WHERE e.entity = 'node'
+          AND e.entity_id IN (SELECT id FROM nodes WHERE tree_id = ?)
+        ORDER BY e.ts DESC, e.seq DESC, e.id DESC LIMIT ?`,
+      [treeId, limit]
+    );
   }
 
   // ================================================================ raw async (for new code)

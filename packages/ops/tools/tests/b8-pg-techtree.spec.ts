@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { assertNoPgPassword } from "./fixtures/pg-output-guard";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -150,18 +150,49 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     both(["node", "ready", "--all"]);
   }, 300000);
 
-  it("faces outside T1–T4a stay refused on PG with rc 2: --eval, cond --due, unopened commands, --global", () => {
+  it("W1-T5: node timeline matches SQLite projection on PG, scopes to tree, and stays strictly read-only", async () => {
+    const { Client } = require("pg");
+    const c = new Client({ connectionString: target }); await c.connect();
+    try {
+      const beforeEvents = (await c.query("SELECT count(*)::int AS n FROM events")).rows[0].n;
+      const beforeMeta = (await c.query("SELECT key, value FROM meta ORDER BY key")).rows;
+      const sqlR = cli("sqlite", ["node", "timeline", "--json"]);
+      const pgR = cli("pg", ["node", "timeline", "--json"]);
+      expect(sqlR.rc, sqlR.text).toBe(0);
+      expect(pgR.rc, pgR.text).toBe(0);
+      const sqlRows = JSON.parse(sqlR.out) as Array<Record<string, any>>;
+      const pgRows = JSON.parse(pgR.out) as Array<Record<string, any>>;
+      expect(pgRows.length).toBeGreaterThan(0);
+      expect(pgRows.map(({ kind, key }) => ({ kind, key }))).toEqual(sqlRows.map(({ kind, key }) => ({ kind, key })));
+      expect((await c.query("SELECT count(*)::int AS n FROM events")).rows[0].n).toBe(beforeEvents);
+      expect((await c.query("SELECT key, value FROM meta ORDER BY key")).rows).toEqual(beforeMeta);
+      expect(readdirSync(pgHome)).toEqual(["pg-binding.json"]);
+
+      // Read-only binding guard (kills moving timeline into PG_TECHTREE_WRITES):
+      // running against a fresh unbound home must NOT write pg-binding.json or touch meta.
+      const unboundHome = join(dir, "pg-unbound-timeline");
+      const unboundR = spawnSync(process.execPath, [BIN, "node", "timeline", "--json"], {
+        cwd: ROOT, encoding: "utf8", timeout: 30000,
+        env: { ...cleanEnv(), YGL_HOME: unboundHome, YGL_DB_URL: target, YGL_SESSION: "b8-tree", YGL_NO_UPDATE_CHECK: "1" },
+      });
+      expect(unboundR.signal).toBeNull();
+      assertNoPgPassword((unboundR.stdout || "") + (unboundR.stderr || ""), adminUrl);
+      expect(unboundR.status, (unboundR.stdout || "") + (unboundR.stderr || "")).toBe(0);
+      expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
+      expect((await c.query("SELECT key, value FROM meta ORDER BY key")).rows).toEqual(beforeMeta);
+    } finally { await c.end(); }
+  }, 60000);
+
+  it("faces outside T1–T5 stay refused on PG with rc 2: --eval, cond --due, node search, --global", () => {
     const evalR = cli("pg", ["node", "can", "B", "--eval", "--json"]);
     expect(evalR.rc).toBe(2);
     expect(JSON.parse(evalR.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
     const due = cli("pg", ["node", "cond", "--due", "--json"]);
     expect(due.rc).toBe(2);
     expect(JSON.parse(due.out).error).toMatch(/cond --due needs the SQLite workspace face/);
-    for (const args of [["node", "search", "q", "--json"], ["node", "timeline", "--json"]]) {
-      const other = cli("pg", args);
-      expect(other.rc, other.text).toBe(2);
-      expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import \(no --eval, no cond --due, no search\/timeline\)/);
-    }
+    const other = cli("pg", ["node", "search", "q", "--json"]);
+    expect(other.rc, other.text).toBe(2);
+    expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no cond --due, no search\)/);
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
   });
 
