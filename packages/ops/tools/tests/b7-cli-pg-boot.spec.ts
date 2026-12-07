@@ -39,7 +39,6 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
   });
 
   it.each([
-    { action: "timeline", args: [] },
     { action: "search", args: ["fixture"] },
   ])("W1: node $action is refused before workspace setup on PG", ({ action, args }) => {
     const home = join(HOME, "refused-" + action);
@@ -63,6 +62,25 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     const connHome = join(HOME, "qdone-pg-conn");
     const rConn = run(["research", "query", "done", "q-123", "--json"], {
       YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "w1-r1", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rConn.rc, rConn.raw).toBe(1);
+    expect(JSON.parse(rConn.out).error).not.toContain("needs the SQLite workspace face");
+    expect(rConn.raw).not.toContain("secret");
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
+  it("W1-T5: node timeline enters PG business path (session gate + PG failure, no SQLite fallback)", () => {
+    const noSessHome = join(HOME, "timeline-no-sess");
+    const rNoSess = run(["node", "timeline", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    const connHome = join(HOME, "timeline-pg-conn");
+    const rConn = run(["node", "timeline", "--json"], {
+      YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "w1-t5", YGL_NO_UPDATE_CHECK: "1",
     });
     expect(rConn.rc, rConn.raw).toBe(1);
     expect(JSON.parse(rConn.out).error).not.toContain("needs the SQLite workspace face");

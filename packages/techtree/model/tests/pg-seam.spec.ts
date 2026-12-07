@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { importTree, isDomainError, pgPlaceholders, withoutSearchCols } from "../src/writes";
+import { AsyncTreeStore } from "../src/async-store";
+import { runWith } from "../src/cmds";
+import { DB } from "../../../core/database/src/db";
+import { PgAsyncDb } from "../../../core/database/src/asyncdb";
+import { pgFailure } from "../../../core/database/src/pg-workspace";
 
 describe("#176 W1-T1 pgPlaceholders", () => {
   it.each([
@@ -50,18 +55,18 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       return { rc: r.status, out: r.stdout || "", text: (r.stdout || "") + (r.stderr || "") };
     } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   };
-  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"], ["node", "import", "--file", "x.json"]])(
+  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"], ["node", "import", "--file", "x.json"], ["node", "timeline"]])(
     "opened face %s %s reaches PG (rc 1 masked failure, not the rc 2 refusal)", (...args) => {
       const r = run(args);
       expect(r.rc, r.text).toBe(1);
       expect(JSON.parse(r.out).error).not.toMatch(/needs the SQLite workspace face/);
       expect(r.text).not.toMatch(/127\.0\.0\.1:1/);
     }, 60_000);
-  it.each([["node", "search", "q"], ["node", "timeline"]])(
-    "face outside W1-T4b %s %s is refused with rc 2", (...args) => {
+  it.each([["node", "search", "q"]])(
+    "face outside W1-T5 %s %s is refused with rc 2", (...args) => {
       const r = run(args);
       expect(r.rc).toBe(2);
-      expect(JSON.parse(r.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path/);
+      expect(JSON.parse(r.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no cond --due, no search\)/);
     }, 60_000);
   it.each([["node", "can", "a", "--eval"], ["node", "ready", "--eval"], ["node", "cond", "--due"]])(
     "%s %s %s: decision-model and cross-tree sweeps stay rc2 on PG before any connection", (...args) => {
@@ -122,3 +127,135 @@ describe("#176 W1-T4b importTree and the search columns per dialect", () => {
     expect(fts[0].params[1]).toBe("a")
   })
 })
+
+describe("#176 W1-T5 AsyncTreeStore.nodeTimeline (SQLite + PG dialect)", () => {
+  it("SQLite: scopes events to the target tree, orders newest first with seq/id tie-break, defaults to limit 30, and returns [] for empty tree", async () => {
+    const db = new DB(":memory:");
+    try {
+      db.run("INSERT INTO trees(id,name,note,created) VALUES(?,?,?,?)", ["t1", "alpha", "", "2026-01-01T00:00:00Z"]);
+      db.run("INSERT INTO trees(id,name,note,created) VALUES(?,?,?,?)", ["t2", "beta", "", "2026-01-01T00:00:00Z"]);
+      db.run("INSERT INTO trees(id,name,note,created) VALUES(?,?,?,?)", ["t3", "empty", "", "2026-01-01T00:00:00Z"]);
+      db.run("INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)", ["n1", "t1", "a", "Node A", "tech", 1, 0, "", "{}", "", "2026-01-01T00:00:00Z"]);
+      db.run("INSERT INTO nodes(id,tree_id,key,name,kind,tier,cost,cost_unit,payload,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)", ["n2", "t2", "b", "Node B", "tech", 1, 0, "", "{}", "", "2026-01-01T00:00:00Z"]);
+      for (let i = 1; i <= 33; i++) {
+        const sec = String(i).padStart(2, "0");
+        db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+          [`e${sec}`, `2026-01-01T00:00:${sec}Z`, "cli", `node.ev${sec}`, "node", "n1", JSON.stringify({ key: "a", n: i }), "info", i]);
+      }
+      // Two events sharing the exact same millisecond timestamp — insert higher seq FIRST so insertion order disagrees with seq DESC.
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e99", "2026-01-01T00:01:00Z", "cli", "node.tie-high", "node", "n1", JSON.stringify({ key: "a" }), "info", 102]);
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e98", "2026-01-01T00:01:00Z", "cli", "node.tie-low", "node", "n1", JSON.stringify({ key: "a" }), "info", 101]);
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e-other", "2026-01-01T00:02:00Z", "cli", "node.add", "node", "n2", JSON.stringify({ key: "b", name: "Node B" }), "info", 200]);
+      db.run("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level,seq) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["e-tree", "2026-01-01T00:03:00Z", "cli", "tree.use", "tree", "t1", JSON.stringify({ name: "alpha" }), "info", 201]);
+
+      const store = new AsyncTreeStore(db);
+      const rows = await store.nodeTimeline("t1");
+      expect(rows).toHaveLength(30);
+      expect(rows[0].kind).toBe("node.tie-high");
+      expect(rows[1].kind).toBe("node.tie-low");
+      expect(rows[2].kind).toBe("node.ev33");
+      expect(rows[29].kind).toBe("node.ev06");
+      expect(await store.nodeTimeline("t1", 1)).toHaveLength(1);
+      expect(await store.nodeTimeline("t3")).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("PG dialect: issues read-only $1/$2 query ordered by ts DESC, seq DESC NULLS LAST, id DESC with default limit 30 and zero rowid/writes", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const fakeRows = [
+      { ts: "2026-01-01T00:00:02Z", kind: "node.unlock", payload: JSON.stringify({ key: "a" }) },
+      { ts: "2026-01-01T00:00:01Z", kind: "node.add", payload: JSON.stringify({ key: "a", name: "Node A" }) },
+    ];
+    const adb = new PgAsyncDb("postgres://u:p@127.0.0.1:5432/ygl", () => ({
+      connect: async () => {},
+      end: async () => {},
+      query: async (sql: string, params: unknown[] = []) => {
+        queries.push({ sql, params });
+        return { rows: fakeRows };
+      },
+    }));
+    try {
+      const store = new AsyncTreeStore(null as any, adb);
+      const rows = await store.nodeTimeline("t1");
+      expect(rows).toEqual(fakeRows);
+      expect(queries).toHaveLength(1);
+      const { sql, params } = queries[0];
+      expect(sql).not.toContain("?");
+      expect(sql).not.toMatch(/\browid\b/i);
+      expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
+      expect(sql).toContain("e.entity = 'node'");
+      expect(sql).toContain("WHERE tree_id = $1");
+      expect(sql).toContain("ORDER BY e.ts DESC, e.seq DESC NULLS LAST, e.id DESC LIMIT $2");
+      expect(params).toEqual(["t1", 30]);
+      await store.nodeTimeline("t1", 5);
+      expect(queries[1].params).toEqual(["t1", 5]);
+    } finally {
+      await adb.close();
+    }
+  });
+
+  it("cmds.ts node timeline catch masks PG query failures with pgFailure(), returns rc 1, and does not swallow as []", async () => {
+    const adb = new PgAsyncDb("postgres://u:secret-pw@127.0.0.1:5432/ygl", () => ({
+      connect: async () => {},
+      end: async () => {},
+      query: async (sql: string) => {
+        if (/FROM trees\b/i.test(sql)) return { rows: [{ id: "t1", name: "alpha", note: "", created: "2026-01-01T00:00:00Z" }] };
+        if (/FROM events e\b/i.test(sql)) throw new Error("connect ECONNREFUSED postgres://u:secret-pw@127.0.0.1:5432/ygl");
+        return { rows: [] };
+      },
+    }));
+    try {
+      const store = new AsyncTreeStore(null as any, adb);
+      const emitted: unknown[] = [];
+      const errors: string[] = [];
+      const rc = await runWith(
+        {
+          ctx: { json: true, color: false, quiet: false, emitJson: (p) => emitted.push(p), failJson: (m) => errors.push(m) },
+          db: null,
+          group: "node",
+          pgUrl: "postgres://u:secret-pw@127.0.0.1:5432/ygl",
+          args: { _: ["node", "timeline"], flags: { t: "alpha" } },
+        } as any,
+        store,
+        "timeline",
+        [],
+        { _: ["node", "timeline"], flags: { t: "alpha" } },
+      );
+      expect(rc).toBe(1);
+      expect(emitted).toEqual([]);
+      expect(errors).toEqual([pgFailure()]);
+      expect(errors[0]).not.toContain("secret-pw");
+      expect(errors[0]).not.toContain("ECONNREFUSED");
+
+      const sqliteEmitted: unknown[] = [];
+      const sqliteErrors: string[] = [];
+      const fakeSqliteStore = {
+        treeResolve: async () => ({ id: "t1", name: "alpha" }),
+        nodeTimeline: async () => { throw new Error("sqlite disk I/O error"); },
+      } as unknown as AsyncTreeStore;
+      const rcSql = await runWith(
+        {
+          ctx: { json: true, color: false, quiet: false, emitJson: (p) => sqliteEmitted.push(p), failJson: (m) => sqliteErrors.push(m) },
+          db: null,
+          group: "node",
+          args: { _: ["node", "timeline"], flags: { t: "alpha" } },
+        } as any,
+        fakeSqliteStore,
+        "timeline",
+        [],
+        { _: ["node", "timeline"], flags: { t: "alpha" } },
+      );
+      expect(rcSql).toBe(1);
+      expect(sqliteEmitted).toEqual([]);
+      expect(sqliteErrors).toEqual(["sqlite disk I/O error"]);
+    } finally {
+      await adb.close();
+    }
+  });
+});

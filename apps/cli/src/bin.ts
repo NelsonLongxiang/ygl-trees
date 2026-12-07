@@ -571,7 +571,8 @@ export async function main(argv: string[]): Promise<number> {
   const PG_TECHTREE_WRITES = ["add", "link", "unlink", "rm", "move", "index", "validate", "unlock", "lock", "import"];
   // #176 W1-T3: + state and queries — cond add/rm/list, unlock/lock, can/ready/path, parents/children/ancestors/descendants.
   // #176 W1-T4a: + export (one read-only snapshot of the tree definition).
-  const PG_TECHTREE_READS = ["list", "show", "can", "ready", "path", "parents", "children", "ancestors", "descendants", "export", "cond"];
+  // #176 W1-T5: + timeline (read-only per-tree node event projection).
+  const PG_TECHTREE_READS = ["list", "show", "can", "ready", "path", "parents", "children", "ancestors", "descendants", "export", "cond", "timeline"];
   const PG_TECHTREE_COND_WRITE = group === "node" && action === "cond" && ["add", "rm", "remove"].includes(args._[2] || "");
   const PG_TECHTREE = (group === "tree" && ["new", "list", "show", "use"].includes(action || "")) || (group === "node" && (action === undefined || [...PG_TECHTREE_READS, ...PG_TECHTREE_WRITES].includes(action)));
   // #205 S2/S4: central PG verifier registry, pack registry, and lease fencing (S1 import-latest stays SQLite-only).
@@ -592,7 +593,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import (no --eval, no cond --due, no search/timeline) | task add/list/doing/done/todo/reopen/cancel/assign (no --node, no stale) | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign (no --node, no stale) | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | verify instance create/list/show/retire/state/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
