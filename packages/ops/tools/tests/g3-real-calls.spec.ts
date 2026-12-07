@@ -15,6 +15,15 @@ const DOC = join(REPO, "docs", "reviews", "real-calls.md");
 const run = () => spawnSync(NODE, ["scripts/real-calls.mjs"], { encoding: "utf8", timeout: 60_000, cwd: REPO });
 const original = readFileSync(DOC, "utf8");
 let scratch: string | undefined;
+// 单条反例只许触发它自己那一类：比对完整的 kind 列表，别的检查不能替它判红
+function kinds() {
+  const r = spawnSync(NODE, ["scripts/real-calls.mjs", "--check", "--json"], { encoding: "utf8", timeout: 60_000, cwd: REPO });
+  expect(r.status, String(r.stderr)).toBe(1);
+  return (JSON.parse(String(r.stdout)).findings as { kind: string }[]).map((f) => f.kind);
+}
+const entry = (title: string, roundTrip: string, disproof: string) =>
+  ["", `### 反例：${title}`, "", "- **判据**：工具返回请求的项目。", "- **工具**：mcp__ygl__trees {domain:\"agent\",action:\"brief\"}",
+    `- **往返**：${roundTrip}`, "- **rc**：0", `- **反证**：${disproof}`, ""].join("\n");
 
 function withDoc(body: string) {
   writeFileSync(DOC, original + "\n" + body);
@@ -32,12 +41,19 @@ describe("#96 G3 real-calls", () => {
     expect(String(r.stdout)).toMatch(/registered judgements/);
   });
 
-  it("rejects a judgement that offers tools/list as its round trip → rc1", () => {
-    withDoc(["", "### 反例：只列工具", "", "- **判据**：工具存在。", "- **工具**：mcp__ygl__trees",
-      "- **往返**：tools/list 里有它。", "- **rc**：0", "- **反证**：无", ""].join("\n"));
-    const r = run();
-    expect(r.status).toBe(1);
-    expect(String(r.stderr)).toMatch(/tool-list-only|unfalsifiable/);
+  it("rejects a judgement that offers tools/list as its round trip → only tool-list-only", () => {
+    withDoc(entry("只列工具", "tools/list 里有它。", "若调用时报未知工具则不成立。"));
+    expect(kinds()).toEqual(["tool-list-only"]);
+  });
+
+  it("rejects a judgement whose disproof says none → only unfalsifiable", () => {
+    withDoc(entry("反证写无", "返回 {\"current_project\":\"demo\"}。", "无"));
+    expect(kinds()).toEqual(["unfalsifiable"]);
+  });
+
+  it("rejects hedged wording in place of a response → only hedged", () => {
+    withDoc(entry("凭记忆转述", "按文档会返回所请求的项目。", "若返回别的项目则不成立。"));
+    expect(kinds()).toEqual(["hedged"]);
   });
 
   it("rejects a judgement missing required fields → rc1", () => {

@@ -36,3 +36,4 @@ kind: 参考
 - **变异**：M1b 删 rc 校验行 → 1 failed；M2 宽匹配 `/例[:：]|示例/` → 3 failed。
 - **复现**：改后 `npx vitest run packages/ops/tools/tests/g3-real-calls.spec.ts`。
 - **教训**：rc 用例首版没钉住（同触发 `hedged`，删检查仍绿）；收窄到只触发 bad-rc 后才 KILLED。回退后仍绿 = 没钉住。
+- **补钉**：`tool-list-only`、`unfalsifiable`、`hedged` 各一条单类反例，断言 kind 列表；逐条删对应检查均判红。
