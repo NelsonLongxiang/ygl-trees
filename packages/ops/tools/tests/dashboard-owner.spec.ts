@@ -40,6 +40,14 @@ async function fixture() {
   server.on("request", () => trace("request-received"));
   cleanups.push(() => new Promise<void>(resolve => { (server as any).closeLive?.(); server.close(() => resolve()); }));
   await phase("list-ready", (server as any).verifyListReady);
+  // #298 缺口 A: the combined `list-ready` waited on one promise and reported one elapsed, so a slow run could
+  // not be attributed to index preparation or to watcher settlement. The server records both stages as it runs
+  // them; read them here from the SAME run, without re-running either stage (re-running would pre-warm the caches
+  // and make the combined number meaningless).
+  {
+    const stages = (server as any).listReadyStages ?? {};
+    trace("list-ready-split prepare=" + (stages.prepare ?? -1) + "ms watchSettled=" + (stages.watchSettled ?? -1) + "ms");
+  }
   await phase("listening", new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); }));
   const address = server.address() as any; return { owner, orm, db, env, server, url: "http://127.0.0.1:" + address.port };
 }
