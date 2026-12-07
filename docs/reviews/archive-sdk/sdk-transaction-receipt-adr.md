@@ -18,7 +18,7 @@ PR339旧头03f26的[非作者评审7273696660](https://github.com/NelsonLongxian
   SQLite writer reservation 在业务 callback 前；忙锁可导致最多额外四次事务尝试，**不是 callback 必然被调用五次**。
 - [artifactAdd](https://github.com/NelsonLongxiang/ygl-trees/blob/b5e19ded85780f22e74b9055d1e9fc18e48a337c/packages/research/pipeline/src/writes.ts#L1195-L1222) 按 project/kind/title 追加 version；旧入口不具备本稿的期望头检查或通用请求收据。
 - [关系服务](https://github.com/NelsonLongxiang/ygl-trees/blob/b5e19ded85780f22e74b9055d1e9fc18e48a337c/packages/ops/tools/src/rels.ts) 已有原生 relations；不能在外层另建领域状态账本。
-- [#285 受管生命周期](../plugin-authoring.md#受管-orm资源协议) 已有 owner、quiesce/drain/await close 和调用局部结果发布。
+- [#285 受管生命周期](../../plugin-authoring.md#受管-orm资源协议) 已有 owner、quiesce/drain/await close 和调用局部结果发布。
   成功事务后 cleanup 失败能使 rc0 变 rc1；“返回失败”不是“事务回滚”。
 - [retouch #24](https://github.com/NelsonLongxiang/ecom-retouch-flow/issues/24) 已有领域请求算法与精确媒体/上下文引用；它仍钉发行版本。
   既有领域实现不是所有 ygl 写入口均有通用收据的证明；本稿不改其业务验收或立即升级消费者。
@@ -143,7 +143,7 @@ parent_expected.version与原生版本同时核验；input/output字符串按UTF
   若需失败请求的不可撤销保留是后继合同，不伪装本片已有。
 - 在D2受支持、成功历史连续完整的写incarnation内，本片没有TTL与自动清除，不允许已成功旧key在同scope重用为新动作。回退恢复不能把“查无receipt”当新key；连续性无法证明就禁用原写身份或显式fork并拒旧target。若未来裁剪正文，至少永久保留唯一key/规范意图判等证据/成功身份tombstone，并令旧结果显式不可回放；须另行评审。
 - 收据和原生业务对象是两类事实：删除工件不删除成功收据（receipt结果可标引用现已缺失，但原提交事实不变）；不得给receipt加业务对象级联删除。
-- schema提升、SQLite迁移、ORM快照、export/restore、PG mirror/migrate DDL、stats/doctor/schema-parity与既有资料按[九触点](../conventions.md#一加表九触点清单缺一即事故)一起评审。通用“FK全CASCADE”规则与收据保留有冲突，须专项明确此技术表的例外；在批准前不实施或声称符合现行规则。
+- schema提升、SQLite迁移、ORM快照、export/restore、PG mirror/migrate DDL、stats/doctor/schema-parity与既有资料按[九触点](../../conventions.md#一加表九触点清单缺一即事故)一起评审。通用“FK全CASCADE”规则与收据保留有冲突，须专项明确此技术表的例外；在批准前不实施或声称符合现行规则。
 - PG镜像保存历史收据仅供历史查询，不启用新PG写合同；完整migration/fork/restore身份规则不得遗漏此表。
 
 ### D6. 事务顺序与线性化
