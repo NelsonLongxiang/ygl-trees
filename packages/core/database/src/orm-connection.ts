@@ -1,6 +1,7 @@
 /** Domain-free DataSource creation, with instance-owned native resources even before initialize settles. */
 import type { DataSource } from "typeorm";
 import { assertEntityCatalogUnchanged, type EntityCatalog } from "./entity-catalog";
+import { wrapNativeAbiError } from "./native-abi";
 export type OrmTarget = { readonly dialect: "sqlite"; readonly file: string } | { readonly dialect: "postgres"; readonly url: string };
 export interface OrmConnection { readonly dataSource: DataSource; close(): Promise<void> }
 
@@ -20,10 +21,20 @@ function nativeResources(target: OrmTarget) {
   const closers: Array<() => void | Promise<void>> = [];
   let driver: any;
   if (target.dialect === "sqlite") {
-    const Native = require("better-sqlite3");
+    let Native: any;
+    try {
+      Native = require("better-sqlite3");
+    } catch (e) {
+      throw wrapNativeAbiError(e);
+    }
     driver = new Proxy(Native, {
       construct(Constructor, args) {
-        const database: any = Reflect.construct(Constructor, args);
+        let database: any;
+        try {
+          database = Reflect.construct(Constructor, args);
+        } catch (e) {
+          throw wrapNativeAbiError(e);
+        }
         const originalClose = database.close.bind(database);
         let attempted = false, failure: unknown;
         const close = () => {

@@ -4,12 +4,20 @@
  * Everything — skills, research state, evidence, drafts, knowledge notes and
  * schedules — lives in one SQLite file. No sidecar JSON, no git-as-database.
  */
-// @ts-ignore — better-sqlite3 ships no type declarations; it is a runtime dep of TypeORM
-import NativeDatabase from "better-sqlite3";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha1, nowIso } from "../../text/src/text";
+import { wrapNativeAbiError } from "./native-abi";
+
+function loadNativeDatabase(): any {
+  try {
+    const mod = require("better-sqlite3");
+    return mod?.default ?? mod;
+  } catch (e) {
+    throw wrapNativeAbiError(e);
+  }
+}
 
 export const SCHEMA_VERSION = 19;
 
@@ -41,7 +49,12 @@ class StmtAdapter {
 class SqliteDatabase {
   private readonly db: any;
   constructor(file: string) {
-    this.db = new NativeDatabase(file);
+    const NativeDatabase = loadNativeDatabase();
+    try {
+      this.db = new NativeDatabase(file);
+    } catch (e) {
+      throw wrapNativeAbiError(e);
+    }
   }
   prepare(sql: string): StmtAdapter {
     return new StmtAdapter(this.db.prepare(sql));
