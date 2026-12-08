@@ -18,6 +18,33 @@ import { staleTasks, taskView, TaskView } from "../../pipeline/src/lifecycle";
 const TASK_USAGE = 'usage: task add "<title>" [--note ...] [--owner <who>] | list [--status todo|doing|done|cancelled] [--owner <who>] | ' +
   "todo|doing|done|reopen <id> | cancel <id> --reason <why> | assign <id> <owner> | stale [--doing-days N] [--todo-days N] [--all]";
 
+const ARTIFACT_LIST_SQL =
+  "SELECT id,kind,title,version,format,created,LENGTH(content) AS size FROM artifacts WHERE project_id=? ORDER BY created, id";
+const ARTIFACT_GET_SQL =
+  "SELECT id,project_id,kind,title,format,content,version,created,updated,meta FROM artifacts WHERE id=?";
+const ARTIFACT_OWNER_SQL =
+  "SELECT p.name AS name FROM artifacts t JOIN projects p ON p.id=t.project_id WHERE t.id=?";
+
+function normalizeArtifactSummary(r: any) {
+  return {
+    id: r.id, kind: r.kind, title: r.title, version: Number(r.version),
+    format: r.format, created: r.created, size: Number(r.size),
+  };
+}
+
+function normalizeArtifactRow(r: any) {
+  return {
+    id: r.id, project_id: r.project_id, kind: r.kind, title: r.title, format: r.format,
+    content: r.content, version: Number(r.version), created: r.created, updated: r.updated, meta: r.meta,
+  };
+}
+
+async function artifactNotFoundMsg(env: Env, id: string): Promise<string> {
+  if (!env.pgUrl) return idNotFound(env.db, "artifacts", id, "artifact");
+  const owner = (await env.asyncStore.queryOne(ARTIFACT_OWNER_SQL, [id]))?.name ?? null;
+  return owner ? `artifact not found: ${id}  (it belongs to project '${owner}' — use -p ${owner})` : `artifact not found: ${id}`;
+}
+
 /** `task stale` (#220, #176 W1-K2): open tasks past their threshold — doing ≥ task.stale_doing_days, todo ≥ task.stale_todo_days. */
 async function printStale(env: Env, tasks: TaskView[], args: any, scope: string): Promise<number> {
   const { ctx } = env;
@@ -96,28 +123,39 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     action = map[action];
   }
 
+  if (env.group === "produce" && action === "show" && !rest[0]) {
+    bad(ctx, "usage: produce show <artifactId> [--json]");
+    return 2;
+  }
+
   // -- project resolution (R16: flag > env > session > global; strict gate) --
   let project: any;
   const explicitProject = (args.flags.p ?? args.flags.project) ? String(args.flags.p ?? args.flags.project) : undefined;
-  const sel = env.pgUrl
-    ? { ...(await env.asyncStore.pgProjectSelection(explicitProject)), id: "" }
-    : resolveProject(store.db, explicitProject);
-  if (env.pgUrl && !sel.name) {
-    bad(ctx, "no unambiguous project selected; pass --project <name> or run project use <name>");
-    return (await env.asyncStore.projectList()).length > 1 ? 2 : 1;
-  }
-  if (!env.pgUrl && ambiguousProject(store.db, sel)) {
-    bad(
-      ctx,
-      `ambiguous project: ${projectCount(store.db)} projects in workspace; pass --project <name> or run ygl-trees project use <name>; projects: ${projectSample(store.db).join(", ")}`
-    );
-    return 2;
-  }
-  if (!sel.name) {
-    bad(ctx, "no project selected; run: ygl-trees project new <name>");
+  let sel: { name: string; id: string; source: string };
+  try {
+    sel = env.pgUrl
+      ? { ...(await env.asyncStore.pgProjectSelection(explicitProject)), id: "" }
+      : resolveProject(store.db, explicitProject);
+    if (env.pgUrl && !sel.name) {
+      bad(ctx, "no unambiguous project selected; pass --project <name> or run project use <name>");
+      return (await env.asyncStore.projectList()).length > 1 ? 2 : 1;
+    }
+    if (!env.pgUrl && ambiguousProject(store.db, sel as any)) {
+      bad(
+        ctx,
+        `ambiguous project: ${projectCount(store.db)} projects in workspace; pass --project <name> or run ygl-trees project use <name>; projects: ${projectSample(store.db).join(", ")}`
+      );
+      return 2;
+    }
+    if (!sel.name) {
+      bad(ctx, "no project selected; run: ygl-trees project new <name>");
+      return 1;
+    }
+    project = await env.asyncStore.projectByName(sel.name);
+  } catch (e: any) {
+    bad(ctx, errMsg(e));
     return 1;
   }
-  project = await env.asyncStore.projectByName(sel.name);
   if (!project) {
     bad(ctx, `project not found: ${sel.name}`);
     return 1;
@@ -482,37 +520,53 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     }
 
     case "list":
-      table(ctx, store.artifactList(pid), ["id", "kind", "title", "ver", "format", "size", "created"], [
-        "id",
-        "kind",
-        "title",
-        "version",
-        "format",
-        "size",
-        "created",
-      ]);
-      return 0;
+      try {
+        const rows = (env.pgUrl
+          ? await env.asyncStore.query(ARTIFACT_LIST_SQL, [pid])
+          : store.db.all(ARTIFACT_LIST_SQL, [pid])).map(normalizeArtifactSummary);
+        table(ctx, rows, ["id", "kind", "title", "ver", "format", "size", "created"], [
+          "id",
+          "kind",
+          "title",
+          "version",
+          "format",
+          "size",
+          "created",
+        ]);
+        return 0;
+      } catch (e: any) {
+        bad(ctx, errMsg(e));
+        return 1;
+      }
 
     case "show": {
       if (!rest[0]) {
         bad(ctx, "usage: produce show <artifactId> [--json]");
         return 2;
       }
-      const a = store.artifactGet(rest[0]);
-      if (!a) {
-        bad(ctx, idNotFound(env.db, "artifacts", rest[0], "artifact"));
+      try {
+        const raw = env.pgUrl
+          ? await env.asyncStore.queryOne(ARTIFACT_GET_SQL, [rest[0]])
+          : store.db.get(ARTIFACT_GET_SQL, [rest[0]]);
+        if (!raw) {
+          bad(ctx, await artifactNotFoundMsg(env, rest[0]));
+          return 1;
+        }
+        const a = normalizeArtifactRow(raw);
+        if (a.project_id !== pid) {
+          bad(ctx, await artifactNotFoundMsg(env, a.id));
+          return 1;
+        }
+        if (ctx.json) emitJson(ctx, a, 2);
+        else {
+          head(ctx, `${a.kind}: ${a.title} (v${a.version})`);
+          out(ctx, a.content);
+        }
+        return 0;
+      } catch (e: any) {
+        bad(ctx, errMsg(e));
         return 1;
       }
-      if (a.project_id !== pid) {
-        bad(ctx, idNotFound(env.db, "artifacts", a.id, "artifact"));
-        return 1;
-      }
-      if (ctx.json) emitJson(ctx, a, 2);
-      else {
-        head(ctx, `${a.kind}: ${a.title} (v${a.version})`);
-        out(ctx, a.content);
-      }
-      return 0;
     }
 
     case "export": {
