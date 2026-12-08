@@ -175,7 +175,18 @@ function parseNumstatZ(buf) {
   return map;
 }
 
-// Pin every user-configurable git diff knob so patch bytes & SHA-256 hashes are identical across nodes/configs (#435 review).
+// Pin every user-configurable git diff knob & clone-dependent abbrev length so patch bytes & SHA-256 hashes are identical across clones/configs (#435 review).
+const GIT_CANONICAL_CONFIG = [
+  "-c",
+  "core.quotePath=true",
+  "-c",
+  "diff.suppressBlankEmpty=false",
+  "-c",
+  "diff.indentHeuristic=true",
+  "-c",
+  "diff.submodule=short",
+];
+
 const DIFF_CANONICAL_FLAGS = [
   "--no-ext-diff",
   "--no-textconv",
@@ -186,10 +197,14 @@ const DIFF_CANONICAL_FLAGS = [
   "-U3",
   "--no-relative",
   "-M50%",
+  "--full-index",
+  "--inter-hunk-context=0",
+  "-O/dev/null",
 ];
 
 function computeFullDiff(cwd, baseSha, headSha) {
-  const baseArgs = ["diff", ...DIFF_CANONICAL_FLAGS, baseSha, headSha];
+  const diffPrefix = [...GIT_CANONICAL_CONFIG, "diff", ...DIFF_CANONICAL_FLAGS];
+  const baseArgs = [...diffPrefix, baseSha, headSha];
   const statusEntries = parseNameStatusZ(gitBuf(cwd, [...baseArgs, "--name-status", "-z"]));
   const numstatMap = parseNumstatZ(gitBuf(cwd, [...baseArgs, "--numstat", "-z"]));
 
@@ -197,7 +212,7 @@ function computeFullDiff(cwd, baseSha, headSha) {
   const files = sorted.map((e) => {
     const stat = numstatMap.get(e.path) || { additions: 0, deletions: 0, binary: false };
     const pathArgs = e.old_path ? [e.old_path, e.path] : [e.path];
-    const patchBuf = gitBuf(cwd, ["diff", ...DIFF_CANONICAL_FLAGS, "--binary", baseSha, headSha, "--", ...pathArgs]);
+    const patchBuf = gitBuf(cwd, [...diffPrefix, "--binary", baseSha, headSha, "--", ...pathArgs]);
     return {
       path: e.path,
       ...(e.old_path ? { old_path: e.old_path } : {}),
@@ -210,7 +225,7 @@ function computeFullDiff(cwd, baseSha, headSha) {
     };
   });
 
-  const rawPatch = gitBuf(cwd, ["diff", ...DIFF_CANONICAL_FLAGS, "--binary", baseSha, headSha]);
+  const rawPatch = gitBuf(cwd, [...diffPrefix, "--binary", baseSha, headSha]);
   const summary = {
     files_changed: files.length,
     total_additions: files.reduce((n, f) => n + f.additions, 0),

@@ -120,7 +120,7 @@
     },
     {
       "path": "scripts/full-diff-gate.mjs",
-      "sha256": "c3c927103ee7c9a64ea74210579261c6cf18b3e80a308cff73df97d72bf98e9f",
+      "sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
       "role": "gate"
     },
     {
@@ -1859,6 +1859,14 @@
       "reason": "#435 pin canonical git diff flags for cross-node G2 verification",
       "actor": "agy-neon",
       "at": "2026-12-08T03:09:24.167Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "c3c927103ee7c9a64ea74210579261c6cf18b3e80a308cff73df97d72bf98e9f",
+      "new_sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "reason": "#435 r3: pin --full-index, --inter-hunk-context=0, -O/dev/null, core.quotePath=true, diff.suppressBlankEmpty=false, diff.indentHeuristic=true, diff.submodule=short",
+      "actor": "agy-neon",
+      "at": "2026-12-08T04:03:20.732Z"
     }
   ],
   "kind": "engine",

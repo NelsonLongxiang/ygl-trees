@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -242,6 +243,110 @@ describe("#96 G2 full-diff-gate", () => {
     const body = JSON.parse(r.stdout);
     expect(body.ok).toBe(true);
     expect(body.findings).toEqual([]);
+  });
+
+  it("stays invariant under core.abbrev, core.quotePath, diff.interHunkContext, diff.suppressBlankEmpty, and diff.orderFile", () => {
+    const cfgRepo = join(sandbox, "cfg-repo");
+    mkdirSync(cfgRepo, { recursive: true });
+    const g = (args: string[]) => execFileSync("git", args, { cwd: cfgRepo, encoding: "utf8" }).trim();
+    g(["init", "-b", "main"]);
+    g(["config", "user.email", "t@t"]);
+    g(["config", "user.name", "t"]);
+    // Include a non-ASCII (Chinese) filename, two nearby hunks separated by blank lines, and multiple files for orderFile testing.
+    const multiHunkBefore = ["h1", "", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "", "h2", ""].join("\n");
+    const multiHunkAfter = ["h1-mod", "", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "", "h2-mod", ""].join("\n");
+    writeFileSync(join(cfgRepo, "a.txt"), multiHunkBefore);
+    writeFileSync(join(cfgRepo, "z.txt"), "z0\n\nz1\n");
+    writeFileSync(join(cfgRepo, "中文文件.txt"), "行1\n\n行2\n");
+    g(["add", "."]);
+    g(["commit", "-m", "init"]);
+    const bSha = g(["rev-parse", "HEAD"]);
+    writeFileSync(join(cfgRepo, "a.txt"), multiHunkAfter);
+    writeFileSync(join(cfgRepo, "z.txt"), "z0-mod\n\nz1\n");
+    writeFileSync(join(cfgRepo, "中文文件.txt"), "行1-改\n\n行2\n");
+    g(["add", "."]);
+    g(["commit", "-m", "edit"]);
+    const hSha = g(["rev-parse", "HEAD"]);
+
+    const orderFile = join(sandbox, "reverse-order.txt");
+    writeFileSync(orderFile, "z.txt\n中文文件.txt\na.txt\n");
+
+    const recPath = join(sandbox, "receipts/git-cfg-r2.json");
+    const cleanEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const rec = spawnSync(
+      NODE,
+      [SCRIPT, `${bSha}..${hSha}`, "--reviewer", "node-a", "--record", recPath, "--cwd", cfgRepo, "--json"],
+      { encoding: "utf8", env: cleanEnv },
+    );
+    expect(rec.status).toBe(0);
+
+    const knobs: Array<[string, string]> = [
+      ["core.abbrev", "12"],
+      ["core.abbrev", "no"],
+      ["core.quotePath", "false"],
+      ["diff.interHunkContext", "10"],
+      ["diff.suppressBlankEmpty", "true"],
+      ["diff.orderFile", orderFile],
+    ];
+    for (const [key, val] of knobs) {
+      const env = {
+        ...cleanEnv,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: key,
+        GIT_CONFIG_VALUE_0: val,
+      };
+      const v = spawnSync(
+        NODE,
+        [SCRIPT, "--verify", recPath, "--head", hSha, "--require-reviewer", "--cwd", cfgRepo, "--json"],
+        { encoding: "utf8", env },
+      );
+      expect(v.status, `expected --verify pass under ${key}=${val}: ${v.stdout} ${v.stderr}`).toBe(0);
+      expect(JSON.parse(v.stdout).ok, `${key}=${val}`).toBe(true);
+    }
+  });
+
+  it("uses full 40-char index hashes and verifies identically across two clones with different object counts", () => {
+    // Verify canonical diff uses full 40-char index hashes (never object-count-dependent auto-abbrev).
+    const fullIndexOut = execFileSync(
+      "git",
+      ["-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "-U3", "--no-relative", "-M50%", "--full-index", "--inter-hunk-context=0", "-O/dev/null", "--binary", cBase, cFeat1],
+      { cwd: gitRepo, encoding: "utf8" },
+    );
+    const indexLines = fullIndexOut.split("\n").filter((l) => l.startsWith("index "));
+    expect(indexLines.length).toBeGreaterThan(0);
+    for (const line of indexLines) {
+      expect(line).toMatch(/^index [0-9a-f]{40}\.\.[0-9a-f]{40}( \d+)?$/);
+    }
+
+    // Clone into a fresh repo and pad the original repo with many extra commits/blobs so git auto-abbrev differs (7 vs 8+ hex chars).
+    const cloneRepo = join(sandbox, "clone-repo");
+    execFileSync("git", ["clone", "--no-local", gitRepo, cloneRepo], { encoding: "utf8" });
+    const g = (args: string[]) => execFileSync("git", args, { cwd: gitRepo, encoding: "utf8" }).trim();
+    // Add 300 distinct blobs to inflate object count in gitRepo without changing cBase..cFeat1.
+    for (let i = 0; i < 300; i++) {
+      execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: gitRepo, input: `pad-blob-${i}-${"x".repeat(32)}\n`, encoding: "utf8" });
+    }
+    expect(g(["rev-parse", "--short", cFeat1]).length).toBeGreaterThanOrEqual(7);
+
+    const recPath = join(sandbox, "receipts/cross-clone.json");
+    const cleanEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    // Record in the padded repo with core.abbrev=12, verify in the fresh clone with core.abbrev=4.
+    const rec = spawnSync(
+      NODE,
+      [SCRIPT, `${cBase}..${cFeat1}`, "--reviewer", "node-a", "--record", recPath, "--cwd", gitRepo, "--json"],
+      { encoding: "utf8", env: { ...cleanEnv, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.abbrev", GIT_CONFIG_VALUE_0: "12" } },
+    );
+    expect(rec.status).toBe(0);
+    expect(JSON.parse(rec.stdout).receipt.raw_diff_sha256).toBe(createHash("sha256").update(fullIndexOut).digest("hex"));
+    const ver = spawnSync(
+      NODE,
+      [SCRIPT, "--verify", recPath, "--head", cFeat1, "--require-reviewer", "--cwd", cloneRepo, "--json"],
+      { encoding: "utf8", env: { ...cleanEnv, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.abbrev", GIT_CONFIG_VALUE_0: "4" } },
+    );
+    expect(ver.status).toBe(0);
+    const parsed = JSON.parse(ver.stdout);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.findings).toEqual([]);
   });
 
   it("refuses unknown flags, missing flag values, invalid refs, and malformed receipt JSON with rc=2", () => {
