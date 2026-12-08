@@ -194,9 +194,10 @@ ${paint(C.bold, "verify", color)}      spec validator (M13): material → spec �
   export <spec-id> --portable [--out <f>]  self-contained frozen bundle; content-hash checked on import
   import <file.yglverify.json>        restore spec_id/spec_version/as_of; repeat → rc0 duplicate:true, conflicting bytes → rc1
   report import <report.json>          import a sealed-run report (payload/binary/version checks)
-  instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--rev <r>] [--param k=v]... [--schedule manual|on-push|every:<N>m] [--draft] [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]... | --allow-unsigned]
+  instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--rev <r>] [--param k=v]... [--schedule manual|on-push|every:<N>m] [--draft] [--allow-unregistered | --require-registered-pack (--keys <file> | --allow-unsigned) [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]...]
                                        register a verifier instance (registry row, content-addressed id; same binding → rc0 duplicate:true);
-                                       unscoped ygl-v-* only for global packs, a project pack's scope must match its git target (#213); --require-registered-pack validates pack & live keys atomically (#205 S4)
+                                       unscoped ygl-v-* only for global packs, a project pack's scope must match its git target (#213); the pack must be registered and not retired unless --allow-unregistered (unregistered only);
+                                       --require-registered-pack also validates the signature against live keys, atomically (#205 S4)
   instance list [--owner] [--state] [--pack] [--scope <project|global>] [--kind <pack|legacy-repo>] | instance show <id> | instance retire <id> --reason <r>
   instance rebind <legacy-id> --pack <@project/ygl-v-name>@<semver> [--target <kind>:<ref>] [--rev <r>] [--param k=v]... [--owner <who>] [--schedule <s>] [--draft] [--keys <file> | --allow-unsigned] [--retire --reason <r>]
                                        atomically rebind a legacy-repo instance to a registered pack (optional same-tx retire, #205 S5)
@@ -639,13 +640,15 @@ export async function main(argv: string[]): Promise<number> {
   // #176 W1-P1: predict list/score are read-only projections over mirrored tables (claims/claim_evidence/evidence);
   // predict audit stays refused on PG (npm probe + external state source + tree-count probes).
   const PG_PREDICT = group === "research" && args._[1] === "predict" && ["list", "score"].includes(args._[2] || "");
-  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
+  // #176 W1-PT1: read-only patrol projections on PG (list/findings; add/rm/run/ack/fp/fix stay rc2).
+  const PG_PATROL = group === "patrol" && ["list", "findings"].includes(action || "");
+  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_PATROL || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | skill list/show (no add/import/rm/enable/disable/link/match) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | skill list/show (no add/import/rm/enable/disable/link/match) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -700,6 +703,11 @@ export async function main(argv: string[]): Promise<number> {
     }
     if (PG_PRODUCE && action === "show" && !args._[2]) {
       bad(ctx, "usage: produce show <artifactId> [--json]"); return 2;
+    }
+    if (PG_PATROL) {
+      const { patrolPgPreflight } = await import("./domain-barrel");
+      const usageProblem = patrolPgPreflight(action || "", args._.slice(2), args.flags);
+      if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
     try {
       {
@@ -770,6 +778,12 @@ export async function main(argv: string[]): Promise<number> {
             runs: ["id", "job_id", "started", "finished", "rc", "output"],
             ...(action === "list" ? { projects: ["id", "name"], meta: ["key", "value"], config: ["key", "value"] } : {}),
             ...(action === "show" ? { config: ["key", "value"], events: eventColumns } : {}),
+          });
+        }
+        if (PG_PATROL) {
+          await requirePgColumns(ds, {
+            patrol_checks: ["id", "name", "description", "severity", "enabled"],
+            patrol_findings: ["id", "check_id", "row_key", "severity", "status", "first_seen", "last_seen", "note"],
           });
         }
         const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (["create", "retire", "state", "rebind"].includes(args._[2] || "") || (["patrol", "retention"].includes(args._[2] || "") && args.flags?.apply === true))) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || "")) || (PG_VERIFY_PACK && ["register", "retire"].includes(args._[2] || "")) || PG_VERIFY_RUN;
@@ -1305,7 +1319,7 @@ export function generateLlmsManifest(): string {
       ["verify probe --matrix [--target <sealed>] [--only <probe>]", "16-probe union as review evidence (charter §4.3; offline RFC8032 seeds)"],
       ["verify lint-candidates <file> [--text <material>] [--reviews <file>]", "shape + clause-coverage + review-pairing check without consuming spec_version"],
       ["verify collect archive <file.tgz> --out <snapshot.sqlite> [--max-entries N] [--max-bytes N] [--max-path N]", "read-only, deterministic tar/tgz observations → a new SQLite snapshot (archive_entries / archive_errors / archive_meta; contract 1.3, #80)"],
-      ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--require-registered-pack --keys <file> [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]… | --allow-unsigned]", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213); --require-registered-pack enforces registered pack, live key trust, spec pins & owner active quota atomically (#205 S4)"],
+      ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--allow-unregistered | --require-registered-pack (--keys <file> | --allow-unsigned) [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]…]", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213); --require-registered-pack enforces registered pack, live key trust, spec pins & owner active quota atomically (#205 S4)"],
       ["verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r>", "registry reads with last run and scope; retire keeps the row readable"],
       ["verify instance state <id> --to <state> --reason <r> [--owner <who>] | patrol [--apply] | retention [--persist|--apply --plan-sha <sha>]", "S3 lifecycle transitions, owner active quota enforcement, and persisted keep-set reclamation (#205 S3)"],
       ["verify instance rebind <legacy-id> --pack <@project/ygl-v-name>@<semver> [--keys <file> | --allow-unsigned] [--retire --reason <r>]", "atomically rebind a legacy-repo instance to a registered pack with optional quota-neutral legacy retirement (#205 S5)"],

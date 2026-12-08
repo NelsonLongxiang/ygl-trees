@@ -186,7 +186,7 @@ describe.skipIf(!existsSync(BIN))("#205 S5 Slice 3: verify instance cutover-chec
 
     // Create a matching pack instance for git:org/myrepo -> becomes awaiting_pack_run
     const created = runCli(home, [
-      "verify", "instance", "create",
+      "verify", "instance", "create", "--allow-unregistered",
       "--pack", "@myrepo/ygl-v-gate@1.0.0",
       "--target", "git:org/myrepo",
       "--owner", "alice",

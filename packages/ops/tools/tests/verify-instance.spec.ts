@@ -171,25 +171,25 @@ describe.skipIf(!existsSync(BIN))("verify instance CLI (real bundle)", () => {
   afterAll(() => { if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
   it("create → same binding is a duplicate (param order ignored); owner/schedule change updates in place", () => {
-    const odd = cli(["verify", "instance", "create", "--pack", "@review/ygl-v-review@1.0.0", "--target", "git:review", "--owner", "review", "--param", "constructor=value"]);
+    const odd = cli(["verify", "instance", "create", "--pack", "@review/ygl-v-review@1.0.0", "--target", "git:review", "--owner", "review", "--param", "constructor=value", "--allow-unregistered"]);
     expect(odd.rc, odd.text).toBe(0);
     expect(odd.json.binding.params).toEqual({ constructor: "value" });
-    const first = cli(["verify", "instance", "create", ...PACK, "--param", "a=1", "--param", "b=2", "--owner", "supervisor"]);
+    const first = cli(["verify", "instance", "create", ...PACK, "--param", "a=1", "--param", "b=2", "--owner", "supervisor", "--allow-unregistered"]);
     expect(first.rc, first.text).toBe(0);
     expect(first.json).toMatchObject({ kind: "pack", scope: "global", pack: "ygl-v-core-aggregate", pack_version: "1.0.0", owner: "supervisor", schedule: "manual", state: "active",
       binding: { target: "git:NelsonLongxiang/ygl-trees", rev: "origin/master", params: { a: "1", b: "2" } }, last_run_id: null, last_verdict: null, last_judged_at: null });
     expect(first.json.duplicate).toBeUndefined();
     for (const k of Object.keys(first.json)) expect(k).toMatch(/^[a-z][a-z0-9_]*$/);
-    const again = cli(["verify", "instance", "create", ...PACK, "--param", "b=2", "--param", "a=1", "--owner", "supervisor"]);
+    const again = cli(["verify", "instance", "create", ...PACK, "--param", "b=2", "--param", "a=1", "--owner", "supervisor", "--allow-unregistered"]);
     expect(again.json).toMatchObject({ id: first.json.id, duplicate: true, updated: [] });
-    const moved = cli(["verify", "instance", "create", ...PACK, "--param", "a=1", "--param", "b=2", "--owner", "design", "--schedule", "on-push"]);
+    const moved = cli(["verify", "instance", "create", ...PACK, "--param", "a=1", "--param", "b=2", "--owner", "design", "--schedule", "on-push", "--allow-unregistered"]);
     expect(moved.json).toMatchObject({ id: first.json.id, duplicate: true, updated: ["owner", "schedule"], owner: "design", schedule: "on-push" });
     const list = cli(["verify", "instance", "list"]);
     expect(list.json.filter((r: any) => r.id === first.json.id)).toHaveLength(1);
   });
 
   it("list filters, show, retire (and its duplicate), unknown ids", () => {
-    const draft = cli(["verify", "instance", "create", ...PACK, "--owner", "lab", "--draft"]);
+    const draft = cli(["verify", "instance", "create", ...PACK, "--owner", "lab", "--draft", "--allow-unregistered"]);
     expect(draft.json.state).toBe("draft");
     expect(cli(["verify", "instance", "list", "--state", "draft"]).json.map((r: any) => r.id)).toEqual([draft.json.id]);
     expect(cli(["verify", "instance", "list", "--owner", "lab"]).json).toHaveLength(1);
