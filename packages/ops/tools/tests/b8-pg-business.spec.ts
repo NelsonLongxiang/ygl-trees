@@ -174,6 +174,24 @@ describe.skipIf(!adminUrl)("B8 real PG CLI (isolated database)", () => {
     expect(r.rc).toBe(2); expect(readFileSync(file,"utf8")).toBe("sentinel-SQLite-bytes");
     expect(existsSync(join(h,"pg-binding.json"))).toBe(false);
   });
+  it("project rm archives and restore reactivates: selection cleared, writes refused in between, no hard delete", async () => {
+    const as = { YGL_SESSION: "b8-arch" };
+    const made = cli(["project", "new", "arch-pg", "--json"], as); expect(made.rc, made.text).toBe(0);
+    const id = JSON.parse(made.out).id;
+    const kept = cli(["research", "claim", "add", "kept", "-p", "arch-pg", "--json"], as); expect(kept.rc, kept.text).toBe(0);
+    const hard = cli(["project", "rm", "arch-pg", "--force", "--json"], as); expect(hard.rc, hard.text).toBe(2);
+    const rm = cli(["project", "rm", "arch-pg", "--json"], as); expect(rm.rc, rm.text).toBe(0);
+    expect(JSON.parse(rm.out)).toMatchObject({ id, status: "archived", archived: true, soft: true, remaining: { claims: 1, trees: 0 } });
+    expect((await client.query("SELECT value FROM meta WHERE key='current_project@b8-arch'")).rows[0].value).toBe("");
+    const refused = cli(["research", "claim", "add", "late", "-p", "arch-pg", "--json"], as);
+    expect(refused.rc).toBe(1); expect(refused.text).toContain("is archived");
+    const back = cli(["project", "restore", "arch-pg", "--json"], as); expect(back.rc, back.text).toBe(0);
+    expect(JSON.parse(back.out)).toMatchObject({ id, status: "active", restored: true });
+    const again = cli(["research", "claim", "add", "late", "-p", "arch-pg", "--json"], as); expect(again.rc, again.text).toBe(0);
+    expect((await client.query("SELECT kind FROM events WHERE entity='project' AND entity_id=$1 AND kind IN ('project.archive','project.restore') ORDER BY seq", [id])).rows.map((r: any) => r.kind)).toEqual(["project.archive", "project.restore"]);
+    const missing = cli(["project", "rm", "no-such", "--json"], as);
+    expect(missing.rc).toBe(1); expect(missing.out).toContain("project not found: no-such");
+  });
   it("doctor bound PG checks pass; SQLite-only/verify-on-PG checks explicitly skip", () => {
     const r = cli(["doctor", "--json"]); expect(r.rc, r.text).toBe(0);
     const checks = JSON.parse(r.out); expect(checks.filter((c:any) => c.status === "fail" || c.status === "warn")).toEqual([]);
