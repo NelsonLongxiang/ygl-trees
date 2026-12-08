@@ -196,11 +196,9 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
       // Restore active tree to w1-tree for subsequent tests in this file
       expect(cli(side, ["tree", "use", "w1-tree", "--json"]).rc).toBe(0);
     }
-    const pgDue = json(cli("pg", ["node", "cond", "--due", "--days", "7", "--json"]));
-    const sqDue = json(cli("sqlite", ["node", "cond", "--due", "--days", "7", "--json"]));
-    const norm = (rows: any[]) => rows.map(({ tree_id: _tid, node_id: _nid, ...rest }) => rest);
-    expect(norm(pgDue)).toEqual(norm(sqDue));
-    expect(pgDue.map((r: any) => `${r.tree}/${r.name}`)).toEqual(["Alpha-due/alpha_due_eval", "w1-tree/due_eval"]);
+    const due = both(["node", "cond", "--due", "--days", "7"]);
+    expect(due.rc).toBe(0);
+    expect((due.json as any[]).map((r: any) => `${r.tree}/${r.name}`)).toEqual(["Alpha-due/alpha_due_eval", "w1-tree/due_eval"]);
 
     // Strictly read-only on an unbound home: zero pg-binding.json created
     const unboundHome = join(dir, "pg-due-unbound-home");
