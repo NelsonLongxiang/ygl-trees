@@ -39,6 +39,48 @@ const SUB_FLAGS: Record<string, string[]> = {
 
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
+/** Registered-pack enforcement flags, shared by `lease accept` and `run --instance` (#438). I/O-free. */
+export function packEnforcementUsage(flags: Record<string, any>, keysFallbackFlag?: "keys"): string | null {
+  for (const b of ["require-registered-pack", "allow-unsigned"] as const) {
+    if (flags[b] !== undefined && flags[b] !== true && flags[b] !== false) return `--${b} is a boolean flag`;
+  }
+  if (flags["require-registered-pack"] !== true) {
+    for (const k of ["allow-unsigned", "pack-keys", "expect-manifest", "expect-engine"] as const) {
+      if (flags[k] !== undefined) return `--${k} only applies with --require-registered-pack`;
+    }
+    return null;
+  }
+  for (const k of ["pack-keys", "expect-manifest", "expect-engine"] as const) {
+    if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
+  }
+  const packKeysPath = optStr(flags["pack-keys"]) ?? (keysFallbackFlag ? optStr(flags[keysFallbackFlag]) : undefined);
+  if (flags["allow-unsigned"] !== true && !packKeysPath) {
+    return `--require-registered-pack requires --pack-keys <signing-keys.json>${keysFallbackFlag ? ` or --${keysFallbackFlag} <signing-keys.json>` : ""} to verify live key trust (or pass --allow-unsigned for unsigned local packs)`;
+  }
+  if (flags["expect-manifest"] !== undefined && !/^[0-9a-f]{64}$/i.test(String(flags["expect-manifest"]).trim())) {
+    return "--expect-manifest must be 64 hex chars (sha256)";
+  }
+  if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
+    return "--expect-engine must be MAJOR.MINOR.PATCH";
+  }
+  return null;
+}
+
+/** Report signing-key table: `--keys`, else YGL_VERIFY_KEYS, else the workspace default; null when absent. */
+export function resolveReportKeys(verifyRoot: string, keysFlag?: unknown): SigningKeyTable | null {
+  const kPath = optStr(keysFlag) ?? process.env.YGL_VERIFY_KEYS ?? join(verifyRoot, "keys", "signing-keys.json");
+  if (!existsSync(kPath)) return null;
+  const table = JSON.parse(readFileSync(kPath, "utf8")) as SigningKeyTable;
+  if (!table || typeof table !== "object" || typeof table.keys !== "object") throw new VerifierLeaseError(2, "invalid_evidence", "signing key table invalid");
+  for (const [keyId, entry] of Object.entries(table.keys)) {
+    const pub = String((entry as any)?.public_key ?? "");
+    if (!/^[0-9a-f]{64}$/.test(pub) || fingerprintOfRawPublicKey(Buffer.from(pub, "hex")) !== keyId) {
+      throw new VerifierLeaseError(2, "invalid_evidence", `signing key table inconsistent at ${keyId}`);
+    }
+  }
+  return table;
+}
+
 /** I/O-free usage check (#175 ordering): runs before workspace DB/PG open. */
 export function leasePreflight(rest: string[], flags: Record<string, any>): string | null {
   const sub = rest[0];
@@ -67,30 +109,8 @@ export function leasePreflight(rest: string[], flags: Record<string, any>): stri
         const b = Number(String(flags["binding-rev"]).trim());
         if (!Number.isSafeInteger(b) || b < 1) return "--binding-rev must be a positive integer";
       }
-      for (const b of ["require-registered-pack", "allow-unsigned"] as const) {
-        if (flags[b] !== undefined && flags[b] !== true && flags[b] !== false) return `--${b} is a boolean flag`;
-      }
-      const requirePack = flags["require-registered-pack"] === true;
-      if (!requirePack) {
-        for (const k of ["allow-unsigned", "pack-keys", "expect-manifest", "expect-engine"] as const) {
-          if (flags[k] !== undefined) return `--${k} only applies with --require-registered-pack`;
-        }
-      } else {
-        for (const k of ["pack-keys", "expect-manifest", "expect-engine"] as const) {
-          if (flags[k] !== undefined && (typeof flags[k] !== "string" || !flags[k].trim())) return `--${k} needs a value`;
-        }
-        const allowUnsigned = flags["allow-unsigned"] === true;
-        const packKeysPath = optStr(flags["pack-keys"]) ?? optStr(flags.keys);
-        if (!allowUnsigned && !packKeysPath) {
-          return "--require-registered-pack requires --pack-keys <signing-keys.json> or --keys <signing-keys.json> to verify live key trust (or pass --allow-unsigned for unsigned local packs)";
-        }
-        if (flags["expect-manifest"] !== undefined && !/^[0-9a-f]{64}$/i.test(String(flags["expect-manifest"]).trim())) {
-          return "--expect-manifest must be 64 hex chars (sha256)";
-        }
-        if (flags["expect-engine"] !== undefined && !SEMVER_RE.test(String(flags["expect-engine"]).trim())) {
-          return "--expect-engine must be MAJOR.MINOR.PATCH";
-        }
-      }
+      const packProblem = packEnforcementUsage(flags, "keys");
+      if (packProblem) return packProblem;
     }
     if (sub === "publish") {
       validateSafeRunId(rest[2], "run_id");
@@ -126,19 +146,7 @@ export function runLease(env: Env, rest: string[], args: any): number | Promise<
   };
 
   const verifyRoot = join(env.home, "verify");
-  const resolveKeys = (): SigningKeyTable | null => {
-    const kPath = optStr(f.keys) ?? process.env.YGL_VERIFY_KEYS ?? join(verifyRoot, "keys", "signing-keys.json");
-    if (!existsSync(kPath)) return null;
-    const table = JSON.parse(readFileSync(kPath, "utf8")) as SigningKeyTable;
-    if (!table || typeof table !== "object" || typeof table.keys !== "object") throw new VerifierLeaseError(2, "invalid_evidence", "signing key table invalid");
-    for (const [keyId, entry] of Object.entries(table.keys)) {
-      const pub = String((entry as any)?.public_key ?? "");
-      if (!/^[0-9a-f]{64}$/.test(pub) || fingerprintOfRawPublicKey(Buffer.from(pub, "hex")) !== keyId) {
-        throw new VerifierLeaseError(2, "invalid_evidence", `signing key table inconsistent at ${keyId}`);
-      }
-    }
-    return table;
-  };
+  const resolveKeys = (): SigningKeyTable | null => resolveReportKeys(verifyRoot, f.keys);
 
   let packKeyTable: SigningKeyTable | null = null;
   const requireRegisteredPack = sub === "accept" && f["require-registered-pack"] === true;
