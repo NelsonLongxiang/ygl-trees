@@ -15,22 +15,45 @@ const unsettled = new Map<string, Set<Map<string, unknown>>>();
 const darwinWatchers = new Set<() => void>();
 const text = (v: unknown, n = 1024) => String(v ?? "").slice(0, n);
 export const listIndexPath = (root: string) => join(root, ".list-index.sqlite");
-function open(root: string) {
-  mkdirSync(root, { recursive: true });
+const SCHEMA_OBJECTS = [
+  "files", "reports", "report_spec", "report_order",
+  "archives", "archive_order", "metadata", "excluded",
+];
+const SCHEMA_STMTS =
+  "CREATE TABLE IF NOT EXISTS files(kind TEXT NOT NULL,id TEXT NOT NULL,stamp TEXT NOT NULL,PRIMARY KEY(kind,id));" +
+  "CREATE TABLE IF NOT EXISTS reports(run_id TEXT PRIMARY KEY,spec_id TEXT NOT NULL,finished TEXT NOT NULL,overall TEXT NOT NULL,row_json TEXT NOT NULL);" +
+  "CREATE INDEX IF NOT EXISTS report_spec ON reports(spec_id,finished DESC,run_id DESC);" +
+  "CREATE INDEX IF NOT EXISTS report_order ON reports(finished DESC,run_id DESC);" +
+  "CREATE TABLE IF NOT EXISTS archives(run_id TEXT NOT NULL,entry_key TEXT NOT NULL,created TEXT NOT NULL,row_json TEXT NOT NULL,PRIMARY KEY(run_id,entry_key));" +
+  "CREATE INDEX IF NOT EXISTS archive_order ON archives(created DESC,entry_key DESC);" +
+  "CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);" +
+  "CREATE TABLE IF NOT EXISTS excluded(kind TEXT NOT NULL,id TEXT NOT NULL,stamp TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(kind,id));";
+const READY_META_STMTS =
+  "INSERT OR REPLACE INTO metadata VALUES('format','2');" +
+  "INSERT OR REPLACE INTO metadata VALUES('ready','1');";
+
+function hasCompleteSchema(db: any): boolean {
+  const present = new Set(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index')").all() as Array<{ name: string }>).map((r) => r.name),
+  );
+  return SCHEMA_OBJECTS.every((name) => present.has(name));
+}
+
+function open(root: string, opts: { ensureSchema?: boolean } = {}) {
+  if (!existsSync(root)) mkdirSync(root, { recursive: true });
   const db = new Sqlite(listIndexPath(root));
   try {
-  db.pragma("busy_timeout = 5000");
-  db.pragma("journal_mode = WAL");
-  db.pragma("synchronous = NORMAL");
-  db.exec("CREATE TABLE IF NOT EXISTS files(kind TEXT NOT NULL,id TEXT NOT NULL,stamp TEXT NOT NULL,PRIMARY KEY(kind,id));" +
-    "CREATE TABLE IF NOT EXISTS reports(run_id TEXT PRIMARY KEY,spec_id TEXT NOT NULL,finished TEXT NOT NULL,overall TEXT NOT NULL,row_json TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS report_spec ON reports(spec_id,finished DESC,run_id DESC);" +
-    "CREATE INDEX IF NOT EXISTS report_order ON reports(finished DESC,run_id DESC);" +
-    "CREATE TABLE IF NOT EXISTS archives(run_id TEXT NOT NULL,entry_key TEXT NOT NULL,created TEXT NOT NULL,row_json TEXT NOT NULL,PRIMARY KEY(run_id,entry_key));" +
-    "CREATE INDEX IF NOT EXISTS archive_order ON archives(created DESC,entry_key DESC);" +
-    "CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);" +
-    "CREATE TABLE IF NOT EXISTS excluded(kind TEXT NOT NULL,id TEXT NOT NULL,stamp TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(kind,id));");
-  return db;
+    db.pragma("busy_timeout = 5000");
+    // #298: set synchronous=NORMAL before WAL switch so the initial WAL mode transition
+    // does not pay an extra FULL fsync, and skip the WAL pragma write when already in WAL.
+    db.pragma("synchronous = NORMAL");
+    if (String(db.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal") {
+      db.pragma("journal_mode = WAL");
+    }
+    if (opts.ensureSchema !== false && !hasCompleteSchema(db)) {
+      db.exec(`BEGIN IMMEDIATE;${SCHEMA_STMTS}COMMIT;`);
+    }
+    return db;
   } catch (e) { db.close(); throw e; }
 }
 export function reportSummary(r: any): ReportRow | null {
@@ -116,34 +139,55 @@ async function readRecord(root:string,kind:string,name:string) {
 }
 /** Legacy import/recovery runs before server readiness, never on a list request. */
 export async function prepareListIndex(home:string):Promise<void> {
-  const root=join(home,"verify"),db=open(root),dirtyFile=join(root,".list-index-dirty");
+  const root=join(home,"verify"),dirtyFile=join(root,".list-index-dirty");
+  for(const kind of ["reports","archives"]){const d=join(root,kind);if(!existsSync(d))mkdirSync(d,{recursive:true});}
+  const [reportNames,archiveNames]=await Promise.all(["reports","archives"].map(async kind=>
+    (await readdir(join(root,kind))).filter(f=>f.endsWith(".json")&&ID.test(f.slice(0,-5)))
+  ));
+  const namesByKind:Record<string,string[]>={reports:reportNames,archives:archiveNames};
   const dirty=existsSync(dirtyFile)?readFileSync(dirtyFile,"utf8"):null;
+  const db=open(root,{ensureSchema:false});
   try {
-    const format=(db.prepare("SELECT value FROM metadata WHERE key='format'").get() as any)?.value;
+    const schemaComplete=hasCompleteSchema(db);
+    // #298: empty fresh workspace fast-path — batch schema DDL and ready metadata into ONE
+    // transaction instead of 12+ separate autocommit WAL flushes (critical under Windows NTFS load).
+    if(!schemaComplete&&reportNames.length===0&&archiveNames.length===0&&!dirty){
+      db.exec(`BEGIN IMMEDIATE;${SCHEMA_STMTS}${READY_META_STMTS}COMMIT;`);
+      return;
+    }
+    if(!schemaComplete)db.exec(`BEGIN IMMEDIATE;${SCHEMA_STMTS}COMMIT;`);
+    const metaRows=new Map<string,string>((db.prepare("SELECT key,value FROM metadata WHERE key IN ('format','ready')").all() as any[]).map(r=>[r.key,r.value]));
+    const format=metaRows.get("format");
+    const ready=metaRows.get("ready");
     const refreshAll=format!=="2";
     for(const kind of ["reports","archives"]){
-      mkdirSync(join(root,kind),{recursive:true});
-      const names=(await readdir(join(root,kind))).filter(f=>f.endsWith(".json")&&ID.test(f.slice(0,-5)));
+      const names=namesByKind[kind];
       const prior=new Map<string,string>(db.prepare("SELECT id,stamp FROM files WHERE kind=?").all(kind).map((r:any)=>[r.id,r.stamp]));
       const present=new Set(names.map(n=>n.slice(0,-5)));
-      db.transaction(()=>{for(const id of prior.keys())if(!present.has(id)){
-        const current=(db.prepare("SELECT stamp FROM files WHERE kind=? AND id=?").get(kind,id) as any)?.stamp;
-        if(current===prior.get(id))replace(db,kind,id,null,"missing");
-      }})();
+      const missingIds=[...prior.keys()].filter(id=>!present.has(id));
+      if(missingIds.length){
+        db.transaction(()=>{for(const id of missingIds){
+          const current=(db.prepare("SELECT stamp FROM files WHERE kind=? AND id=?").get(kind,id) as any)?.stamp;
+          if(current===prior.get(id))replace(db,kind,id,null,"missing");
+        }})();
+      }
       for(let i=0;i<names.length;i+=32){
         const rows=await Promise.all(names.slice(i,i+32).map(async n=>{
           const s=await fileStamp(join(root,kind,n));if(!dirty&&!refreshAll&&prior.get(n.slice(0,-5))===s)return null;
           return readRecord(root,kind,n);
         }));
-        db.transaction(()=>{for(const row of rows)if(row){
-          const current=(db.prepare("SELECT stamp FROM files WHERE kind=? AND id=?").get(kind,row.id) as any)?.stamp;
-          if(current===prior.get(row.id))replace(db,row.kind,row.id,row.value,row.stamp,row.excluded);
-        }})();
+        if(rows.some(Boolean)){
+          db.transaction(()=>{for(const row of rows)if(row){
+            const current=(db.prepare("SELECT stamp FROM files WHERE kind=? AND id=?").get(kind,row.id) as any)?.stamp;
+            if(current===prior.get(row.id))replace(db,row.kind,row.id,row.value,row.stamp,row.excluded);
+          }})();
+        }
       }
     }
     // Publish the new format only after unchanged source files have also been re-derived.
-    db.prepare("INSERT OR REPLACE INTO metadata VALUES('format','2')").run();
-    db.prepare("INSERT OR REPLACE INTO metadata VALUES('ready','1')").run();
+    if(format!=="2"||ready!=="1"){
+      db.exec(`BEGIN IMMEDIATE;${READY_META_STMTS}COMMIT;`);
+    }
     if(dirty&&existsSync(dirtyFile)&&readFileSync(dirtyFile,"utf8")===dirty)unlinkSync(dirtyFile);
   }finally{db.close();}
 }
