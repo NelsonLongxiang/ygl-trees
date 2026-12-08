@@ -589,7 +589,7 @@ export async function main(argv: string[]): Promise<number> {
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
   const PG_VERIFY_PACK = group === "verify" && action === "pack" && ["register", "list", "show", "resolve", "retire"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK;
-  // #176 W1-K1/K2: task lifecycle + read-only stale on PG (task add --node waits for rel).
+  // #176 W1-K1/K2: task lifecycle + read-only stale on PG; task add --node links through rel.
   const PG_TASK_WRITES = ["add", "doing", "done", "todo", "reopen", "cancel", "assign"];
   const PG_TASK = group === "task" && ["list", "stale", ...PG_TASK_WRITES].includes(action || "");
   // #176 W1-C1: config list/get/set/reset on PG (bare `config` = list).
@@ -606,7 +606,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -635,7 +635,6 @@ export async function main(argv: string[]): Promise<number> {
     // --due sweep reads the SQLite face directly — both stay refused on PG until their own slice.
     if (group === "node" && args.flags.eval !== undefined) { bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL"); return 2; }
     if (group === "node" && action === "cond" && args.flags.due !== undefined) { bad(ctx, "PG mode: node cond --due needs the SQLite workspace face; drop --due or YGL_DB_URL"); return 2; }
-    if (group === "task" && action === "add" && args.flags.node !== undefined) { bad(ctx, "PG mode: task add --node needs rel on PG; omit --node or drop YGL_DB_URL"); return 2; }
     if (!(process.env.YGL_SESSION || process.env.DSH_SESSION_ID || "").trim()) {
       bad(ctx, "PG business commands require YGL_SESSION or DSH_SESSION_ID for session isolation"); return 2;
     }
@@ -690,7 +689,9 @@ export async function main(argv: string[]): Promise<number> {
           });
         }
         if (PG_TASK) {
-          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns, ...(action === "stale" ? { config: ["key", "value"] } : {}) });
+          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns, ...(action === "stale" ? { config: ["key", "value"] } : {}),
+            // --node writes the task first, then the relation: check the relation side up front too.
+            ...(action === "add" && args.flags.node !== undefined ? { relations: "id src_type src_id dst_type dst_id rel weight created".split(" "), trees: ["id", "name"], nodes: ["id", "tree_id", "key", "name"], meta: ["key", "value"] } : {}) });
         }
         if (PG_CONFIG) {
           await requirePgColumns(ds, { config: ["key", "value", "note", "updated"], ...(PG_CONFIG_W ? { events: eventColumns } : {}) });

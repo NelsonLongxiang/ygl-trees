@@ -293,10 +293,6 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       const note = String(args.flags.note || "");
       const owner = args.flags.owner !== undefined ? String(args.flags.owner).trim() : "";
       const nodeRef = args.flags.node !== undefined ? String(args.flags.node) : "";
-      if (env.pgUrl && nodeRef) {
-        bad(ctx, "PG mode: task add --node needs rel on PG; omit --node or drop YGL_DB_URL");
-        return 2;
-      }
       return workspaceOrm(env)
         .then((ds) => writes_taskAdd(ds, pid, title, note, owner))
         .then((row): number | Promise<number> => {
@@ -316,7 +312,8 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
             });
         })
         .catch((e: any): number => {
-          bad(ctx, errMsg(e));
+          // A RelError is our own refusal text (node not found, …): show it on PG too instead of the masked driver line.
+          bad(ctx, e instanceof RelError ? e.message : errMsg(e));
           return e instanceof RelError && e.code === 2 ? 2 : 1;
         });
     }

@@ -134,9 +134,31 @@ describe.skipIf(!adminUrl)("B8 W1-K1 task lifecycle CLI (official PG migration)"
     expect(norm(pgAll)).toEqual(norm(sqAll));
     expect(readdirSync(roHome)).toEqual([]);
 
-    // Refused surfaces stay rc 2
-    expect(cli("pg", ["task", "add", "linked", "--node", "t/k", "--json"]).rc).toBe(2);
     expect(readdirSync(pgHome)).toEqual(["pg-binding.json"]);
+  });
+
+  it("task add --node links the task like SQLite, and an unknown node names itself", () => {
+    const sid = { YGL_SESSION: "task-node-s" };
+    for (const backend of ["pg", "sqlite"] as const) {
+      json(cli(backend, ["project", "new", "node-proj", "--json"], sid));
+      json(cli(backend, ["project", "use", "node-proj", "--json"], sid));
+      json(cli(backend, ["tree", "new", "node-tree", "--json"], sid));
+      json(cli(backend, ["node", "add", "root", "--name", "Root", "--json"], sid));
+    }
+    for (const [title, ref] of [["qualified", "node-tree/root"], ["current tree", "root"]]) {
+      for (const backend of ["pg", "sqlite"] as const) {
+        const row = json(cli(backend, ["task", "add", title, "--node", ref, "--json"], sid));
+        expect(row).toMatchObject({ kind: "task", title, node: ref, relation: "tracked-by" });
+        const listed = json(cli(backend, ["rel", "list", "--dst", `task:${row.id}`, "--json"], sid));
+        expect(listed).toHaveLength(1);
+        expect(listed[0]).toMatchObject({ rel: "tracked-by", dst: `task:${row.id}`, src_display: "Root", dst_display: title });
+      }
+    }
+    const [pgBad, sqBad] = (["pg", "sqlite"] as const).map((b) => cli(b, ["task", "add", "lost", "--node", "node-tree/nope", "--json"], sid));
+    expect(pgBad.rc, pgBad.text).toBe(1);
+    expect(sqBad.rc, sqBad.text).toBe(1);
+    expect(JSON.parse(pgBad.out).error).toBe(JSON.parse(sqBad.out).error);
+    expect(JSON.parse(pgBad.out).error).toContain("node not found");
   });
 
   it("six concurrent same-title task adds serialize cleanly into versions 1..6 with distinct ids", async () => {
