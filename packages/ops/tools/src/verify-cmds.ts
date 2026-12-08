@@ -52,6 +52,7 @@ import type { SigningKeyTable } from "../../../verify/core/src/signature";
 import { fingerprintOfRawPublicKey, SIGNING_SCHEME } from "../../../verify/core/src/signature";
 import { INSTANCE_FLAGS, instancePreflight, runInstance } from "./verify-instance";
 import { LEASE_FLAGS, leasePreflight, runLease } from "./verify-lease";
+import { RUN_INSTANCE_FLAGS, runInstanceUsage, runLeased } from "./verify-run-instance";
 import { validateReportArtifact } from "./verify-report-validate";
 import { AsOfError, normalizeAsOf } from "./as-of";
 import { PRUNE_FLAGS, prunePreflight, runPruneCommand } from "./verify-prune";
@@ -1088,10 +1089,13 @@ async function selfCheckCase(env: Env, root: string, args: any): Promise<number>
 
 /** 每个动作认识的旗标。--json/--no-color 等全局旗标在 GLOBAL_FLAGS 里（bin 层解析）。 */
 const GLOBAL_FLAGS = new Set(["json", "color", "no-color", "quiet", "home", "db", "project", "p", "verbose", "global", "force"]);
+/** `verify run` target could not be snapshotted — reported as rc 1, not a crash. */
+class SnapshotFailure extends Error {}
+
 const ACTION_FLAGS: Record<string, string[]> = {
   submit: ["title", "text", "attach", "meta-repo", "require-meta", "no-meta", "clause-pattern"],
   prepare: ["candidates", "reviews", "db", "as-of", "title", "domain", "draft", "run", "submission", "spec-version", "meta-repo", "require-meta", "no-meta", "coverage-exempt", "candidates-author", "reviews-author"],
-  run: ["db", "submission", "no-archive", "provenance", "spec-version"], // #242: --spec-version <N> runs a kept old version
+  run: ["db", "submission", "no-archive", "provenance", "spec-version", ...RUN_INSTANCE_FLAGS], // #242: --spec-version <N> runs a kept old version
   tree: ["pinned", "no-archive", "target", "provenance"],
   graduate: ["min-runs", "min-span-days", "every", "schedule", "patrol", "db"],
   list: ["unarchived"],
@@ -1176,6 +1180,7 @@ export function preflightUsage(action: string, rest: string[], args: any): strin
     return packPreflight(rest, args.flags ?? {});
   }
   if ((action === "run" || (action === "tree" && rest[0] === "run")) && args.flags.provenance !== undefined && (typeof args.flags.provenance !== "string" || !args.flags.provenance.trim())) return "--provenance needs a JSON file path";
+  if (action === "run") return runInstanceUsage(rest, args.flags ?? {}); // #438
   if (action !== "prepare") return null;
   const draftRunProblem = draftRunUsage(args.flags ?? {});
   if (draftRunProblem) return draftRunProblem;
@@ -1260,6 +1265,15 @@ export function run(env: Env, action: string, rest: string[], args: any): number
   if (action === "instance") return runInstance(env, rest, args);
   if (action === "lease") return runLease(env, rest, args);
   if (action === "pack") return runPackRegistry(env, rest, args.flags ?? {});
+  if (action === "run") {
+    // #438: lease usage and D1 are decided before anything is created on disk
+    const usage = runInstanceUsage(rest, args.flags ?? {});
+    if (usage) { bad(ctx, usage); return 2; }
+    if (args.flags?.instance !== undefined && !env.pgUrl) {
+      bad(ctx, "verify run --instance requires central PG (YGL_DB_URL) — SQLite does not grant S2 leases (#205 D1)");
+      return 2;
+    }
+  }
   const p = paths(env);
 
   switch (action) {
@@ -1838,62 +1852,121 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         bad(ctx, `spec not found: ${specId} (prepare first)`);
         return 1;
       }
-      const spec = readJson<VerifySpec>(specFile);
+      // One read: the bytes that are hashed for the hand-back are the bytes that are executed.
+      const specBytes = readFileSync(specFile);
+      const spec = JSON.parse(specBytes.toString("utf8")) as VerifySpec;
       const submission = args.flags.submission ? String(args.flags.submission) : undefined;
-      let snap: { path: string; sha256: string; source: string; cleanup: () => void };
+      const openTarget = () => {
+        let snap: { path: string; sha256: string; source: string; cleanup: () => void };
+        try {
+          snap = snapshotCopy(dbPath);
+        } catch (e: any) {
+          throw new SnapshotFailure(`cannot snapshot --db: ${e?.message || e}`);
+        }
+        try {
+          retainSnapshot(p.root, snap);
+        } catch {
+          // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
+        }
+        // #327: opening the working copy can itself throw (e.g. a path SQLite cannot
+        // open). Clean the copy up on that path too — a throw here used to skip
+        // finishRun entirely and leave the copy for the tmpdir guard to report.
+        let runner: SqliteRunner;
+        try {
+          runner = new SqliteRunner(snap.path);
+        } catch (e) {
+          snap.cleanup();
+          throw e;
+        }
+        // #228: close the handle first (Windows), then drop the working copy — on
+        // every outcome including the throw path.
+        const finishRun = (): void => {
+          try {
+            runner.close();
+          } catch {
+            /* already closed */
+          }
+          snap.cleanup();
+        };
+        return { snap, runner, finishRun };
+      };
+      const fileScans: FileScanRecord[] = [];
+      /** Run the checks and write the report into `reportDir`. */
+      const judge = async ({ snap, runner }: ReturnType<typeof openTarget>, reportDir: string, betweenChecks?: () => Promise<void>) => {
+        const report = await runVerify(spec, { runner, submissionDir: submission, mode: "open", engineVersion: env.version, onFileScan: (r) => fileScans.push(r), betweenChecks });
+        const withSource = { ...report, data_source: { kind: "sqlite-snapshot", sha256: snap.sha256, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
+        attachProducer(withSource, producer, producerBaseline(p.reports, String(spec.spec_id), report.verifier.spec_version));
+        withSource.payload_sha256 = payloadHash(withSource);
+        mkdirSync(reportDir, { recursive: true });
+        const file = join(reportDir, `${report.run_id}.json`);
+        writeJson(file, withSource);
+        // #28: file-scan provenance (paths + per-file sha256). This is not
+        // report evidence (contract 1.2 frozen); it rides as a workspace
+        // sidecar and enters the archive as an item.
+        let scanFile: string | undefined;
+        if (fileScans.length) {
+          mkdirSync(join(p.root, "submission-scans"), { recursive: true });
+          scanFile = join(p.root, "submission-scans", `${report.run_id}.json`);
+          writeJson(scanFile, { run_id: report.run_id, spec_id: report.spec_id, dir: submission, scans: fileScans });
+        }
+        const extra = {
+          ...(withSource.data_source?.provenance ? { data_source: withSource.data_source } : {}),
+          submission_scan: scanFile
+            ? { path: scanFile, files: fileScans.reduce((n, x) => n + x.matched.length, 0), dir: submission }
+            : undefined,
+        };
+        return { report, withSource, file, scanFile, extra };
+      };
+      const printVerdicts = (report: VerifyReport, provenance?: NonNullable<VerifyReport["data_source"]>["provenance"]): void => {
+        out(ctx, `  ${report.overall === "PASS" ? paint(C.green, "PASS", ctx.color) : report.overall === "FAIL" ? paint(C.red, "FAIL", ctx.color) : paint(C.yellow, report.overall, ctx.color)}  ${report.run_id}`);
+        out(ctx, paint(C.dim, `  ${scopeLine(report)}`, ctx.color));
+        out(ctx, `  pass ${report.summary.pass} · fail ${report.summary.fail} · needs-material ${report.summary.needs_material} · error ${report.summary.error}`);
+        if (provenance) out(ctx, `  measurement producer: ${provenance.status} (baseline ${provenance.baseline_run_id ?? "this run"})`);
+        const titles = new Map(spec.vu.map((u) => [u.id, u.title]));
+        for (const v of report.vu) {
+          const mark = v.verdict === "PASS" ? paint(C.green, "✓", ctx.color) : v.verdict === "FAIL" ? paint(C.red, "✗", ctx.color) : paint(C.yellow, "…", ctx.color);
+          out(ctx, `    ${mark} ${v.id} ${v.verdict}${titles.get(v.id) ? `  ${titles.get(v.id)}` : ""}${"witness" in v && v.witness ? `  (scanned ${v.witness.rows_scanned} / matched ${v.witness.rows_matched})` : ""}`);
+        }
+      };
+      const archiveOf = (report: VerifyReport) =>
+        archiveRun(p.root, report.run_id, { id: String(report.spec_id), version: report.verifier.spec_version }, args.flags);
+
+      // #438: with --instance the report is handed back to the registry before anything is
+      // published under reports/ (docs/reviews/verifier-s2-lease-plan.md §§5–7).
+      if (args.flags.instance !== undefined) {
+        return runLeased(env, args, {
+          verifyRoot: p.root,
+          specSha: sha256(specBytes),
+          execute: async (dir, keepAlive) => {
+            const target = openTarget();
+            try {
+              const { withSource, file, extra } = await judge(target, dir, keepAlive);
+              return { report: withSource, file, extra };
+            } finally {
+              target.finishRun();
+            }
+          },
+          archive: args.flags["no-archive"] === true ? null : archiveOf,
+          printVerdicts: (report) => printVerdicts(report, report.data_source?.provenance),
+        });
+      }
+
+      let target: ReturnType<typeof openTarget>;
       try {
-        snap = snapshotCopy(dbPath);
-      } catch (e: any) {
-        bad(ctx, `cannot snapshot --db: ${e?.message || e}`);
+        target = openTarget();
+      } catch (e) {
+        if (!(e instanceof SnapshotFailure)) throw e;
+        bad(ctx, e.message);
         return 1;
       }
-      try {
-        retainSnapshot(p.root, snap);
-      } catch {
-        // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
-      }
-      // #327: opening the working copy can itself throw (e.g. a path SQLite cannot
-      // open). Clean the copy up on that path too — a throw here used to skip
-      // finishRun entirely and leave the copy for the tmpdir guard to report.
-      let runner: SqliteRunner;
-      try {
-        runner = new SqliteRunner(snap.path);
-      } catch (e) {
-        snap.cleanup();
-        throw e;
-      }
-      const fileScans: FileScanRecord[] = [];
-      // #228: close the handle first (Windows), then drop the working copy — on
-      // every outcome including the throw path.
-      const finishRun = (): void => {
-        try {
-          runner.close();
-        } catch {
-          /* already closed */
-        }
-        snap.cleanup();
-      };
-      return runVerify(spec, { runner, submissionDir: submission, mode: "open", engineVersion: env.version, onFileScan: (r) => fileScans.push(r) })
-        .then((report): number => {
-          const withSource = { ...report, data_source: { kind: "sqlite-snapshot", sha256: snap.sha256, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
-          attachProducer(withSource, producer, producerBaseline(p.reports, String(spec.spec_id), report.verifier.spec_version));
-          withSource.payload_sha256 = payloadHash(withSource);
-          const file = join(p.reports, `${report.run_id}.json`);
-          writeJson(file, withSource);
-          // #28: file-scan provenance (paths + per-file sha256). This is not
-          // report evidence (contract 1.2 frozen); it rides as a workspace
-          // sidecar and enters the archive as an item.
-          let scanFile: string | undefined;
-          if (fileScans.length) {
-            mkdirSync(join(p.root, "submission-scans"), { recursive: true });
-            scanFile = join(p.root, "submission-scans", `${report.run_id}.json`);
-            writeJson(scanFile, { run_id: report.run_id, spec_id: report.spec_id, dir: submission, scans: fileScans });
-          }
-          let archived: { path: string; filename: string; archive_id: string; archive_sha256: string; zip_sha256: string } | undefined;
+      const { finishRun } = target;
+      return judge(target, p.reports)
+        .then(({ report, withSource, file, scanFile, extra }): number => {
+          let archived: ReturnType<typeof archiveRun> | undefined;
           let archiveError = "";
           if (args.flags["no-archive"] !== true) {
             try {
-              archived = archiveRun(p.root, report.run_id, { id: String(report.spec_id), version: report.verifier.spec_version }, args.flags);
+              archived = archiveOf(report);
             } catch (e: any) {
               archiveError = e?.message || String(e);
             }
@@ -1906,23 +1979,12 @@ export function run(env: Env, action: string, rest: string[], args: any): number
               overall: report.overall,
               summary: report.summary,
               report_path: file,
-              ...(withSource.data_source?.provenance ? { data_source: withSource.data_source } : {}),
+              ...extra,
               archive: archived ?? null,
               archive_error: archiveError || undefined,
-              submission_scan: scanFile
-                ? { path: scanFile, files: fileScans.reduce((n, x) => n + x.matched.length, 0), dir: submission }
-                : undefined,
             });
           } else {
-            out(ctx, `  ${report.overall === "PASS" ? paint(C.green, "PASS", ctx.color) : report.overall === "FAIL" ? paint(C.red, "FAIL", ctx.color) : paint(C.yellow, report.overall, ctx.color)}  ${report.run_id}`);
-            out(ctx, paint(C.dim, `  ${scopeLine(report)}`, ctx.color));
-            out(ctx, `  pass ${report.summary.pass} · fail ${report.summary.fail} · needs-material ${report.summary.needs_material} · error ${report.summary.error}`);
-            if (withSource.data_source?.provenance) out(ctx, `  measurement producer: ${withSource.data_source.provenance.status} (baseline ${withSource.data_source.provenance.baseline_run_id ?? "this run"})`);
-            const titles = new Map(spec.vu.map((u) => [u.id, u.title]));
-            for (const v of report.vu) {
-              const mark = v.verdict === "PASS" ? paint(C.green, "✓", ctx.color) : v.verdict === "FAIL" ? paint(C.red, "✗", ctx.color) : paint(C.yellow, "…", ctx.color);
-              out(ctx, `    ${mark} ${v.id} ${v.verdict}${titles.get(v.id) ? `  ${titles.get(v.id)}` : ""}${"witness" in v && v.witness ? `  (scanned ${v.witness.rows_scanned} / matched ${v.witness.rows_matched})` : ""}`);
-            }
+            printVerdicts(report, withSource.data_source?.provenance);
             if (scanFile) {
               const n = fileScans.reduce((acc, x) => acc + x.matched.length, 0);
               out(ctx, paint(C.dim, `  submission scan: ${n} matched file(s) hashed → ${scanFile}`, ctx.color));

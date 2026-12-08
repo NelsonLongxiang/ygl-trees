@@ -16,6 +16,13 @@ function createHashFor(root: string, rel: string): string {
 }
 const SCRIPT = join(REPO, "scripts", "meta-tooling.mjs");
 
+// #96 既有红归因（shallow 克隆）：--against-git 的首锚对账要求能追到 genesis 提交
+// （引入 "reregistrations" 的那一笔，工具用 git log --reverse -S 求得）。浅克隆里该搜索落在
+// 浅边界，genesisBlobOf/firstAddBlobOf 取不到真值 → 每个登记文件都被判「链根未锚」。
+// 这是回归基线用例，语义上就要求完整历史：浅克隆时显式 skip 并断言原因（同 gates.spec 的 bash 口径），不许静默绿。
+const SHALLOW = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: REPO, encoding: "utf8" });
+const isShallowClone = () => String(SHALLOW.stdout || "").trim() === "true";
+
 function runAudit(root: string) {
   const r = spawnSync(process.execNode || process.execPath, [SCRIPT, "--audit"], {
     encoding: "utf8",
@@ -69,7 +76,8 @@ describe.skipIf(!readFileSync(SCRIPT, "utf8").includes("--audit"))("#37 meta-too
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }, 30_000);
 
-  it("#37 item 5: orphan chain first old_sha256 → --against-git rc1", () => {
+  it("#37 item 5: orphan chain first old_sha256 → --against-git rc1", (ctx) => {
+    if (isShallowClone()) ctx.skip("shallow clone: 无 genesis 提交，--against-git 首锚对账无基线（git fetch --unshallow 后即跑）");
     const root = mkdtempSync(join(tmpdir(), "ygl-audit-orphan-"));
     const verifyDir = join(root, "verify");
     const { mkdirSync } = require("node:fs") as typeof import("node:fs");
