@@ -4,7 +4,8 @@
  */
 import { describe, it, expect, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -80,5 +81,138 @@ describe("#96 G3 real-calls", () => {
       "- **往返**：返回 {\"current_project\":\"team-SupperAgent--基础设施组\"}。", "- **rc**：0", "- **反证**：若 current_project 与请求不符即不成立。", ""].join("\n"));
     const r = run();
     expect(r.status, String(r.stderr)).toBe(0);
+  });
+
+  it("supports standalone --json and --file with tamper-evident registry_sha256", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-"));
+    const reg = join(scratch, "real-calls.md");
+    const content = [
+      "# G3 test",
+      "### 例：示例",
+      "- **判据**：忽略",
+      "### 正例：真实调用",
+      "- **判据**：brief 返回当前项目。",
+      "- **工具**：mcp__ygl__trees {domain:\"agent\",action:\"brief\"}",
+      "- **往返**：返回 {\"current_project\":\"demo\"}。",
+      "- **rc**：0",
+      "- **反证**：若 current_project 为空则不成立。",
+      "",
+    ].join("\n");
+    writeFileSync(reg, content, "utf8");
+    const expectedSha = createHash("sha256").update(Buffer.from(content, "utf8")).digest("hex");
+
+    const r = spawnSync(NODE, ["scripts/real-calls.mjs", "--json", "--file", reg], { encoding: "utf8", cwd: REPO });
+    expect(r.status, String(r.stderr)).toBe(0);
+    const body = JSON.parse(String(r.stdout));
+    expect(body).toMatchObject({
+      schema: "ygl.g3.real-calls.v1",
+      gate: "G3",
+      ok: true,
+      registered: 1,
+      min_registered: 0,
+      registry_sha256: expectedSha,
+      findings: [],
+    });
+
+    // Modifying 1 byte changes registry_sha256 in the receipt.
+    writeFileSync(reg, content + "\n", "utf8");
+    const r2 = spawnSync(NODE, ["scripts/real-calls.mjs", "--json", "--file", reg], { encoding: "utf8", cwd: REPO });
+    expect(r2.status).toBe(0);
+    expect(JSON.parse(String(r2.stdout)).registry_sha256).not.toBe(expectedSha);
+  });
+
+  it("writes auditable JSON receipts via --record on pass, finding-fail, and missing registry", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-rec-"));
+    const okReg = join(scratch, "ok.md");
+    const okText = [
+      "### 正例：真实调用",
+      "- **判据**：db stats 返回行数。",
+      "- **工具**：ygl-trees db stats --json",
+      "- **往返**：返回 {\"ok\":true,\"nodes\":3}。",
+      "- **rc**：0",
+      "- **反证**：若 nodes 非整数则不成立。",
+    ].join("\n");
+    writeFileSync(okReg, okText, "utf8");
+    const passReceipt = join(scratch, "nested/pass.json");
+    const rPass = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", okReg, "--record", passReceipt], { encoding: "utf8", cwd: REPO });
+    expect(rPass.status, String(rPass.stderr)).toBe(0);
+    const savedPass = JSON.parse(readFileSync(passReceipt, "utf8"));
+    expect(savedPass).toMatchObject({
+      schema: "ygl.g3.real-calls.v1",
+      gate: "G3",
+      ok: true,
+      registered: 1,
+      registry_sha256: createHash("sha256").update(Buffer.from(okText, "utf8")).digest("hex"),
+      findings: [],
+    });
+
+    const badReg = join(scratch, "bad.md");
+    writeFileSync(badReg, entry("空证", "tools/list 里有它。", "若报错则不成立。"), "utf8");
+    const failReceipt = join(scratch, "nested/fail.json");
+    const rFail = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", badReg, "--record", failReceipt, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rFail.status).toBe(1);
+    const savedFail = JSON.parse(readFileSync(failReceipt, "utf8"));
+    expect(savedFail.ok).toBe(false);
+    expect(savedFail.findings.map((f: { kind: string }) => f.kind)).toEqual(["tool-list-only"]);
+
+    const missingReceipt = join(scratch, "nested/missing.json");
+    const rMissing = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", join(scratch, "absent.md"), "--record", missingReceipt, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rMissing.status).toBe(1);
+    const savedMissing = JSON.parse(readFileSync(missingReceipt, "utf8"));
+    expect(savedMissing).toMatchObject({ ok: false, registry_sha256: null, registered: 0 });
+    expect(savedMissing.findings.map((f: { kind: string }) => f.kind)).toEqual(["missing-registry"]);
+  });
+
+  it("enforces --require-registered and --min-registered <N> to prevent empty-registry release passes", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-min-"));
+    const emptyReg = join(scratch, "empty.md");
+    writeFileSync(emptyReg, "### 例：仅示例\n- **判据**：示例\n", "utf8");
+    // Default (min=0) passes, --require-registered fails closed with insufficient-registered
+    expect(spawnSync(NODE, ["scripts/real-calls.mjs", "--file", emptyReg], { encoding: "utf8", cwd: REPO }).status).toBe(0);
+    const rReq = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", emptyReg, "--require-registered", "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rReq.status).toBe(1);
+    expect(JSON.parse(String(rReq.stdout))).toMatchObject({
+      ok: false,
+      registered: 0,
+      min_registered: 1,
+      findings: [{ section: "(registry)", kind: "insufficient-registered" }],
+    });
+
+    const oneReg = join(scratch, "one.md");
+    const validOne = [
+      "### 正例一：一次往返",
+      "- **判据**：node list 返回列表。",
+      "- **工具**：ygl-trees node list --json",
+      "- **往返**：返回 {\"ok\":true,\"nodes\":[]}。",
+      "- **rc**：0",
+      "- **反证**：若 ok 非 true 则不成立。",
+    ].join("\n");
+    writeFileSync(oneReg, validOne, "utf8");
+    expect(spawnSync(NODE, ["scripts/real-calls.mjs", "--file", oneReg, "--require-registered"], { encoding: "utf8", cwd: REPO }).status).toBe(0);
+    const rMin2 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", oneReg, "--min-registered", "2", "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rMin2.status).toBe(1);
+    expect(JSON.parse(String(rMin2.stdout)).findings.map((f: { kind: string }) => f.kind)).toEqual(["insufficient-registered"]);
+  });
+
+  it("fails closed with rc=2 on unknown flags, positional args, invalid values, and conflicting flags without writing receipts", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-cli-"));
+    const outPath = join(scratch, "should-not-exist.json");
+    const badArgvs: string[][] = [
+      ["--check", "--bogus"],
+      ["--bogus"],
+      ["unexpected-pos"],
+      ["--record"],
+      ["--file"],
+      ["--min-registered"],
+      ["--min-registered", "-1"],
+      ["--min-registered", "abc"],
+      ["--require-registered", "--min-registered", "1"],
+      ["--record", outPath, "--bogus"],
+    ];
+    for (const argv of badArgvs) {
+      const r = spawnSync(NODE, ["scripts/real-calls.mjs", ...argv], { encoding: "utf8", cwd: REPO });
+      expect(r.status, `argv=${JSON.stringify(argv)}`).toBe(2);
+    }
+    expect(existsSync(outPath)).toBe(false);
   });
 });
