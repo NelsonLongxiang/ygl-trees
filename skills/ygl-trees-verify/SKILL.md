@@ -259,7 +259,7 @@ ygl-trees verify list --unarchived                   # 找漏归档的 run
 ygl-trees verify prune                                   # 本工作区试跑：只列保留/删除计数与可腾出的字节，不动任何文件
 ygl-trees verify prune --repo <verifier-repo>            # 验证器仓库试跑（可写多个 --repo，一次看完本节点所有验证器）
 ygl-trees verify prune --repo <verifier-repo> --apply    # 认可清单后真删；每个仓库在 verify/prune-log.jsonl 追加一行摘要（含清理前后 storage_before/storage_after）
-ygl-trees verify prune --check-budget --repo <verifier-repo> # 只读存储预算核查（reports ≤ 2000、verify/ ≤ 1 GiB；rc=0 PASS / rc=1 FAIL）
+ygl-trees verify prune --check-budget --repo <verifier-repo> # 只读存储预算核查（reports ≤ 2000、verify/ ≤ 1 GiB；rc=0 PASS / rc=1 FAIL；有读不到的目录或文件也判 FAIL 并列出路径）
 ygl-trees verify prune --keep-last 20 --keep-flips 0     # 每个 spec 留最近 20 份，不额外保留结论翻转
 ygl-trees verify prune --keep-runs-in <pins-file>        # 额外钉住某个文件/目录内容里出现的每个 run id
 ```
