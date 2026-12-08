@@ -327,4 +327,52 @@ describe("#96 G3 real-calls", () => {
       findings: [{ section: "(registry)", kind: "insufficient-registered" }],
     });
   });
+
+  it("never swallows bad judgements behind unclosed fences, inline comment tokens, or fenced comment tokens, and flags unclosed fences/comments", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-swallow-"));
+    const badSection = [
+      "### 反例：坏 rc",
+      "- **判据**：命令返回 0。",
+      "- **工具**：ygl-trees db stats --json",
+      "- **往返**：返回 {\"ok\":true,\"nodes\":1}。",
+      "- **rc**：oops",
+      "- **反证**：若 ok 非 true 则不成立。",
+    ].join("\n");
+
+    // 1) Unclosed fence before bad section -> rc1 (both unclosed-fence and bad-rc)
+    const f1 = join(scratch, "unclosed-fence.md");
+    writeFileSync(f1, ["# G3", "```", badSection].join("\n"), "utf8");
+    const r1 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", f1, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(r1.status).toBe(1);
+    const k1 = (JSON.parse(String(r1.stdout)).findings as { kind: string }[]).map((f) => f.kind);
+    expect(k1).toContain("unclosed-fence");
+    expect(k1).toContain("bad-rc");
+
+    // 2) Inline `<!--` before bad section and `a --> b` after -> rc1 (bad-rc caught, still counted as active heading)
+    const f2 = join(scratch, "inline-comment.md");
+    writeFileSync(f2, ["# G3", "说明：行内写了 `<!--` 示例。", badSection, "结尾 a --> b"].join("\n"), "utf8");
+    const r2 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", f2, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(r2.status).toBe(1);
+    const j2 = JSON.parse(String(r2.stdout));
+    expect(j2.registered).toBe(1);
+    expect(j2.findings.map((f: { kind: string }) => f.kind)).toEqual(["bad-rc"]);
+
+    // 3) Fenced `<!--` before bad section and fenced `-->` after -> rc1 (bad-rc caught, still counted as active heading)
+    const f3 = join(scratch, "fenced-comments.md");
+    writeFileSync(f3, ["# G3", "```html", "<!--", "```", badSection, "```html", "-->", "```"].join("\n"), "utf8");
+    const r3 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", f3, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(r3.status).toBe(1);
+    const j3 = JSON.parse(String(r3.stdout));
+    expect(j3.registered).toBe(1);
+    expect(j3.findings.map((f: { kind: string }) => f.kind)).toEqual(["bad-rc"]);
+
+    // 4) Unclosed HTML comment -> rc1 (both unclosed-comment and bad-rc)
+    const f4 = join(scratch, "unclosed-comment.md");
+    writeFileSync(f4, ["# G3", "<!-- 未闭合注释", badSection].join("\n"), "utf8");
+    const r4 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", f4, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(r4.status).toBe(1);
+    const k4 = (JSON.parse(String(r4.stdout)).findings as { kind: string }[]).map((f) => f.kind);
+    expect(k4).toContain("unclosed-comment");
+    expect(k4).toContain("bad-rc");
+  });
 });

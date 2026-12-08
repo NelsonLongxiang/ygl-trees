@@ -220,7 +220,7 @@
     },
     {
       "path": "scripts/real-calls.mjs",
-      "sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
+      "sha256": "5b47e5c52ad69e58fe5a66ebbbdbc2e93bcbcf140072fa20d6091abccd24f390",
       "role": "gate"
     },
     {
@@ -1907,6 +1907,14 @@
       "reason": "#445 r2: move --record pre-invalidation and activeRecordContext before anchorChecks so unreadable/dir pin targets overwrite stale ok:true receipt; add realpathSync.native + dev/ino collision guard",
       "actor": "agy-neon",
       "at": "2026-12-08T05:08:14.228Z"
+    },
+    {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
+      "new_sha256": "5b47e5c52ad69e58fe5a66ebbbdbc2e93bcbcf140072fa20d6091abccd24f390",
+      "reason": "#443 r2: scan fences/comments only for registered count while running red checks on raw sections and flagging unclosed fences/comments",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:13:56.094Z"
     }
   ],
   "kind": "engine",

@@ -148,21 +148,72 @@ function writeOrInvalidateReceipt(recordPath, receipt) {
   }
 }
 
-function stripFencesAndComments(md) {
-  const withoutComments = md.replace(/<!--[\s\S]*?-->/g, "");
-  const out = [];
-  let fence = null;
-  for (const line of withoutComments.split(/\r?\n/)) {
-    const m = /^(\s*)(`{3,}|~{3,})/.exec(line);
-    if (m) {
-      const marker = m[2][0];
-      if (!fence) fence = { ch: marker, len: m[2].length };
-      else if (fence.ch === marker && m[2].length >= fence.len && /^\s*$/.test(line.slice(m[0].length))) fence = null;
+function stripInlineCode(line) {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let ticks = 1;
+      while (line[i + ticks] === "`") ticks++;
+      const close = line.indexOf("`".repeat(ticks), i + ticks);
+      if (close !== -1) {
+        i = close + ticks;
+        continue;
+      }
+      out += line.slice(i, i + ticks);
+      i += ticks;
       continue;
     }
-    if (!fence) out.push(line);
+    out += line[i];
+    i++;
   }
-  return out.join("\n");
+  return out;
+}
+
+function scanMarkdownStructure(md) {
+  const lines = md.split(/\r?\n/);
+  const headingActive = [];
+  let fence = null;
+  let inComment = false;
+  for (const line of lines) {
+    if (!inComment) {
+      const fm = /^(\s*)(`{3,}|~{3,})/.exec(line);
+      if (fm) {
+        const ch = fm[2][0];
+        if (!fence) {
+          fence = { ch, len: fm[2].length };
+          continue;
+        }
+        if (fence.ch === ch && fm[2].length >= fence.len && /^\s*$/.test(line.slice(fm[0].length))) {
+          fence = null;
+          continue;
+        }
+      }
+    }
+    if (fence) {
+      if (line.startsWith("### ")) headingActive.push(false);
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      headingActive.push(!inComment);
+    }
+    const scanLine = stripInlineCode(line);
+    let pos = 0;
+    while (pos < scanLine.length) {
+      if (!inComment) {
+        const open = scanLine.indexOf("<!--", pos);
+        if (open === -1) break;
+        inComment = true;
+        pos = open + 4;
+      } else {
+        const close = scanLine.indexOf("-->", pos);
+        if (close === -1) break;
+        inComment = false;
+        pos = close + 3;
+      }
+    }
+  }
+  return { headingActive, unclosedFence: fence !== null, unclosedComment: inComment };
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -229,7 +280,8 @@ try {
   emitAndExit(receipt, 1, () => console.error(msg));
 }
 const registrySha256 = createHash("sha256").update(rawBuf).digest("hex");
-const text = stripFencesAndComments(rawBuf.toString("utf8"));
+const text = rawBuf.toString("utf8");
+const structure = scanMarkdownStructure(text);
 // 登记条目以 `### ` 开头；模板/示例节（含「例：」「示例」）不计入判据，但也不允许它们冒充已登记判据。
 const sections = text.split(/^### /m).slice(1).map((s) => ({
   title: (s.split("\n")[0] || "").trim(),
@@ -238,6 +290,12 @@ const sections = text.split(/^### /m).slice(1).map((s) => ({
 
 const FIELDS = ["判据", "工具", "往返", "rc", "反证"];
 const findings = [];
+if (structure.unclosedFence) {
+  findings.push({ section: "(registry)", kind: "unclosed-fence", detail: "unclosed fenced code block in registry" });
+}
+if (structure.unclosedComment) {
+  findings.push({ section: "(registry)", kind: "unclosed-comment", detail: "unclosed HTML comment in registry" });
+}
 // 只把「以 例/示例 开头」的节当示范；不能用宽匹配，否则「反例：…」会被当成示例放行（本片首版即栽在此）。
 const isExample = (t) => /^(例|示例)[:：]?/.test(t);
 
@@ -258,7 +316,7 @@ for (const sec of sections) {
   if (rc && !/^\s*[0-9]+\b/.test(rc[1] || "")) findings.push({ section: sec.title, kind: "bad-rc", detail: `rc must start with a bare number, got: ${(rc[1] || "").trim().slice(0, 40)}` });
 }
 
-const registered = sections.filter((s) => !isExample(s.title)).length;
+const registered = sections.filter((s, idx) => !isExample(s.title) && structure.headingActive[idx]).length;
 if (registered < opts.minRegistered) {
   findings.push({
     section: "(registry)",
