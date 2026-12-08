@@ -84,6 +84,102 @@ export async function requirePgSchemaVersion(db: { query(sql: string, params?: a
   throw new PgCapabilityError(`PG schema is v${v ?? "unknown"}, this engine expects v${expected}; no changes made. Run: ygl-trees db upgrade (with the same YGL_DB_URL).`);
 }
 
+export interface PgBindResult {
+  mode: "pg";
+  url_hash: string;
+  created: boolean;
+  local_created: boolean;
+  read_only: boolean;
+  binding_file: string;
+  schema_version: number;
+  engine_version: string;
+}
+
+/**
+ * #176: Explicitly establish or verify PG `meta.backend_binding` (and local `pg-binding.json`)
+ * without executing any business table writes. Refuses unmigrated or schema-version-mismatched
+ * databases and conflicting target bindings fail-closed, with zero credentials in records or errors.
+ */
+export async function ensurePgBinding(
+  client: { query(sql: string, params?: any[]): Promise<any> },
+  home: string,
+  url: string,
+  version: string,
+  expectedSchemaVersion: number,
+  opts?: { sqliteFile?: string; readOnly?: boolean },
+): Promise<PgBindResult> {
+  const hash = pgTargetHash(url);
+  checkPgWorkspace(home, url, opts?.sqliteFile);
+  const path = join(home, "pg-binding.json");
+  const binding = { mode: "pg" as const, url_hash: hash, bound_at: new Date().toISOString(), engine_version: version };
+  const rowsOf = async (sql: string, params?: any[]): Promise<any[]> => {
+    const r = await client.query(sql, params);
+    return Array.isArray(r) ? r : (r?.rows ?? []);
+  };
+  const db = { query: rowsOf };
+
+  let dbCreated = false;
+  let inTx = false;
+  try {
+    await client.query("BEGIN");
+    inTx = true;
+    await requirePgSchemaVersion(db, expectedSchemaVersion);
+    const columns = await rowsOf(
+      "SELECT is_generated FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kb_notes' AND column_name='ngram_tsv'",
+    );
+    if (columns[0]?.is_generated !== "ALWAYS") {
+      throw new PgCapabilityError("PG business schema requires generated kb_notes.ngram_tsv (run the explicit migration); no changes made");
+    }
+    const metaTbl = await rowsOf(
+      "SELECT 1 AS hit FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='meta'",
+    );
+    if (!metaTbl.length) {
+      throw new PgCapabilityError("PG target missing meta table; no changes made. Run db migrate pg from a SQLite workspace.");
+    }
+    const inserted = await rowsOf(
+      "INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING RETURNING key",
+      ["backend_binding", JSON.stringify(binding)],
+    );
+    dbCreated = inserted.length > 0;
+    try {
+      await verifyPgBinding(db, url, true);
+    } catch {
+      throw new PgCapabilityError("PG database backend_binding belongs to a different target; no changes made");
+    }
+    await client.query("COMMIT");
+    inTx = false;
+  } catch (e) {
+    if (inTx) {
+      try { await client.query("ROLLBACK"); } catch {}
+    }
+    throw e;
+  }
+
+  mkdirSync(home, { recursive: true });
+  const temp = path + "." + process.pid + "." + Math.random().toString(36).slice(2);
+  writeFileSync(temp, JSON.stringify(binding, null, 2) + String.fromCharCode(10), { flag: "wx" });
+  let localCreated = false;
+  try {
+    linkSync(temp, path);
+    localCreated = true;
+  } catch (e: any) {
+    if (e.code !== "EEXIST") throw e;
+  } finally {
+    try { unlinkSync(temp); } catch {}
+  }
+  checkPgWorkspace(home, url, opts?.sqliteFile);
+  return {
+    mode: "pg",
+    url_hash: hash,
+    created: dbCreated,
+    local_created: localCreated,
+    read_only: opts?.readOnly !== false,
+    binding_file: path,
+    schema_version: expectedSchemaVersion,
+    engine_version: version,
+  };
+}
+
 export function pgFailure(): string {
   // Driver messages/SQL/parameters may contain raw URLs or credentials: do not echo them.
   return "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback";

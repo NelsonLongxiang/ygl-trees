@@ -120,6 +120,17 @@ if [ "${README_UNIT_COUNT_GATE:-1}" != "0" ]; then
   # 内嵌这一轮只要有一条用例失败就取空，报成「计数漂移」而原因被 /dev/null 吞掉。现在保留整份输出，
   # 读本轮退出码；失败就点名 rc、汇总行与失败用例，计数门照样判红。
   # 每轮一个日志（时间戳 + 本进程号）：同一检出并发跑也不会截断/覆盖另一轮的诊断（#216 ⑤）。
+  # #446：计数行只在发版时写。档位看仓库状态——本版已打 tag（发版间）时 README 只许少报（≤ 实测），
+  # PR 加用例不用改这一行；版本还没 tag（发版准备中）、不在仓根、没取到 tag 一律要求相等（fail-closed）。
+  # YGL_COUNT_EXACT=1 只能收紧（prepublishOnly 用），没有任何取值能关掉比较。
+  COUNT_MODE=exact
+  COUNT_VERSION=""
+  if [ "${YGL_COUNT_EXACT:-}" != "1" ] && GIT_PREFIX_OUT=$(git rev-parse --show-prefix 2>&1) && [ -z "$GIT_PREFIX_OUT" ]; then
+    COUNT_VERSION=$(node -p "require('./package.json').version")
+    if [ -n "$COUNT_VERSION" ] && git rev-parse -q --verify "refs/tags/v${COUNT_VERSION}" >/dev/null; then
+      COUNT_MODE=release-lag
+    fi
+  fi
   mkdir -p tmp
   UNIT_LOG="tmp/readme-count-vitest-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
   if [ -n "${YGL_UNIT_RESULT_FILE:-}" ]; then
@@ -165,8 +176,16 @@ if [ "${README_UNIT_COUNT_GATE:-1}" != "0" ]; then
   elif [ -n "$README_NUM" ] && [ -n "$ACTUAL" ] && [ "$README_NUM" = "$ACTUAL" ]; then
     echo "  ✓ unit 计数门锚: README $README_NUM == vitest $ACTUAL"
     rm -f "$UNIT_LOG"  # 通过时不留日志（tmp/ 无残留）；失败与漂移时保留并点名
+  elif [ "$COUNT_MODE" = "release-lag" ] && [ -n "$README_NUM" ] && [ -n "$ACTUAL" ] && [ "$README_NUM" -le "$ACTUAL" ]; then
+    echo "  ✓ unit 计数门（发版间）: README $README_NUM <= vitest ${ACTUAL}（v${COUNT_VERSION} 已打 tag；计数行发版时写入，PR 不用改）"
+    rm -f "$UNIT_LOG"
   else
     echo "  ✗ unit 计数漂移: README=$README_NUM vitest=${ACTUAL}（run: pnpm readme:count）"
+    if [ "$COUNT_MODE" = "release-lag" ]; then
+      echo "      发版间只许少报：README 多于实测，是用例变少了或数字写错了"
+    else
+      echo "      本轮要求相等（发版准备中、YGL_COUNT_EXACT=1，或本地取不到本版 tag：git fetch --tags）"
+    fi
     echo "      完整输出：$UNIT_LOG"
     F=$((F+1))
   fi
