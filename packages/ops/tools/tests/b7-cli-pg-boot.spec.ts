@@ -88,13 +88,7 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
   });
 
-  it("W1-K1/K2: task add/list/status/cancel/assign/stale enter PG path; --node and bad stale flags stay rc2 before connection", () => {
-    const nodeRefused = run(["task", "add", "linked", "--node", "t/k", "--json"], {
-      YGL_HOME: join(HOME, "task-node"), YGL_DB_URL: PG, YGL_SESSION: "w1-k1", YGL_NO_UPDATE_CHECK: "1",
-    });
-    expect(nodeRefused.rc, nodeRefused.raw).toBe(2);
-    expect(JSON.parse(nodeRefused.out).error).toContain("task add --node needs rel on PG");
-
+  it("W1-K1/K2: task add (with or without --node)/list/status/cancel/assign/stale enter PG path; bad stale flags stay rc2 before connection", () => {
     // W1-K2: invalid stale day flags fail rc2 BEFORE attempting PG connection
     const badStaleHome = join(HOME, "task-stale-bad");
     for (const badArgs of [
@@ -127,6 +121,7 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
       ["task", "stale", "--all"],
       ["task", "stale", "--doing-days", "0", "--todo-days", "0"],
       ["task", "add", "probe"],
+      ["task", "add", "linked", "--node", "t/k"],
       ["task", "doing", "t1"],
       ["task", "done", "t1"],
       ["task", "todo", "t1"],
