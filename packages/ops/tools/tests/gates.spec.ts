@@ -24,22 +24,51 @@ const run = (args, opts = {}) => spawnSync(NODE, args, { encoding: "utf8", timeo
 // 浅克隆（git clone --depth / worktree 引用浅库）里这些对象不存在，被测工具只能报
 // "Needed a single revision" 退 2，与被测语义无关——同上 bash 不可得的口径：显式 skip 并断言原因，不许静默绿。
 const hasObject = (rev) => spawnSync("git", ["cat-file", "-e", rev + "^{commit}"], { cwd: REPO, encoding: "utf8" }).status === 0;
-const needHistory = (ctx, ...revs) => {
+// 环境是否满足「完整历史」：浅克隆时下面四条依赖历史提交对象的用例无从成立。
+const historyAvailable = () => ["5e4978d", "a91a220", "6e5d84e", "830db22"].every(hasObject);
+// #96 修正（D）：元测试自己的前提**不能经 hasObject/historyAvailable**——那正是被守护的 skip 条件，
+// 它一旦被改成恒 false，四条目标用例与本元测试一起跳过，静默变绿（变异 D 就是这样存活的）。
+// 这里改用不经过它们的独立探针：先问浅克隆，再自己逐个 cat-file 一次。
+const fullHistoryByIndependentProbe = (): boolean => {
+  const shallow = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: REPO, encoding: "utf8" });
+  const mark = String(shallow.stdout || "").trim();
+  if (shallow.status !== 0 || (mark !== "true" && mark !== "false")) return false;
+  if (mark === "true") return false;
+  for (const rev of ["5e4978d", "a91a220", "6e5d84e", "830db22"]) {
+    const probe = spawnSync("git", ["cat-file", "-e", rev + "^{commit}"], { cwd: REPO, encoding: "utf8" });
+    if (probe.status !== 0) return false;
+  }
+  return true;
+};
+// 每次 needHistory 的判定结果都记下来（名字 + 是否跳过），供末尾的元测试核对。
+// 为什么需要：skip 条件一旦被写歪（放宽到正常环境也命中），套件会安静地变绿——
+// 没有任何断言会失败。所以除了「skip 带原因」，还要能自证「环境正常时没有过度 skip」。
+// 记录目标用例走到哪一步：skipped=因环境跳过；completed=全部断言跑完。
+// completed 是关键——只记 skipped 抓不到「条件被改歪但用例仍走完」的情形（变异自证实测过）。
+const historyDecisions = [];
+const ranToEnd = (name) => {
+  const d = historyDecisions.find((x) => x.name === name);
+  if (d) d.completed = true;
+};
+const needHistory = (ctx, name, ...revs) => {
   const missing = revs.filter((r) => !hasObject(r));
+  historyDecisions.push({ name, skipped: missing.length > 0, completed: false });
   if (missing.length) ctx.skip(`shallow clone: 历史对象 ${missing.join(", ")} 不在本克隆中（git fetch --unshallow 后即跑）`);
 };
 
 describe("#96 G4 commit-claims", () => {
   it("5e4978d shape: message names skills/… but diff touches none → rc1", (ctx) => {
-    needHistory(ctx, "5e4978d");
+    needHistory(ctx, "G4 5e4978d shape", "5e4978d");
     const r = run(["scripts/commit-claims.mjs", "5e4978d"]);
     expect(r.status).toBe(1);
     expect(String(r.stdout || "") + String(r.stderr || "")).toMatch(/skills\/ygl-trees-research/);
+    ranToEnd("G4 5e4978d shape");
   });
   it("honest commit (message paths all in diff) → rc0", (ctx) => {
-    needHistory(ctx, "a91a220");
+    needHistory(ctx, "G4 honest commit", "a91a220");
     const r = run(["scripts/commit-claims.mjs", "a91a220"]);
     expect(r.status).toBe(0);
+    ranToEnd("G4 honest commit");
   });
   it("scratch repo: claimed-but-absent path in fresh commit → rc1; matched → rc0", () => {
     const root = mkdtempSync(join(tmpdir(), "ygl-g4-"));
@@ -420,7 +449,7 @@ describe("#96 G6 ratchet attribution", () => {
 
 describe("#96 G9 merge-check", () => {
   it("ancestor sha → rc0; non-ancestor (scratch orphan) → rc1", (ctx) => {
-    needHistory(ctx, "a91a220");
+    needHistory(ctx, "G9 ancestor sha", "a91a220");
     const ok = run(["scripts/merge-check.mjs", "a91a220", "HEAD"]);
     expect([0]).toContain(ok.status); // a91a220 is an ancestor of current HEAD
     const root = mkdtempSync(join(tmpdir(), "ygl-g9-"));
@@ -434,6 +463,7 @@ describe("#96 G9 merge-check", () => {
     const bad2 = spawnSync(NODE, [join(REPO, "scripts", "merge-check.mjs"), orphan, "master"], { encoding: "utf8", timeout: 30_000, cwd: root });
     expect(bad2.status).toBe(1);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    ranToEnd("G9 ancestor sha");
   });
 });
 
@@ -568,11 +598,12 @@ describe("#98 platform independence", () => {
 
 describe("#98/#96 复核补：G4 豁免面 + G9 删除放行", () => {
   it("G4 --allow exempts read-mentions (real range proves clean)", (ctx) => {
-    needHistory(ctx, "6e5d84e", "830db22");
+    needHistory(ctx, "G4 --allow exempts", "6e5d84e", "830db22");
     const bad = run(["scripts/commit-claims.mjs", "6e5d84e..830db22"]);
     expect(bad.status).toBe(1); // 未豁免时 2 例读引述红（钉住豁免必要性）
     const ok = run(["scripts/commit-claims.mjs", "6e5d84e..830db22", "--allow", "skills/ygl-trees-research,scripts/dual-backend-matrix.mjs"]);
     expect(ok.status).toBe(0);
+    ranToEnd("G4 --allow exempts");
   });
   it("G9 hook passes branch-deletion pushes (local sha all zeros)", () => {
     const t = readFileSync(join(REPO, ".githooks", "pre-push"), "utf8");
@@ -1370,5 +1401,37 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       try { chmodSync(targetAbs, 0o644); } catch {}
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+  });
+});
+
+// #96 元测试：钉住上面四条「依赖历史提交对象」的用例在环境正常时**确实跑了**。
+// 为什么需要（PR #451 复核 446ce672 判词非阻断建议第 1 条）：复核把 needHistory 改成恒 skip
+// （missing.length || true）后，4 条目标用例被静默吞掉、套件仍全绿，无人抓。根因是测试无法
+// 自证「自己没有过度 skip」——skip 条件一旦放宽，唯一表现就是「少跑了」，而少跑不会失败。
+// 本用例把这条自证补上：环境正常（完整历史）时，那四条必须没有跳过；只有环境确实不满足时才允许跳过。
+describe("#96 skip-guard: 依赖历史对象的四条用例在完整克隆下必须真跑", () => {
+  it("完整历史下四条都不许被 skip（环境不满足时本用例自身 skip）", (ctx) => {
+    // #96 修正（D）：前提走独立探针，不经过被守护的 hasObject()/historyAvailable()
+    if (!fullHistoryByIndependentProbe()) {
+      ctx.skip("shallow clone: 无完整历史，本条自证无从成立（git fetch --unshallow 后即跑）");
+      return;
+    }
+    // 四条用例都在本文件内、按声明顺序先于本条执行完毕，故登记表应恰好收齐四项。
+    expect(
+      historyDecisions,
+      "本条要和同文件里的四条 #96 用例一起跑（只挑本条 -t 'skip-guard' 会假红：登记表为空）。用 pnpm vitest run packages/ops/tools/tests/gates.spec.ts 全文件跑。",
+    ).toHaveLength(4);
+    // 两条都要满足：不许因环境跳过（抓「无条件 skip」类变异），
+    // 且必须跑到用例最后（抓「条件被改歪、用例走了错路径」类变异）。
+    const skipped = historyDecisions.filter((d) => d.skipped).map((d) => d.name);
+    expect(
+      skipped,
+      `完整历史下这些用例被跳过了，说明 skip 条件被放宽（放回去的变异：missing.length || true）：${skipped.join(", ")}`,
+    ).toEqual([]);
+    const notRun = historyDecisions.filter((d) => !d.completed).map((d) => d.name);
+    expect(
+      notRun,
+      `完整历史下这些用例没跑到最后一条断言（走了错路径或中途失败）：${notRun.join(", ")}`,
+    ).toEqual([]);
   });
 });
