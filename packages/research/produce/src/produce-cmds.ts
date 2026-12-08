@@ -540,10 +540,6 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       }
 
     case "show": {
-      if (!rest[0]) {
-        bad(ctx, "usage: produce show <artifactId> [--json]");
-        return 2;
-      }
       try {
         const raw = env.pgUrl
           ? await env.asyncStore.queryOne(ARTIFACT_GET_SQL, [rest[0]])
