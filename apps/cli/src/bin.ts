@@ -642,14 +642,9 @@ export async function main(argv: string[]): Promise<number> {
     // refused on PG; cross-tree `node cond --due [--days N]` is read-only and open on PG (with preflight checks).
     if (group === "node" && args.flags.eval !== undefined) { bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL"); return 2; }
     if (group === "node" && action === "cond" && args.flags.due !== undefined) {
-      if (args.flags.due !== true) { bad(ctx, "node cond --due is a boolean flag and takes no value"); return 2; }
-      if (args._.length > 2) { bad(ctx, "usage: node cond --due [--days N] [--eval] [--json]   (cross-tree sweep takes no positional arguments)"); return 2; }
-      if (args.flags.days !== undefined) {
-        if (args.flags.days === true || String(args.flags.days).trim() === "" || !Number.isFinite(Number(args.flags.days)) || Number(args.flags.days) < 0) {
-          bad(ctx, "node cond --due --days requires a non-negative number");
-          return 2;
-        }
-      }
+      const { preflightCondDue } = await import("../../../packages/techtree/model/src/cmds");
+      const usageProblem = preflightCondDue(args._.slice(2), args.flags);
+      if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
     if (group === "task" && action === "add" && args.flags.node !== undefined) { bad(ctx, "PG mode: task add --node needs rel on PG; omit --node or drop YGL_DB_URL"); return 2; }
     if (!(process.env.YGL_SESSION || process.env.DSH_SESSION_ID || "").trim()) {

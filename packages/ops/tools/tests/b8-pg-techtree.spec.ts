@@ -189,12 +189,18 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     for (const side of ["pg", "sqlite"] as const) {
       expect(cli(side, ["node", "cond", "add", "B", "--name", "due_eval", "--op", "eval", "--value", dueQuestion, "--json"]).rc).toBe(0);
       expect(cli(side, ["node", "cond", "add", "B", "--name", "far_eval", "--op", "eval", "--value", farQuestion, "--json"]).rc).toBe(0);
+      // Add a second tree ('Alpha-due' < 'w1-tree' in COLLATE "C" / SQLite binary order) so cross-tree ordering is exercised on real PG
+      expect(cli(side, ["tree", "new", "Alpha-due", "--json"]).rc).toBe(0);
+      expect(cli(side, ["node", "add", "A2", "--name", "AlphaNode", "--json"]).rc).toBe(0);
+      expect(cli(side, ["node", "cond", "add", "A2", "--name", "alpha_due_eval", "--op", "eval", "--value", dueQuestion, "--json"]).rc).toBe(0);
+      // Restore active tree to w1-tree for subsequent tests in this file
+      expect(cli(side, ["tree", "use", "w1-tree", "--json"]).rc).toBe(0);
     }
     const pgDue = json(cli("pg", ["node", "cond", "--due", "--days", "7", "--json"]));
     const sqDue = json(cli("sqlite", ["node", "cond", "--due", "--days", "7", "--json"]));
     const norm = (rows: any[]) => rows.map(({ tree_id: _tid, node_id: _nid, ...rest }) => rest);
     expect(norm(pgDue)).toEqual(norm(sqDue));
-    expect(pgDue.map((r: any) => r.name)).toEqual(["due_eval"]);
+    expect(pgDue.map((r: any) => `${r.tree}/${r.name}`)).toEqual(["Alpha-due/alpha_due_eval", "w1-tree/due_eval"]);
 
     // Strictly read-only on an unbound home: zero pg-binding.json created
     const unboundHome = join(dir, "pg-due-unbound-home");

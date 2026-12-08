@@ -163,6 +163,33 @@ describe("#176 W1-T6 node cond --due on PG", () => {
     expect(preflightCondDue([], { due: true, days: "-1" })).toMatch(/non-negative number/);
   });
 
+  it("preflightCondDue is enforced on PG (rc=2) while SQLite preserves legacy rc=0 compatibility", async () => {
+    const db = new DB(":memory:", { lock: false });
+    try {
+      seedMultiTreeDb(db);
+      const { pgAdb } = makePgAdapterBackedBySqlite(db);
+      const pgTrees = new AsyncTreeStore(null as any, pgAdb);
+      const sqTrees = new AsyncTreeStore(db);
+      const pgEnv: any = { group: "node", ctx: { json: true, color: false, quiet: false }, db: null, home: "/nonexistent-ro", pgUrl: "postgres://u:p@127.0.0.1:5432/ygl" };
+      const sqEnv: any = { group: "node", ctx: { json: true, color: false, quiet: false }, db, home: "/nonexistent-ro" };
+
+      const legacyCases: Array<{ label: string; rest: string[]; flags: Record<string, unknown> }> = [
+        { label: "--days -1", rest: [], flags: { due: true, days: "-1", json: true } },
+        { label: "--days abc", rest: [], flags: { due: true, days: "abc", json: true } },
+        { label: "--days (bare boolean)", rest: [], flags: { due: true, days: true, json: true } },
+        { label: "positional k", rest: ["k"], flags: { due: true, json: true } },
+      ];
+      for (const c of legacyCases) {
+        const sqRes = await captureRunWith(() => runWith(sqEnv, sqTrees, "cond", c.rest, { _: ["node", "cond", ...c.rest], flags: c.flags }));
+        expect(sqRes.rc, `SQLite ${c.label}`).toBe(0);
+        const pgRes = await captureRunWith(() => runWith(pgEnv, pgTrees, "cond", c.rest, { _: ["node", "cond", ...c.rest], flags: c.flags }));
+        expect(pgRes.rc, `PG ${c.label}`).toBe(2);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it.skipIf(!existsSync(BIN))("CLI bundle PG gate: bad --due/--days/--eval stay rc=2 before connecting; valid --due reaches PG without writing local files", () => {
     const home = mkdtempSync(join(tmpdir(), "ygl-cond-due-pg-cli-"));
     try {

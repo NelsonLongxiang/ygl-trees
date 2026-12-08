@@ -92,7 +92,7 @@ async function runPgExport(env: Env, url: string, flags: Env["args"]["flags"]): 
   }
 }
 
-/** #176 W1-T6: usage preflight for `node cond --due [--days N]` shared by CLI PG gate and handler. */
+/** #176 W1-T6: PG-only usage preflight for `node cond --due [--days N]` shared by CLI PG gate and handler (SQLite preserves legacy behavior). */
 export function preflightCondDue(rest: string[], flags: Record<string, any> | undefined): string | null {
   if (!flags || flags.due === undefined) return null;
   if (flags.due !== true) return "node cond --due is a boolean flag and takes no value";
@@ -383,15 +383,17 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
   // resolve/unlock stay human (same discipline as predict audit). Pre-tree-
   // resolution like ready --all: --due is inherently cross-tree.
   // #176 W1-T6: read-only cross-tree sweep works on both SQLite and PG (--eval stays SQLite-only).
-  if (env.group === "node" && action === "cond" && args?.flags?.due !== undefined) {
-    const usageProblem = preflightCondDue(rest, args?.flags);
-    if (usageProblem) {
-      bad(ctx, usageProblem);
-      return 2;
-    }
-    if (env.pgUrl && args?.flags?.eval !== undefined) {
-      bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL");
-      return 2;
+  if (env.group === "node" && action === "cond" && ((env.pgUrl && args?.flags?.due !== undefined) || args?.flags?.due === true)) {
+    if (env.pgUrl) {
+      const usageProblem = preflightCondDue(rest, args?.flags);
+      if (usageProblem) {
+        bad(ctx, usageProblem);
+        return 2;
+      }
+      if (args?.flags?.eval !== undefined) {
+        bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL");
+        return 2;
+      }
     }
     const days = flagNum("days", 7);
     const ctxName = flagStr("context", "default");
