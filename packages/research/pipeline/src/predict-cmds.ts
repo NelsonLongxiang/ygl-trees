@@ -21,10 +21,16 @@ export async function run(env: Env, project: any, args: any, action: string): Pr
     bad(ctx, "--channel requires a nonempty channel name"); return 2;
   }
   const workspace = flags.all === true && action !== "audit";
-  const claims = store.db.all(
-    "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
-    workspace ? [] : [project.id]
-  ) as any[];
+  // #176 W1-P1: PG goes through the async face (same SQL, same params; PgAsyncDb rewrites ? to $n).
+  const claims = env.pgUrl
+    ? await env.asyncStore.query(
+        "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
+        workspace ? [] : [project.id]
+      )
+    : store.db.all(
+        "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
+        workspace ? [] : [project.id]
+      ) as any[];
   if (!claims.length && action !== "score") {
     if (ctx.json) emitJson(ctx, []); else out(ctx, paint(C.dim, "  no [预测·…] claims in this project", ctx.color));
     return 0;
@@ -34,6 +40,7 @@ export async function run(env: Env, project: any, args: any, action: string): Pr
     ? Math.floor((Date.parse(deadline + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 86400000) : null;
 
   if (action === "audit") {
+    if (env.pgUrl) { bad(ctx, "PG mode: predict audit needs the SQLite workspace face (npm probe + state source + tree counts); drop YGL_DB_URL"); return 2; }
     const state = flags.state ? await loadStateSource(String(flags.state)) : null;
     if (flags.state && !state && !ctx.json) out(ctx, paint(C.yellow, "  ⚠ " + "--state " + flags.state + " 加载失败（文件/URL 不可读或非 JSON）——相关判据回落 manual", ctx.color));
     const rows = (await auditPredictions({ claims, db: store.db, npmProbe: flags.offline !== true, state })).map(r => {
@@ -55,7 +62,9 @@ export async function run(env: Env, project: any, args: any, action: string): Pr
   }
 
   const settled = new Map<string, { brier: string; settler: string }>();
-  if (claims.length) for (const r of store.db.all("SELECT ce.claim_id,e.note,e.created FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id ORDER BY e.created")) {
+  if (claims.length) for (const r of (env.pgUrl
+    ? await env.asyncStore.query("SELECT ce.claim_id,e.note,e.created FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id ORDER BY e.created")
+    : store.db.all("SELECT ce.claim_id,e.note,e.created FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id ORDER BY e.created")) as any[]) {
     const m = /outcome=(1|0), brier=([\d.]+), settler=([^\s]+)\s*$/.exec(r.note || "");
     if (m) settled.set(r.claim_id, { brier: m[2], settler: m[3] });
   }
