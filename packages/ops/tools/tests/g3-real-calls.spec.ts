@@ -5,7 +5,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -208,11 +208,123 @@ describe("#96 G3 real-calls", () => {
       ["--min-registered", "abc"],
       ["--require-registered", "--min-registered", "1"],
       ["--record", outPath, "--bogus"],
+      ["--file", DOC, "--file", DOC],
+      ["--record", outPath, "--record", join(scratch, "other.json")],
+      ["--require-registered", "--require-registered"],
+      ["--min-registered", "1", "--min-registered", "2"],
     ];
     for (const argv of badArgvs) {
       const r = spawnSync(NODE, ["scripts/real-calls.mjs", ...argv], { encoding: "utf8", cwd: REPO });
       expect(r.status, `argv=${JSON.stringify(argv)}`).toBe(2);
     }
     expect(existsSync(outPath)).toBe(false);
+  });
+
+  it("refuses --record with rc=2 when pointing to the registry file itself (direct or via symlink) without modifying bytes", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-self-"));
+    const reg = join(scratch, "reg.md");
+    const regText = "### 正例：真实调用\n- **判据**：a\n- **工具**：b\n- **往返**：返回 {\"ok\":true}。\n- **rc**：0\n- **反证**：若失败则不成立。\n";
+    writeFileSync(reg, regText, "utf8");
+    const linkPath = join(scratch, "reg-link.md");
+    symlinkSync(reg, linkPath);
+
+    const cases: string[][] = [
+      ["--check", "--record", DOC],
+      ["--file", reg, "--record", reg],
+      ["--file", linkPath, "--record", reg],
+      ["--file", reg, "--record", linkPath],
+    ];
+    for (const argv of cases) {
+      const r = spawnSync(NODE, ["scripts/real-calls.mjs", ...argv], { encoding: "utf8", cwd: REPO });
+      expect(r.status, `argv=${JSON.stringify(argv)}`).toBe(2);
+    }
+    expect(readFileSync(DOC, "utf8")).toBe(original);
+    expect(readFileSync(reg, "utf8")).toBe(regText);
+  });
+
+  it("overwrites/invalidates a prior ok:true receipt on registry read errors (directory, chmod 000) and unwritable receipt dir", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-stale-"));
+    const okReg = join(scratch, "ok.md");
+    writeFileSync(okReg, "### 正例：真实调用\n- **判据**：a\n- **工具**：b\n- **往返**：返回 {\"ok\":true}。\n- **rc**：0\n- **反证**：若失败则不成立。\n", "utf8");
+    const recDir = join(scratch, "receipts");
+    mkdirSync(recDir, { recursive: true });
+    const rec = join(recDir, "g3.json");
+
+    // Round 1: pass writes ok:true
+    const r1 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", okReg, "--record", rec, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(r1.status, String(r1.stderr)).toBe(0);
+    expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+
+    // Round 2a: registry path is a directory (EISDIR) -> rc=1 and receipt overwritten to ok:false (unreadable-registry)
+    const dirAsReg = join(scratch, "reg-is-dir");
+    mkdirSync(dirAsReg, { recursive: true });
+    const rDir = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", dirAsReg, "--record", rec, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rDir.status).toBe(1);
+    const savedDir = JSON.parse(readFileSync(rec, "utf8"));
+    expect(savedDir).toMatchObject({ ok: false, registry_sha256: null, registered: 0 });
+    expect(savedDir.findings.map((f: { kind: string }) => f.kind)).toEqual(["unreadable-registry"]);
+
+    if (process.platform !== "win32" && !(typeof process.geteuid === "function" && process.geteuid() === 0)) {
+      // Re-seed ok:true, then make registry unreadable (chmod 000) -> rc=1 and receipt overwritten to ok:false
+      expect(spawnSync(NODE, ["scripts/real-calls.mjs", "--file", okReg, "--record", rec], { encoding: "utf8", cwd: REPO }).status).toBe(0);
+      expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+      const lockedReg = join(scratch, "locked.md");
+      writeFileSync(lockedReg, "### 正例：locked\n", "utf8");
+      chmodSync(lockedReg, 0o000);
+      try {
+        const rLocked = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", lockedReg, "--record", rec, "--json"], { encoding: "utf8", cwd: REPO });
+        expect(rLocked.status).toBe(1);
+        const savedLocked = JSON.parse(readFileSync(rec, "utf8"));
+        expect(savedLocked.ok).toBe(false);
+        expect(savedLocked.findings.map((f: { kind: string }) => f.kind)).toEqual(["unreadable-registry"]);
+      } finally {
+        try { chmodSync(lockedReg, 0o644); } catch {}
+      }
+
+      // Re-seed ok:true, then make receipt dir read-only (0555) -> rc=1 and prior ok:true receipt invalidated to ok:false
+      expect(spawnSync(NODE, ["scripts/real-calls.mjs", "--file", okReg, "--record", rec], { encoding: "utf8", cwd: REPO }).status).toBe(0);
+      expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+      chmodSync(recDir, 0o555);
+      try {
+        const rRoDir = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", okReg, "--record", rec, "--json"], { encoding: "utf8", cwd: REPO });
+        expect(rRoDir.status).toBe(1);
+        expect(JSON.parse(String(rRoDir.stdout)).ok).toBe(false);
+        expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(false);
+      } finally {
+        try { chmodSync(recDir, 0o755); } catch {}
+      }
+    }
+  });
+
+  it("ignores ### headings inside fenced code blocks and HTML comments when counting --require-registered", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-fence-"));
+    const reg = join(scratch, "fenced.md");
+    writeFileSync(reg, [
+      "# G3 registry",
+      "```markdown",
+      "### 正例：代码围栏里的假条目",
+      "- **判据**：a",
+      "- **工具**：b",
+      "- **往返**：返回 {\"ok\":true}。",
+      "- **rc**：0",
+      "- **反证**：若失败则不成立。",
+      "```",
+      "<!--",
+      "### 正例：HTML 注释里的假条目",
+      "- **判据**：a",
+      "- **工具**：b",
+      "- **往返**：返回 {\"ok\":true}。",
+      "- **rc**：0",
+      "- **反证**：若失败则不成立。",
+      "-->",
+    ].join("\n"), "utf8");
+    const r = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", reg, "--require-registered", "--json"], { encoding: "utf8", cwd: REPO });
+    expect(r.status).toBe(1);
+    expect(JSON.parse(String(r.stdout))).toMatchObject({
+      ok: false,
+      registered: 0,
+      min_registered: 1,
+      findings: [{ section: "(registry)", kind: "insufficient-registered" }],
+    });
   });
 });

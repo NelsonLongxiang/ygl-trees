@@ -220,7 +220,7 @@
     },
     {
       "path": "scripts/real-calls.mjs",
-      "sha256": "1f5746cdd5b26cf6ff16321da2e375eb84a6d8c4f21827744d8945a414c26025",
+      "sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
       "role": "gate"
     },
     {
@@ -1875,6 +1875,14 @@
       "reason": "#96 G3 hardening: add --record auditable JSON receipt, --file, --require-registered/--min-registered, and strict fail-closed CLI arg parsing",
       "actor": "agy-neon",
       "at": "2026-12-08T04:32:04.603Z"
+    },
+    {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "1f5746cdd5b26cf6ff16321da2e375eb84a6d8c4f21827744d8945a414c26025",
+      "new_sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
+      "reason": "#443 rework: refuse --record targeting registry (rc=2), overwrite/invalidate stale ok:true receipt on read/write errors, strip fenced/comment headings",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:04:54.480Z"
     }
   ],
   "kind": "engine",

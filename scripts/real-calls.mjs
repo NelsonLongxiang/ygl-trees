@@ -15,8 +15,8 @@
  *                               [--require-registered | --min-registered <N>]
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SCHEMA = "ygl.g3.real-calls.v1";
@@ -85,6 +85,33 @@ function parseArgs(argv) {
   };
 }
 
+function canonicalPath(p) {
+  const abs = resolve(p);
+  const tailParts = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tailParts.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(realpathSync(cur), ...tailParts);
+  } catch {
+    return abs;
+  }
+}
+
+function isSameFilePath(a, b) {
+  if (canonicalPath(a) === canonicalPath(b)) return true;
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (sa.dev && sb.dev && sa.ino && sb.ino && sa.dev === sb.dev && sa.ino === sb.ino) return true;
+  } catch {}
+  return false;
+}
+
 function displayRegistryPath(absPath) {
   const rel = relative(ROOT, absPath);
   if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel.replace(/\\/g, "/");
@@ -93,14 +120,77 @@ function displayRegistryPath(absPath) {
 
 function writeAtomicJson(filePath, data) {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+function writeOrInvalidateReceipt(recordPath, receipt) {
+  try {
+    writeAtomicJson(recordPath, receipt);
+  } catch (err) {
+    try {
+      if (existsSync(recordPath) && statSync(recordPath).isFile()) {
+        const invalidated = { ...receipt, ok: false, record_error: String(err?.message || err) };
+        try {
+          writeFileSync(recordPath, JSON.stringify(invalidated, null, 2) + "\n", "utf8");
+        } catch {
+          try { rmSync(recordPath, { force: true }); } catch {}
+        }
+      }
+    } catch {}
+    throw err;
+  }
+}
+
+function stripFencesAndComments(md) {
+  const withoutComments = md.replace(/<!--[\s\S]*?-->/g, "");
+  const out = [];
+  let fence = null;
+  for (const line of withoutComments.split(/\r?\n/)) {
+    const m = /^(\s*)(`{3,}|~{3,})/.exec(line);
+    if (m) {
+      const marker = m[2][0];
+      if (!fence) fence = { ch: marker, len: m[2].length };
+      else if (fence.ch === marker && m[2].length >= fence.len && /^\s*$/.test(line.slice(m[0].length))) fence = null;
+      continue;
+    }
+    if (!fence) out.push(line);
+  }
+  return out.join("\n");
 }
 
 const opts = parseArgs(process.argv.slice(2));
 const DOC = opts.docPath;
+if (opts.recordPath && isSameFilePath(opts.recordPath, DOC)) {
+  usage("--record path must not point to the registry file itself");
+}
 const recordedAt = new Date().toISOString();
+
+function emitAndExit(receipt, exitCode, humanFn) {
+  let code = exitCode;
+  if (opts.recordPath) {
+    try {
+      writeOrInvalidateReceipt(opts.recordPath, receipt);
+    } catch (err) {
+      receipt.ok = false;
+      receipt.record_error = String(err?.message || err);
+      code = 1;
+    }
+  }
+  if (opts.asJson) {
+    console.log(JSON.stringify(receipt, null, 1));
+  } else {
+    humanFn(receipt);
+    if (receipt.record_error) console.error(`real-calls: failed to write receipt ${opts.recordPath}: ${receipt.record_error}`);
+  }
+  process.exit(code);
+}
 
 if (!existsSync(DOC)) {
   const msg = `real-calls: registry missing at ${DOC}`;
@@ -116,15 +206,30 @@ if (!existsSync(DOC)) {
     error: msg,
     findings: [{ section: "(registry)", kind: "missing-registry", detail: msg }],
   };
-  if (opts.recordPath) writeAtomicJson(opts.recordPath, receipt);
-  if (opts.asJson) console.log(JSON.stringify(receipt, null, 1));
-  else console.error(msg);
-  process.exit(1);
+  emitAndExit(receipt, 1, () => console.error(msg));
 }
 
-const rawBuf = readFileSync(DOC);
+let rawBuf;
+try {
+  rawBuf = readFileSync(DOC);
+} catch (err) {
+  const msg = `real-calls: failed to read registry at ${DOC}: ${String(err?.message || err)}`;
+  const receipt = {
+    schema: SCHEMA,
+    gate: "G3",
+    recorded_at: recordedAt,
+    registry_path: displayRegistryPath(DOC),
+    registry_sha256: null,
+    ok: false,
+    registered: 0,
+    min_registered: opts.minRegistered,
+    error: msg,
+    findings: [{ section: "(registry)", kind: "unreadable-registry", detail: msg }],
+  };
+  emitAndExit(receipt, 1, () => console.error(msg));
+}
 const registrySha256 = createHash("sha256").update(rawBuf).digest("hex");
-const text = rawBuf.toString("utf8");
+const text = stripFencesAndComments(rawBuf.toString("utf8"));
 // 登记条目以 `### ` 开头；模板/示例节（含「例：」「示例」）不计入判据，但也不允许它们冒充已登记判据。
 const sections = text.split(/^### /m).slice(1).map((s) => ({
   title: (s.split("\n")[0] || "").trim(),
@@ -174,13 +279,9 @@ const receipt = {
   min_registered: opts.minRegistered,
   findings,
 };
-if (opts.recordPath) writeAtomicJson(opts.recordPath, receipt);
-if (opts.asJson) {
-  console.log(JSON.stringify(receipt, null, 1));
-} else {
-  for (const f of findings) console.error(`  ✗ [${f.kind}] ${f.section} — ${f.detail}`);
-  console.log(`  ~ registered judgements      ${registered}`);
-  if (opts.recordPath) console.log(`  ~ receipt                    ${opts.recordPath}`);
-  console.log(`real-calls: ${ok ? "every registered judgement carries a round trip (G3)" : `${findings.length} finding(s) — G3 not satisfied`}`);
-}
-process.exit(ok ? 0 : 1);
+emitAndExit(receipt, ok ? 0 : 1, (r) => {
+  for (const f of r.findings) console.error(`  ✗ [${f.kind}] ${f.section} — ${f.detail}`);
+  console.log(`  ~ registered judgements      ${r.registered}`);
+  if (opts.recordPath && !r.record_error) console.log(`  ~ receipt                    ${opts.recordPath}`);
+  console.log(`real-calls: ${r.ok ? "every registered judgement carries a round trip (G3)" : `${r.findings.length} finding(s) — G3 not satisfied`}`);
+});
