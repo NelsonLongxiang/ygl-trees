@@ -3,6 +3,7 @@ import { validateScope } from "../../../packages/core/text/src/scope";
 import { LIBRARY_LIST_USAGE, LIBRARY_PROJECT_HELP, validateLibraryProject } from "../../../packages/ops/tools/src/library-usage";
 import { redactPgUrl } from "../../../packages/core/database/src/asyncdb";
 import { checkPgWorkspace, bindPgWorkspace, verifyPgBinding, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion } from "../../../packages/core/database/src/pg-workspace";
+import { formatNativeAbiError, runDbFreeDoctor } from "../../../packages/core/database/src/native-abi";
 /**
  * Command-line entry for ygl-trees (DSH bin.ts shape: shebang + self-execute;
  * root package.json bin field points at the compiled dist file — the old
@@ -597,15 +598,17 @@ export async function main(argv: string[]): Promise<number> {
   // #176 W1-L1: rel add/rm/list/prune on PG (bare `rel` = list; `prune --dry-run` is read-only).
   const PG_REL_WRITES = group === "rel" && isPgRelWrite(action, args.flags);
   const PG_REL = group === "rel" && (!action || ["add", "rm", "list", "prune"].includes(action));
+  // #176 W1-P1: read-only produce artifact projections on PG (list/show; writes stay rc2).
+  const PG_PRODUCE = group === "produce" && ["list", "show"].includes(action || "");
   // #176 W1-J1: read-only job projections on PG (list/show/logs).
   const PG_JOB = group === "job" && ["list", "show", "logs"].includes(action || "");
-  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_JOB || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
+  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | job list/show/logs | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | job list/show/logs | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -650,6 +653,9 @@ export async function main(argv: string[]): Promise<number> {
     if (PG_REL) {
       const usageProblem = relPreflight(action || "", args._.slice(2), args.flags);
       if (usageProblem) { bad(ctx, usageProblem); return 2; }
+    }
+    if (PG_PRODUCE && action === "show" && !args._[2]) {
+      bad(ctx, "usage: produce show <artifactId> [--json]"); return 2;
     }
     try {
       {
@@ -698,6 +704,13 @@ export async function main(argv: string[]): Promise<number> {
           );
           if (PG_REL_WRITES) cols.events = eventColumns;
           await requirePgColumns(ds, cols);
+        }
+        if (PG_PRODUCE) {
+          await requirePgColumns(ds, {
+            artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"],
+            projects: ["id", "name", "status"],
+            meta: ["key", "value"],
+          });
         }
         if (PG_JOB && action) {
           await requirePgColumns(ds, {
@@ -752,6 +765,10 @@ export async function main(argv: string[]): Promise<number> {
   // sends authors the wrong way (they need examples, not a database).
   const VERIFY_DB_FREE = group === "verify" && (action === "example" || action === "lint-candidates" || action === "probe" || action === "self-check" || action === "collect"); // #93-①: self-check 语料驱动
   if (VERIFY_DB_FREE) process.env.YGL_DB_NO_CREATE = "1"; // #18: 不静默建库（缺库→:memory:）
+  // #430: `ygl-trees doctor` can diagnose native-abi / driver even when no workspace DB exists yet.
+  if (!pgUrl && group === "doctor" && !action && !require("node:fs").existsSync(file)) {
+    return runDbFreeDoctor(ctx, file, args);
+  }
   const needInit = !pgUrl && !(group === "db" && action === "init") && group !== "plugin" && !VERIFY_DB_FREE; // B7: PG 模式不要求 SQLite 工作区
   if (needInit && !require("node:fs").existsSync(file)) {
     // #18.3: a missing workspace is a RUNTIME condition (db not initialized),
@@ -828,6 +845,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       reportStartupFailure(e, home, VERSION);
       bad(ctx, "startup failed; inspect the private startup report");
+      return 1;
+    }
+    const abiHint = formatNativeAbiError(e);
+    if (abiHint) {
+      if (group === "doctor" && !action) return runDbFreeDoctor(ctx, file, args, e);
+      bad(ctx, abiHint);
       return 1;
     }
     bad(ctx, `cannot open database ${file}: ${e?.message || e}`);
@@ -1302,6 +1325,10 @@ export function generateLlmsManifest(): string {
 if (require.main === module) {
   main(process.argv.slice(2)).then(
     (rc) => { if (typeof rc === "number") process.exitCode = rc; },
-    () => { process.exitCode = 1; }
+    (err) => {
+      const abiHint = formatNativeAbiError(err);
+      if (abiHint) console.error(abiHint);
+      process.exitCode = 1;
+    }
   );
 }
