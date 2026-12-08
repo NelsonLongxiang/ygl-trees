@@ -32,11 +32,15 @@ const READY_META_STMTS =
   "INSERT OR REPLACE INTO metadata VALUES('format','2');" +
   "INSERT OR REPLACE INTO metadata VALUES('ready','1');";
 
-function hasCompleteSchema(db: any): boolean {
+function schemaObjectCount(db: any): number {
   const present = new Set(
     (db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index')").all() as Array<{ name: string }>).map((r) => r.name),
   );
-  return SCHEMA_OBJECTS.every((name) => present.has(name));
+  return SCHEMA_OBJECTS.filter((name) => present.has(name)).length;
+}
+
+function hasCompleteSchema(db: any): boolean {
+  return schemaObjectCount(db) === SCHEMA_OBJECTS.length;
 }
 
 function open(root: string, opts: { ensureSchema?: boolean } = {}) {
@@ -140,18 +144,24 @@ async function readRecord(root:string,kind:string,name:string) {
 /** Legacy import/recovery runs before server readiness, never on a list request. */
 export async function prepareListIndex(home:string):Promise<void> {
   const root=join(home,"verify"),dirtyFile=join(root,".list-index-dirty");
+  // #437: read the dirty marker BEFORE listing directories. A dirty marker is always written
+  // after its source JSON lands on disk, so reading dirty first guarantees any marker we later
+  // clear corresponds to files already visible to readdir; otherwise a concurrent write + dirty
+  // marker landing between readdir and reading dirty would be cleared without indexing the file.
+  const dirty=existsSync(dirtyFile)?readFileSync(dirtyFile,"utf8"):null;
   for(const kind of ["reports","archives"]){const d=join(root,kind);if(!existsSync(d))mkdirSync(d,{recursive:true});}
   const [reportNames,archiveNames]=await Promise.all(["reports","archives"].map(async kind=>
     (await readdir(join(root,kind))).filter(f=>f.endsWith(".json")&&ID.test(f.slice(0,-5)))
   ));
   const namesByKind:Record<string,string[]>={reports:reportNames,archives:archiveNames};
-  const dirty=existsSync(dirtyFile)?readFileSync(dirtyFile,"utf8"):null;
   const db=open(root,{ensureSchema:false});
   try {
-    const schemaComplete=hasCompleteSchema(db);
-    // #298: empty fresh workspace fast-path — batch schema DDL and ready metadata into ONE
-    // transaction instead of 12+ separate autocommit WAL flushes (critical under Windows NTFS load).
-    if(!schemaComplete&&reportNames.length===0&&archiveNames.length===0&&!dirty){
+    const existingObjects=schemaObjectCount(db);
+    const schemaComplete=existingObjects===SCHEMA_OBJECTS.length;
+    // #298: empty fresh workspace fast-path (only when zero schema objects exist so partially
+    // dropped databases still reconcile stale rows) — batch schema DDL and ready metadata into
+    // ONE transaction instead of 12+ separate autocommit WAL flushes.
+    if(existingObjects===0&&reportNames.length===0&&archiveNames.length===0&&!dirty){
       db.exec(`BEGIN IMMEDIATE;${SCHEMA_STMTS}${READY_META_STMTS}COMMIT;`);
       return;
     }
