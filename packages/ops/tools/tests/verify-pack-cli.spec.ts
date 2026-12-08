@@ -497,16 +497,20 @@ describe("#205 S4 Slice 3 bundled CLI E2E (SQLite): pack registry & bound instan
       expect(afterRetire.status).toBe(2);
       expect(JSON.parse(afterRetire.stdout).reason).toBe("retired");
 
-      // 10. Backward compatibility: without --require-registered-pack, unregistered pack still creates instance
-      const compat = runCli(home, [
+      // 10. #440: without --require-registered-pack the pack must still be registered; --allow-unregistered opts out
+      const bare = [
         "verify", "instance", "create",
         "--pack", "ygl-v-pr-gate@1.0.0",
         "--target", "git:org/repo-c",
         "--owner", "carol",
         "--json",
-      ]);
+      ];
+      const refused = runCli(home, bare);
+      expect(refused.status).toBe(1);
+      expect(JSON.parse(refused.stdout).reason).toBe("not_registered");
+      const compat = runCli(home, [...bare, "--allow-unregistered"]);
       expect(compat.status).toBe(0);
-      expect(JSON.parse(compat.stdout).pack).toBe("ygl-v-pr-gate");
+      expect(JSON.parse(compat.stdout)).toMatchObject({ pack: "ygl-v-pr-gate", unregistered_allowed: true });
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

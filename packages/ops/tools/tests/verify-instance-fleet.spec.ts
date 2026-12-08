@@ -179,7 +179,7 @@ describe.skipIf(!existsSync(BIN))("#205 S5 Slice 4: verify instance fleet real b
     const legacyId = imp.json.instance.id;
 
     const created = runCli(home, [
-      "verify", "instance", "create",
+      "verify", "instance", "create", "--allow-unregistered",
       "--pack", "@alpha/ygl-v-gate@1.0.0",
       "--target", "git:org/alpha",
       "--owner", "alice",
