@@ -13,9 +13,9 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: decodes %XX / 8.3 paths
@@ -89,18 +89,57 @@ function usage(msg) {
   process.exit(2);
 }
 
-function readHeadSha(root) {
-  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", timeout: 5_000 });
-  if (top.error || top.status !== 0) return null;
+function canonicalPath(p) {
+  const abs = resolve(p);
+  const tailParts = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tailParts.unshift(basename(cur));
+    cur = parent;
+  }
   try {
-    if (realpathSync(String(top.stdout || "").trim()) !== realpathSync(root)) return null;
+    return join(realpathSync(cur), ...tailParts);
   } catch {
-    return null;
+    return abs;
+  }
+}
+
+function readGitState(root) {
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  if (top.error || top.status !== 0) {
+    return { head_sha: null, worktree_dirty: null, worktree_dirty_files: [] };
+  }
+  try {
+    if (realpathSync(String(top.stdout || "").trim()) !== realpathSync(root)) {
+      return { head_sha: null, worktree_dirty: null, worktree_dirty_files: [] };
+    }
+  } catch {
+    return { head_sha: null, worktree_dirty: null, worktree_dirty_files: [] };
   }
   const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5_000 });
-  if (r.error || r.status !== 0) return null;
-  const sha = String(r.stdout || "").trim();
-  return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  const rawSha = !r.error && r.status === 0 ? String(r.stdout || "").trim() : "";
+  const head_sha = /^[0-9a-f]{40}$/i.test(rawSha) ? rawSha : null;
+
+  const st = spawnSync("git", ["status", "--porcelain", "--untracked-files=no", "-z"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  if (st.error || st.status !== 0) {
+    return { head_sha, worktree_dirty: true, worktree_dirty_files: ["<git status failed>"] };
+  }
+  const parts = String(st.stdout || "").split("\0");
+  const dirtySet = new Set();
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (filePath) dirtySet.add(filePath);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      i += 1;
+    }
+  }
+  const worktree_dirty_files = [...dirtySet].sort();
+  return { head_sha, worktree_dirty: worktree_dirty_files.length > 0, worktree_dirty_files };
 }
 
 function pinsDigest(pins) {
@@ -130,6 +169,28 @@ function writeReceiptAtomic(recordPath, report) {
     throw err;
   }
 }
+
+function writeOrInvalidateReceipt(recordPath, report) {
+  try {
+    writeReceiptAtomic(recordPath, report);
+  } catch (err) {
+    // If atomic replace fails (e.g. unwritable parent dir), still try to invalidate
+    // any stale receipt file at recordPath so an earlier ok:true cannot survive on disk.
+    try {
+      if (existsSync(recordPath) && statSync(recordPath).isFile()) {
+        const invalidated = { ...report, ok: false, record_error: String(err?.message || err) };
+        try {
+          writeFileSync(recordPath, JSON.stringify(invalidated, null, 2) + "\n", "utf8");
+        } catch {
+          try { rmSync(recordPath, { force: true }); } catch {}
+        }
+      }
+    } catch {}
+    throw err;
+  }
+}
+
+let activeRecordContext = null;
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -365,6 +426,24 @@ async function main() {
     process.exit(0);
   }
 
+  // Guard --record against colliding with any pin target file, testFile, or manifest.
+  if (opts.recordPath) {
+    const recCanon = canonicalPath(opts.recordPath);
+    const protectedPaths = new Set();
+    if (opts.manifestPath) protectedPaths.add(canonicalPath(opts.manifestPath));
+    for (const pin of pins) {
+      const fAbs = insideRoot(opts.root, pin.file);
+      if (fAbs) protectedPaths.add(canonicalPath(fAbs));
+      if (pin.testFile) {
+        const tAbs = insideRoot(opts.root, pin.testFile);
+        if (tAbs) protectedPaths.add(canonicalPath(tAbs));
+      }
+    }
+    if (protectedPaths.has(recCanon)) {
+      usage("--record path must not collide with any pin target file, testFile, or manifest");
+    }
+  }
+
   // Validate target paths & anchor uniqueness up front.
   const anchorChecks = pins.map((pin) => {
     const fileAbs = insideRoot(opts.root, pin.file);
@@ -382,28 +461,77 @@ async function main() {
     return { id: pin.id, file: pin.file, ok: true, hits: 1, fileAbs };
   });
 
-  const headSha = readHeadSha(opts.root);
+  const gitState = readGitState(opts.root);
   const manifestSource = opts.manifestPath ?? "builtin";
   const digest = pinsDigest(pins);
+  const mode = opts.checkAnchorsOnly ? "check-anchors" : "run";
+
+  if (opts.recordPath) {
+    activeRecordContext = {
+      recordPath: opts.recordPath,
+      asJson: opts.asJson,
+      mode,
+      head_sha: gitState.head_sha,
+      worktree_dirty: gitState.worktree_dirty,
+      worktree_dirty_files: gitState.worktree_dirty_files,
+      manifest_source: manifestSource,
+      pins_sha256: digest,
+    };
+    // Invalidate any stale receipt at recordPath BEFORE running checks or mutating files.
+    const startAt = new Date().toISOString();
+    const inProgress = {
+      schema: RECEIPT_SCHEMA,
+      gate: "G5",
+      mode,
+      status: "in-progress",
+      recorded_at: startAt,
+      at: startAt,
+      head_sha: gitState.head_sha,
+      worktree_dirty: gitState.worktree_dirty,
+      worktree_dirty_files: gitState.worktree_dirty_files,
+      manifest_source: manifestSource,
+      pins_sha256: digest,
+      ok: false,
+      error: "G5 run in progress (not completed)",
+    };
+    try {
+      writeOrInvalidateReceipt(opts.recordPath, inProgress);
+    } catch (e) {
+      const failReport = {
+        ...inProgress,
+        status: "record-error",
+        ok: false,
+        record_error: String(e?.message || e),
+      };
+      delete failReport.error;
+      if (opts.asJson) console.log(JSON.stringify(failReport, null, 2));
+      else console.error(`mutation-pins: failed to initialize receipt ${opts.recordPath}: ${failReport.record_error}`);
+      process.exit(1);
+    }
+  }
 
   if (opts.checkAnchorsOnly) {
     const now = new Date().toISOString();
-    let ok = anchorChecks.every((c) => c.ok);
+    const dirtyRefused = Boolean(opts.recordPath && gitState.worktree_dirty === true);
+    let ok = anchorChecks.every((c) => c.ok) && !dirtyRefused;
     const report = {
       schema: RECEIPT_SCHEMA,
       gate: "G5",
       mode: "check-anchors",
       recorded_at: now,
       at: now,
-      head_sha: headSha,
+      head_sha: gitState.head_sha,
+      worktree_dirty: gitState.worktree_dirty,
+      worktree_dirty_files: gitState.worktree_dirty_files,
       manifest_source: manifestSource,
       pins_sha256: digest,
       ok,
+      ...(dirtyRefused ? { dirty_worktree_refused: true, reason: "dirty worktree: tracked files have uncommitted changes; refusing ok:true receipt for head_sha" } : {}),
       checks: anchorChecks.map(({ fileAbs: _ignore, ...rest }) => rest),
     };
     if (opts.recordPath) {
       try {
-        writeReceiptAtomic(opts.recordPath, report);
+        writeOrInvalidateReceipt(opts.recordPath, report);
       } catch (e) {
         ok = false;
         report.ok = false;
@@ -413,6 +541,7 @@ async function main() {
     if (opts.asJson) console.log(JSON.stringify(report, null, 2));
     else {
       for (const c of report.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.id}  ${c.file}${c.ok ? "" : ` — ${c.reason}`}`);
+      if (dirtyRefused) console.error(`mutation-pins: dirty worktree (${gitState.worktree_dirty_files.join(", ")}) — refusing ok:true receipt for ${gitState.head_sha}`);
       if (report.record_error) console.error(`mutation-pins: failed to write receipt ${opts.recordPath}: ${report.record_error}`);
       else if (opts.recordPath) console.log(`  ~ receipt recorded: ${opts.recordPath}`);
       console.log(`mutation-pins: anchor check ${ok ? "OK" : "FAIL"} (${report.checks.length} pin(s)) (G5)`);
@@ -521,6 +650,7 @@ async function main() {
     const originalText = originalBuf.toString("utf8");
     const mutatedText = originalText.replace(pin.anchor, () => pin.replacement);
     let rebuilt = false;
+    let wroteMutant = false;
     let restoredOk = false;
     let restoreError = null;
     let outcome = null;
@@ -529,6 +659,7 @@ async function main() {
     try {
       activeMutation = mutationState;
       writeFileSync(check.fileAbs, mutatedText, "utf8");
+      wroteMutant = true;
       if (pin.rebuild) {
         rebuilt = true;
         const b = await runPinRebuild(opts.root, pin);
@@ -552,9 +683,14 @@ async function main() {
       } else if (!outcome && interruptedSignal) {
         outcome = { status: "runner-error", ok: false, phase: "mutant", signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}` };
       }
+    } catch (e) {
+      outcome = { status: "runner-error", ok: false, phase: wroteMutant ? "mutant" : "mutate-write", error: String(e?.message || e) };
     } finally {
       try {
-        writeFileSync(check.fileAbs, originalBuf);
+        const currentSha = sha256(readFileSync(check.fileAbs));
+        if (wroteMutant || currentSha !== originalSha) {
+          writeFileSync(check.fileAbs, originalBuf);
+        }
         mutationState.restored = true;
         const afterSha = sha256(readFileSync(check.fileAbs));
         restoredOk = afterSha === originalSha;
@@ -595,17 +731,21 @@ async function main() {
   process.off("exit", onExitFallback);
 
   const now = new Date().toISOString();
-  let ok = !interruptedSignal && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
+  const dirtyRefused = Boolean(opts.recordPath && gitState.worktree_dirty === true);
+  let ok = !interruptedSignal && !dirtyRefused && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
   const report = {
     schema: RECEIPT_SCHEMA,
     gate: "G5",
     mode: "run",
     recorded_at: now,
     at: now,
-    head_sha: headSha,
+    head_sha: gitState.head_sha,
+    worktree_dirty: gitState.worktree_dirty,
+    worktree_dirty_files: gitState.worktree_dirty_files,
     manifest_source: manifestSource,
     pins_sha256: digest,
     ok,
+    ...(dirtyRefused ? { dirty_worktree_refused: true, reason: "dirty worktree: tracked files have uncommitted changes; refusing ok:true receipt for head_sha" } : {}),
     killed: results.filter((r) => r.status === "killed").length,
     total: results.length,
     ...(vitestEntry ? { vitest_entry: vitestEntry } : {}),
@@ -614,7 +754,7 @@ async function main() {
   };
   if (opts.recordPath) {
     try {
-      writeReceiptAtomic(opts.recordPath, report);
+      writeOrInvalidateReceipt(opts.recordPath, report);
     } catch (e) {
       ok = false;
       report.ok = false;
@@ -628,6 +768,7 @@ async function main() {
       const mark = r.ok ? "✓" : "✗";
       console.log(`  ${mark} ${r.id} (${r.issue || "-"})  [${r.status}]  ${r.ms}ms${r.reason ? ` — ${r.reason}` : r.error ? ` — ${r.error}` : ""}`);
     }
+    if (dirtyRefused) console.error(`mutation-pins: dirty worktree (${gitState.worktree_dirty_files.join(", ")}) — refusing ok:true receipt for ${gitState.head_sha}`);
     if (report.record_error) console.error(`mutation-pins: failed to write receipt ${opts.recordPath}: ${report.record_error}`);
     else if (opts.recordPath) console.log(`  ~ receipt recorded: ${opts.recordPath}`);
     console.log(`mutation-pins: ${report.killed}/${report.total} KILLED — ${ok ? "PASS" : "FAIL"} (G5)`);
@@ -639,6 +780,26 @@ async function main() {
 }
 
 main().catch((err) => {
+  const errMsg = String(err?.message || err);
+  if (activeRecordContext?.recordPath) {
+    const now = new Date().toISOString();
+    const fatalReport = {
+      schema: RECEIPT_SCHEMA,
+      gate: "G5",
+      mode: activeRecordContext.mode,
+      status: "fatal-error",
+      recorded_at: now,
+      at: now,
+      head_sha: activeRecordContext.head_sha,
+      worktree_dirty: activeRecordContext.worktree_dirty,
+      worktree_dirty_files: activeRecordContext.worktree_dirty_files,
+      manifest_source: activeRecordContext.manifest_source,
+      pins_sha256: activeRecordContext.pins_sha256,
+      ok: false,
+      error: errMsg,
+    };
+    try { writeOrInvalidateReceipt(activeRecordContext.recordPath, fatalReport); } catch {}
+  }
   console.error(`mutation-pins: fatal error: ${String(err?.stack || err)}`);
   process.exit(1);
 });

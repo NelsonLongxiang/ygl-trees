@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync, execSync, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -1106,4 +1106,190 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 60_000);
+
+  it("never leaves a stale ok:true receipt on disk when a subsequent run fails on read-only target or unwritable receipt dir", (ctx) => {
+    if (process.platform === "win32" || (typeof process.geteuid === "function" && process.geteuid() === 0)) {
+      ctx.skip("POSIX chmod EACCES semantics require non-root POSIX host");
+      return;
+    }
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-stale-receipt-"));
+    const targetAbs = join(root, "src", "rule.js");
+    const recDir = join(root, "receipts");
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      mkdirSync(recDir, { recursive: true });
+      const original = "export const ok = (x) => x > 0;\n";
+      writeFileSync(targetAbs, original, "utf8");
+      const rec = join(recDir, "g5.json");
+      const midSnap = join(root, "mid-run-rec.json");
+      const testStrict = join(root, "test-strict.mjs");
+      writeFileSync(testStrict, `import { readFileSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(midSnap)}, readFileSync(${JSON.stringify(rec)}, "utf8"));
+process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0") ? 0 : 1);
+`, "utf8");
+      const manifest = join(root, "pins.json");
+      writeFileSync(manifest, JSON.stringify([{
+        id: "fx-stale",
+        file: "src/rule.js",
+        anchor: "x > 0",
+        replacement: "x >= 0",
+        testCmd: ["$NODE", testStrict],
+      }]));
+
+      // Round 1 passes and writes ok:true
+      const r1 = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", rec]);
+      expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+      // Pre-run invalidation already wrote an ok:false in-progress receipt before testCmd ran
+      expect(JSON.parse(readFileSync(midSnap, "utf8"))).toMatchObject({ ok: false, status: "in-progress" });
+
+      // Round 2a: read-only target file causes EACCES during mutation write -> rc1 AND receipt on disk overwritten to ok:false
+      chmodSync(targetAbs, 0o444);
+      const r2a = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", rec]);
+      chmodSync(targetAbs, 0o644);
+      expect(r2a.status).toBe(1);
+      expect(JSON.parse(readFileSync(midSnap, "utf8"))).toMatchObject({ ok: false, status: "in-progress" });
+      const j2a = JSON.parse(r2a.stdout);
+      expect(j2a.ok).toBe(false);
+      expect(j2a.pins[0]).toMatchObject({ id: "fx-stale", status: "runner-error", phase: "mutate-write", restored: true });
+      const disk2a = JSON.parse(readFileSync(rec, "utf8"));
+      expect(disk2a).toEqual(j2a);
+      expect(disk2a.ok).toBe(false);
+
+      // Re-seed ok:true, then make receipt dir read-only (0555): atomic rename fails -> rc1 AND existing receipt invalidated to ok:false
+      const rSeed = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", rec]);
+      expect(rSeed.status).toBe(0);
+      expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+
+      chmodSync(recDir, 0o555);
+      const r2b = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", rec]);
+      chmodSync(recDir, 0o755);
+      expect(r2b.status).toBe(1);
+      const j2b = JSON.parse(r2b.stdout);
+      expect(j2b.ok).toBe(false);
+      expect(String(j2b.record_error || "")).toMatch(/EACCES|EPERM/i);
+      const disk2b = JSON.parse(readFileSync(rec, "utf8"));
+      expect(disk2b.ok).toBe(false);
+    } finally {
+      try { chmodSync(targetAbs, 0o644); } catch {}
+      try { chmodSync(recDir, 0o755); } catch {}
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("records worktree_dirty + files and refuses ok:true --record receipts when tracked files have uncommitted edits", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-dirty-git-"));
+    const git = (c: string) => execSync("git " + c, { cwd: root, encoding: "utf8" });
+    try {
+      git("-c init.defaultBranch=master init -q");
+      git("config user.email t@t");
+      git("config user.name t");
+      mkdirSync(join(root, "src"), { recursive: true });
+      const targetAbs = join(root, "src", "rule.js");
+      writeFileSync(targetAbs, "export const ok = (x) => x > 0;\n", "utf8");
+      const testStrict = join(root, "test-strict.mjs");
+      writeFileSync(testStrict, `import { readFileSync } from "node:fs";
+process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0") ? 0 : 1);
+`, "utf8");
+      const manifest = join(root, "pins.json");
+      writeFileSync(manifest, JSON.stringify([{
+        id: "fx-dirty",
+        file: "src/rule.js",
+        anchor: "x > 0",
+        replacement: "x >= 0",
+        testCmd: ["$NODE", testStrict],
+      }]));
+      git("add -A");
+      git('commit -q -m "base"');
+      const headSha = git("rev-parse HEAD").trim();
+
+      const rec = join(root, "outside-receipt.json");
+      // 1) Clean committed worktree -> --record certifies ok:true with worktree_dirty:false
+      const rClean = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", rec]);
+      expect(rClean.status, rClean.stdout + rClean.stderr).toBe(0);
+      const jClean = JSON.parse(rClean.stdout);
+      expect(jClean).toMatchObject({
+        ok: true,
+        head_sha: headSha,
+        worktree_dirty: false,
+        worktree_dirty_files: [],
+        killed: 1,
+        total: 1,
+      });
+      expect(JSON.parse(readFileSync(rec, "utf8"))).toEqual(jClean);
+
+      // 2) Uncommitted edit to tracked file -> --record refuses ok:true (rc1) and records dirty files
+      writeFileSync(targetAbs, "// uncommitted edit\nexport const ok = (x) => x > 0;\n", "utf8");
+      const rDirty = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", rec]);
+      expect(rDirty.status).toBe(1);
+      const jDirty = JSON.parse(rDirty.stdout);
+      expect(jDirty).toMatchObject({
+        ok: false,
+        dirty_worktree_refused: true,
+        head_sha: headSha,
+        worktree_dirty: true,
+        worktree_dirty_files: ["src/rule.js"],
+        killed: 1,
+        total: 1,
+      });
+      expect(JSON.parse(readFileSync(rec, "utf8"))).toEqual(jDirty);
+
+      // 3) --check-anchors --record on dirty worktree also refuses ok:true
+      const rDirtyAnchor = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--check-anchors", "--json", "--record", rec]);
+      expect(rDirtyAnchor.status).toBe(1);
+      expect(JSON.parse(rDirtyAnchor.stdout)).toMatchObject({
+        ok: false,
+        dirty_worktree_refused: true,
+        worktree_dirty: true,
+        worktree_dirty_files: ["src/rule.js"],
+      });
+
+      // 4) Plain run without --record still reports worktree_dirty truthfully without blocking local dev runs
+      const rNoRec = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json"]);
+      expect(rNoRec.status, rNoRec.stdout + rNoRec.stderr).toBe(0);
+      expect(JSON.parse(rNoRec.stdout)).toMatchObject({
+        ok: true,
+        head_sha: headSha,
+        worktree_dirty: true,
+        worktree_dirty_files: ["src/rule.js"],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("refuses --record with rc2 when it collides with any pin target file, testFile, or manifest", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-record-collision-"));
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      const targetAbs = join(root, "src", "rule.js");
+      const testAbs = join(root, "src", "rule.spec.ts");
+      const targetOrig = "export const ok = (x) => x > 0;\n";
+      const testOrig = "export const stub = true;\n";
+      writeFileSync(targetAbs, targetOrig, "utf8");
+      writeFileSync(testAbs, testOrig, "utf8");
+      const manifest = join(root, "pins.json");
+      const manifestOrig = JSON.stringify([{
+        id: "fx-col",
+        file: "src/rule.js",
+        testFile: "src/rule.spec.ts",
+        anchor: "x > 0",
+        replacement: "x >= 0",
+      }]);
+      writeFileSync(manifest, manifestOrig, "utf8");
+
+      for (const badRec of [targetAbs, testAbs, manifest]) {
+        const r = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--check-anchors", "--record", badRec]);
+        expect(r.status, badRec).toBe(2);
+      }
+      expect(readFileSync(targetAbs, "utf8")).toBe(targetOrig);
+      expect(readFileSync(testAbs, "utf8")).toBe(testOrig);
+      expect(readFileSync(manifest, "utf8")).toBe(manifestOrig);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
