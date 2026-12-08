@@ -220,7 +220,7 @@
     },
     {
       "path": "scripts/real-calls.mjs",
-      "sha256": "2f29f75a6f4469b35287758a7d961771a7aabd0d63132dbab411982ca2594d7b",
+      "sha256": "5b47e5c52ad69e58fe5a66ebbbdbc2e93bcbcf140072fa20d6091abccd24f390",
       "role": "gate"
     },
     {
@@ -1869,6 +1869,14 @@
       "at": "2026-12-08T04:03:20.732Z"
     },
     {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "2f29f75a6f4469b35287758a7d961771a7aabd0d63132dbab411982ca2594d7b",
+      "new_sha256": "1f5746cdd5b26cf6ff16321da2e375eb84a6d8c4f21827744d8945a414c26025",
+      "reason": "#96 G3 hardening: add --record auditable JSON receipt, --file, --require-registered/--min-registered, and strict fail-closed CLI arg parsing",
+      "actor": "agy-neon",
+      "at": "2026-12-08T04:32:04.603Z"
+    },
+    {
       "path": "scripts/mutation-pins.mjs",
       "old_sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
       "new_sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
@@ -1885,12 +1893,28 @@
       "at": "2026-12-08T05:00:56.552Z"
     },
     {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "1f5746cdd5b26cf6ff16321da2e375eb84a6d8c4f21827744d8945a414c26025",
+      "new_sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
+      "reason": "#443 rework: refuse --record targeting registry (rc=2), overwrite/invalidate stale ok:true receipt on read/write errors, strip fenced/comment headings",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:04:54.480Z"
+    },
+    {
       "path": "scripts/mutation-pins.mjs",
       "old_sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
       "new_sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
       "reason": "#445 r2: move --record pre-invalidation and activeRecordContext before anchorChecks so unreadable/dir pin targets overwrite stale ok:true receipt; add realpathSync.native + dev/ino collision guard",
       "actor": "agy-neon",
       "at": "2026-12-08T05:08:14.228Z"
+    },
+    {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
+      "new_sha256": "5b47e5c52ad69e58fe5a66ebbbdbc2e93bcbcf140072fa20d6091abccd24f390",
+      "reason": "#443 r2: scan fences/comments only for registered count while running red checks on raw sections and flagging unclosed fences/comments",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:13:56.094Z"
     },
     {
       "path": "scripts/readme-verify.sh",
