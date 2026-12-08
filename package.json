@@ -87,7 +87,7 @@
     "build:bundle": "pnpm build",
     "start": "node dist/bundle/bin.cjs",
     "demo": "node scripts/run-sh.mjs \"bash examples/demo.sh\"",
-    "prepublishOnly": "node scripts/run-sh.mjs \"node scripts/prepublish-guard.mjs && pnpm test && pnpm pack:check\"",
+    "prepublishOnly": "node scripts/run-sh.mjs \"node scripts/prepublish-guard.mjs && YGL_COUNT_EXACT=1 pnpm test && pnpm pack:check\"",
     "pnpm:devPreinstall": "node scripts/check-win-path.mjs --warn-only",
     "gate:win-path": "node scripts/check-win-path.mjs",
     "gate:g12": "node scripts/interp-anchor.mjs",
