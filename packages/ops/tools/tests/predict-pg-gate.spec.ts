@@ -39,9 +39,11 @@ describe("#176 W1-P1 PG gate contract", () => {
     expect(s).toContain("auditPredictions({ claims, db: store.db");
   });
 
-  it("claimList has a PG branch (mirrored table) instead of a bare sync delegation", () => {
+  it("claimList stays a bare sync delegation (no same-name PG projection that would drift from reads.ts)", () => {
     const s = readFileSync(resolve(ROOT, "packages/research/pipeline/src/async-store.ts"), "utf8");
-    expect(s).toContain('SELECT id,text,status,confidence,created,channel FROM claims WHERE project_id=? ORDER BY created');
-    expect(s).toMatch(/async claimList\(projectId: string\): Promise<Row\[]> \{\n    if \(this\.adb\.dialect === "pg"\)/);
+    // SQLite 的 reads.ts:109 投影是 id,text,status,confidence,scope,sup,ref；若在这里再留一个形状不同的 PG 面，
+    // 调用方（如 webui.ts:129）会拿到少字段的行。W1-P1 只用 env.asyncStore.query，不需要这个面。
+    expect(s).toContain("async claimList(projectId: string): Promise<Row[]> { this.guard(); return this.sync!.claimList(projectId); }");
+    expect(s).not.toContain("SELECT id,text,status,confidence,created,channel FROM claims WHERE project_id=? ORDER BY created");
   });
 });

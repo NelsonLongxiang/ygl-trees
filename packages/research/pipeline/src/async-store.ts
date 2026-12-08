@@ -94,11 +94,7 @@ export class AsyncResearchStore {
   async evidenceList(projectId: string): Promise<Row[]> { this.guard(); return this.sync!.evidenceList(projectId); }
 
   // ================================================================ claims
-  /** #176 W1-P1: predict list/score only need this projection and it is read-only; the claims table is mirrored. */
-  async claimList(projectId: string): Promise<Row[]> {
-    if (this.adb.dialect === "pg") return this.adb.all("SELECT id,text,status,confidence,created,channel FROM claims WHERE project_id=? ORDER BY created", [projectId]);
-    this.guard(); return this.sync!.claimList(projectId);
-  }
+  async claimList(projectId: string): Promise<Row[]> { this.guard(); return this.sync!.claimList(projectId); }
 
   // ================================================================ artifacts
   async artifactList(projectId: string): Promise<Row[]> { this.guard(); return this.sync!.artifactList(projectId); }
