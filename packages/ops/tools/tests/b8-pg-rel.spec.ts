@@ -65,16 +65,20 @@ describe.skipIf(!adminUrl)("B8 W1-L1 rel CLI on PG (official migration)", () => 
     j(cli(["project", "new", "beta", "--json"]));
     j(cli(["project", "use", "alpha", "--json"]));
     j(cli(["tree", "new", "main", "--json"]));
-    j(cli(["node", "add", "root", "Root", "--json"]));
+    j(cli(["node", "add", "root", "--name", "Root", "--json"]));
     c1 = j(cli(["research", "claim", "add", "Claim one", "--json"])).id;
     c2 = j(cli(["research", "claim", "add", "Claim two", "--json"])).id;
     cBeta = j(cli(["research", "claim", "add", "Beta claim", "-p", "beta", "--json"])).id;
     taskId = j(cli(["task", "add", "Track root", "--json"])).id;
     const alphaRefTaskId = j(cli(["task", "add", "Alpha ref task", "--json"])).id;
     const betaTaskId = j(cli(["task", "add", "Beta task", "-p", "beta", "--json"])).id;
-    k1 = j(cli(["kb", "add", "KB One", "--body", "one", "--origin", `artifact:${alphaRefTaskId}`, "--json"])).id;
-    k2 = j(cli(["kb", "add", "KB Two", "--body", "two", "--origin", `artifact:${alphaRefTaskId}`, "--json"])).id;
-    kBeta = j(cli(["kb", "add", "KB Beta", "--body", "beta", "--origin", `artifact:${betaTaskId}`, "--json"])).id;
+    k1 = j(cli(["kb", "add", "KB One", "--body", "one", "--json"])).id;
+    k2 = j(cli(["kb", "add", "KB Two", "--body", "two", "--json"])).id;
+    kBeta = j(cli(["kb", "add", "KB Beta", "--body", "beta", "--json"])).id;
+    // `kb add` has no --origin flag; a note's project comes from origin=artifact:<id>, so seed that column directly.
+    for (const [note, artifact] of [[k1, alphaRefTaskId], [k2, alphaRefTaskId], [kBeta, betaTaskId]]) {
+      await client.query("UPDATE kb_notes SET origin=$1 WHERE id=$2", [`artifact:${artifact}`, note]);
+    }
   }, 60000);
 
   afterAll(async () => {
@@ -145,8 +149,12 @@ describe.skipIf(!adminUrl)("B8 W1-L1 rel CLI on PG (official migration)", () => 
 
     // KB superseded-by valid + cross-project rejected + cycle rejected
     expect(json(cli(["rel", "add", `kb:${k1}`, `kb:${k2}`, "--rel", "superseded-by", "--json"])).duplicate).toBe(false);
-    expect(cli(["rel", "add", `kb:${k2}`, `kb:${kBeta}`, "--rel", "superseded-by", "--json"]).rc).toBe(2);
-    expect(cli(["rel", "add", `kb:${k2}`, `kb:${k1}`, "--rel", "superseded-by", "--json"]).rc).toBe(2);
+    const kbXp = cli(["rel", "add", `kb:${k2}`, `kb:${kBeta}`, "--rel", "superseded-by", "--json"]);
+    expect(kbXp.rc).toBe(2);
+    expect(JSON.parse(kbXp.out).error).toContain("crosses projects");
+    const kbCyc = cli(["rel", "add", `kb:${k2}`, `kb:${k1}`, "--rel", "superseded-by", "--json"]);
+    expect(kbCyc.rc).toBe(2);
+    expect(JSON.parse(kbCyc.out).error).toContain("close a cycle");
   });
 
   it("mid-event failure rolls back rel add atomically", async () => {
