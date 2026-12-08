@@ -6,6 +6,17 @@ kind: 参考
 
 # unit 计数门基准（C：先查清差集）
 
+## 计数行什么时候改（#446）
+
+README 的 `vitest N 例` **只在发版时写入**，PR 不带这一行。门按仓库状态分两档：
+
+| 档 | 条件 | 判据 |
+|---|---|---|
+| 发版间 | 本地有 tag `v<package.json 版本>` | README ≤ 实测（只许少报） |
+| 精确 | 本版还没 tag（发版准备中）、`YGL_COUNT_EXACT=1`（`prepublishOnly`）、不在仓根或取不到 tag | README == 实测 |
+
+发版时：release 提交抬版本号 → `pnpm readme:count` → `pnpm test`（此时还没有 tag，自动走精确档）。发版间看到的数字是下限；想知道当前总数就跑 `pnpm test:unit`。发版间发现不了「用例变少但仍不低于 README 值」，这是换掉逐 PR 重量的代价。
+
 ## #156 merge-forward 实测口径（2026-11-02，Windows）
 
 `vitest.config.ts` 默认并行段（含 bundle 在场）：168 passed / 7 skipped files (175)，1344 passed + 107 skipped = **1451 total**。`vitest.perf.config.ts` 串行专用perf套件另为 1 file / 10 passed / 0 skipped；该perf spec从默认include显式exclude，README单位数锚仍取1451，`pnpm test:unit` 总执行合计为1461。README行写主并行1451并注明perf另串行10，以免将同一spec重复计或漏报。来源：`tmp/cli-stack161-cdb-full.log`，完整链README锚实测README1459≠Vitest1451，因此该次pnpm test rc1，需修正后重验。
