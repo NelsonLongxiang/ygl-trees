@@ -20,13 +20,24 @@ const BASH = process.env.GIT_BASH || (process.platform === "win32" ? "C:\\Progra
 const NODE = process.execPath;
 const run = (args, opts = {}) => spawnSync(NODE, args, { encoding: "utf8", timeout: 60_000, cwd: REPO, ...opts });
 
+// #96 既有红归因（shallow 克隆）：下列用例钉的是仓库自带的历史提交（5e4978d / a91a220 / 6e5d84e..830db22）。
+// 浅克隆（git clone --depth / worktree 引用浅库）里这些对象不存在，被测工具只能报
+// "Needed a single revision" 退 2，与被测语义无关——同上 bash 不可得的口径：显式 skip 并断言原因，不许静默绿。
+const hasObject = (rev) => spawnSync("git", ["cat-file", "-e", rev + "^{commit}"], { cwd: REPO, encoding: "utf8" }).status === 0;
+const needHistory = (ctx, ...revs) => {
+  const missing = revs.filter((r) => !hasObject(r));
+  if (missing.length) ctx.skip(`shallow clone: 历史对象 ${missing.join(", ")} 不在本克隆中（git fetch --unshallow 后即跑）`);
+};
+
 describe("#96 G4 commit-claims", () => {
-  it("5e4978d shape: message names skills/… but diff touches none → rc1", () => {
+  it("5e4978d shape: message names skills/… but diff touches none → rc1", (ctx) => {
+    needHistory(ctx, "5e4978d");
     const r = run(["scripts/commit-claims.mjs", "5e4978d"]);
     expect(r.status).toBe(1);
     expect(String(r.stdout || "") + String(r.stderr || "")).toMatch(/skills\/ygl-trees-research/);
   });
-  it("honest commit (message paths all in diff) → rc0", () => {
+  it("honest commit (message paths all in diff) → rc0", (ctx) => {
+    needHistory(ctx, "a91a220");
     const r = run(["scripts/commit-claims.mjs", "a91a220"]);
     expect(r.status).toBe(0);
   });
@@ -408,7 +419,8 @@ describe("#96 G6 ratchet attribution", () => {
 });
 
 describe("#96 G9 merge-check", () => {
-  it("ancestor sha → rc0; non-ancestor (scratch orphan) → rc1", () => {
+  it("ancestor sha → rc0; non-ancestor (scratch orphan) → rc1", (ctx) => {
+    needHistory(ctx, "a91a220");
     const ok = run(["scripts/merge-check.mjs", "a91a220", "HEAD"]);
     expect([0]).toContain(ok.status); // a91a220 is an ancestor of current HEAD
     const root = mkdtempSync(join(tmpdir(), "ygl-g9-"));
@@ -555,7 +567,8 @@ describe("#98 platform independence", () => {
 });
 
 describe("#98/#96 复核补：G4 豁免面 + G9 删除放行", () => {
-  it("G4 --allow exempts read-mentions (real range proves clean)", () => {
+  it("G4 --allow exempts read-mentions (real range proves clean)", (ctx) => {
+    needHistory(ctx, "6e5d84e", "830db22");
     const bad = run(["scripts/commit-claims.mjs", "6e5d84e..830db22"]);
     expect(bad.status).toBe(1); // 未豁免时 2 例读引述红（钉住豁免必要性）
     const ok = run(["scripts/commit-claims.mjs", "6e5d84e..830db22", "--allow", "skills/ygl-trees-research,scripts/dual-backend-matrix.mjs"]);

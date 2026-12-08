@@ -163,3 +163,93 @@ describe.skipIf(process.platform === "win32")("#420 reuse YGL_UNIT_RESULT_FILE w
     expect(malformed.logs).toHaveLength(1);
   });
 });
+
+// #446: between releases (tag v<version> exists) the README count is a lower bound; otherwise it must match.
+// Each case is a real throwaway git repository, so the mode detection runs as in production.
+describe.skipIf(process.platform === "win32")("#446 count line is written at release time", () => {
+  type Opts = { readme: number; measured?: number; tag?: string | null; exact?: string; sub?: boolean; success?: boolean };
+  function run({ readme, measured = 5, tag = "v1.2.3", exact, sub = false, success = true }: Opts) {
+    mkdirSync(join(root, "tmp"), { recursive: true });
+    const repo = mkdtempSync(join(root, "tmp/readme-count-release-"));
+    try {
+      const git = (...args: string[]) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
+        expect(r.status, r.stderr).toBe(0);
+      };
+      git("init", "-q");
+      const home = sub ? join(repo, "nested") : repo;
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, "package.json"), JSON.stringify({ version: "1.2.3" }));
+      writeFileSync(join(home, "README.md"), `vitest ${readme} 例\n`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "fixture");
+      if (tag) git("tag", tag);
+      const jsonPath = join(home, "unit-result.json");
+      writeFileSync(jsonPath, JSON.stringify({ success, numTotalTests: measured, numPassedTests: measured, numPendingTests: 0, numFailedTests: success ? 0 : 1 }));
+      const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "en_US.UTF-8", README_UNIT_COUNT_GATE: "1", YGL_UNIT_RESULT_FILE: jsonPath, TMPDIR: home };
+      delete env.YGL_COUNT_EXACT;
+      delete env.GIT_DIR;
+      delete env.GIT_WORK_TREE;
+      if (exact !== undefined) env.YGL_COUNT_EXACT = exact;
+      const result = spawnSync("/bin/bash", ["-c", "set -u\nN=0\nF=0\n" + gate], { cwd: home, env, encoding: "utf8", timeout: 20000 });
+      expect(result.stderr).not.toContain("unbound variable");
+      const logs = readdirSync(join(home, "tmp")).filter((n) => n.startsWith("readme-count-vitest-"));
+      return { status: result.status, out: result.stdout + result.stderr, logs };
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  it("accepts an under-count once the current version is tagged, leaving no log", () => {
+    const r = run({ readme: 3 });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("README 3 <= vitest 5");
+    expect(r.out).toContain("v1.2.3 已打 tag");
+    expect(r.logs).toEqual([]);
+  });
+
+  it("still rejects an over-count between releases", () => {
+    const r = run({ readme: 6 });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain("unit 计数漂移: README=6 vitest=5");
+    expect(r.out).toContain("发版间只许少报");
+    expect(r.logs).toHaveLength(1);
+  });
+
+  it.each([
+    { name: "no tag at all", opts: { readme: 3, tag: null } },
+    { name: "only the previous version is tagged", opts: { readme: 3, tag: "v1.2.2" } },
+    { name: "YGL_COUNT_EXACT=1", opts: { readme: 3, exact: "1" } },
+    { name: "not at the repository root", opts: { readme: 3, sub: true } },
+  ])("requires an exact count: $name", ({ opts }) => {
+    const r = run(opts);
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain("unit 计数漂移: README=3 vitest=5");
+    expect(r.out).toContain("本轮要求相等");
+  });
+
+  it("passes an exact count during release preparation", () => {
+    const r = run({ readme: 5, tag: null });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("unit 计数门锚: README 5 == vitest 5");
+  });
+
+  it("YGL_COUNT_EXACT cannot loosen anything: other values keep the over-count refusal", () => {
+    const r = run({ readme: 6, exact: "0" });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain("unit 计数漂移: README=6 vitest=5");
+    // Only the documented value "1" means anything; it is not a general on/off switch.
+    expect(run({ readme: 3, exact: "0" }).status).toBe(0);
+  });
+
+  it("a failed unit run is red even when the under-count would pass", () => {
+    const r = run({ readme: 3, success: false });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain("内嵌 vitest rc=1");
+  });
+
+  it("the directory-publish hook asks for the exact comparison", () => {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.scripts.prepublishOnly).toContain("YGL_COUNT_EXACT=1 pnpm test");
+  });
+});
