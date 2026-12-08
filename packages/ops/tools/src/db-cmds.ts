@@ -6,7 +6,7 @@ import { redactPgUrl } from "../../../core/database/src/asyncdb";
 import { emitJson, ok, bad, warn, out, head, table, paint, C, show, ack } from "../../../core/text/src/fmt";
 import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION } from "../../../core/database/src/db";
 import { syncToPg, migrateToPg, upgradePgSchema, PgUpgradeError } from "./pgsync";
-import { pgTargetHash, pgFailure } from "../../../core/database/src/pg-workspace";
+import { ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure } from "../../../core/database/src/pg-workspace";
 import { exportableRows } from "./config";
 import { skillUpsertIn, logEvent } from "../../../research/pipeline/src/writes";
 import { parseFrontmatter } from "../../../core/text/src/text";
@@ -700,6 +700,44 @@ ${cl.text}
           return 1;
         });
     }
+    case "bind-pg": {
+      // #176: Explicit read-only-safe PG binding entry — establishes/verifies meta.backend_binding + pg-binding.json with zero business writes.
+      if (!pgMode) {
+        bad(ctx, "db bind-pg requires PG mode: set YGL_DB_URL to the migrated PG target (no SQLite fallback)");
+        return 2;
+      }
+      if (rest.length) {
+        bad(ctx, "usage: db bind-pg [--read-only]   (target from YGL_DB_URL; no positional arguments)");
+        return 2;
+      }
+      if (args.flags["read-only"] !== undefined && args.flags["read-only"] !== true) {
+        bad(ctx, "db bind-pg --read-only is a boolean flag and takes no value");
+        return 2;
+      }
+      const url = String(env.pgUrl || process.env.YGL_DB_URL || "");
+      const version = String((env as any).version || "0.0.0");
+      let pg: any;
+      try { pg = require("pg"); } catch { bad(ctx, "pg driver not installed — run: pnpm add pg (optional dependency)"); return 1; }
+      return (async (): Promise<number> => {
+        const client = new pg.Client({ connectionString: url });
+        try {
+          await client.connect();
+          const r = await ensurePgBinding(client, home, url, version, SCHEMA_VERSION, {
+            sqliteFile: dbPath(home),
+            readOnly: true,
+          });
+          if (ctx.json) emitJson(ctx, r);
+          else if (r.created) ok(ctx, `PG backend binding created (${r.url_hash.slice(0, 19)}…) · ${r.binding_file}`);
+          else ok(ctx, `PG backend binding verified (${r.url_hash.slice(0, 19)}…) · ${r.binding_file}`);
+          return 0;
+        } catch (e: any) {
+          bad(ctx, e instanceof PgCapabilityError ? `bind-pg refused: ${e.message}` : `bind-pg failed: ${pgFailure()}`);
+          return 1;
+        } finally {
+          await client.end().catch(() => undefined);
+        }
+      })();
+    }
     case "upgrade": {
       // #176 W5b: the PG upgrade track. SQLite workspaces upgrade themselves on open.
       if (!pgMode) {
@@ -776,7 +814,7 @@ ${cl.text}
 }
 
 const DB_USAGE =
-  "  db: init | stats | path | unlock | snapshot | export <file.sql> [--lean] | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
+  "  db: init | stats | path | unlock | snapshot | export <file.sql> [--lean] | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | bind-pg [--read-only] (PG: YGL_DB_URL) | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
 
 function sqlLit(v: any): string {
   if (v === null || v === undefined) return "NULL";
