@@ -19,6 +19,7 @@ import { jobViews } from "./job-cmds";
 import { jobFamilies, staleTasks, taskView } from "../../../research/pipeline/src/lifecycle";
 import { parseEvalSpec } from "../../../techtree/eval/src/eval";
 import { SCHEMA_VERSION, pidAlive, admissionGate, clearDeadAdmission } from "../../../core/database/src/db";
+import { checkNativeAbi, checkSqliteDriver } from "../../../core/database/src/native-abi";
 import { resolveProject, projectSessionKey, projectCount, sessionId } from "../../../core/database/src/selection";
 import { listPlugins, profileDir } from "./plugins";
 import * as fs from "node:fs";
@@ -123,6 +124,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           checks.push({ name: "claims_fulltext", status: "skip", detail: "not implemented in either backend: claims provides base rows, events and list/show only" });
         } catch { checks.push({ name: "pg_health", status: "fail", detail: pgFailure() }); }
         for (const name of ["sqlite_fts", "sqlite_lock", "verify_on_pg"]) checks.push({ name, status: "skip", detail: "not applicable: verify remains the SQLite snapshot chain; no PG verification claim" });
+        checks.push(checkNativeAbi());
         if (ctx.json) emitJson(ctx, checks, 2);
         else { head(ctx, "doctor — PG business workspace"); for (const c of checks) out(ctx, (c.status === "pass" ? "  ✓ " : c.status === "skip" ? "  - " : "  ✗ ") + c.name + ": " + c.detail); }
         return checks.some(c => c.status === "fail") ? 1 : 0;
@@ -147,6 +149,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       for (const n of ["schema_version", "index_freshness", "fts_sync", "orphans", "relation_orphans", "config", "stale_lock", "eval_envelopes", "plugin_profile", "write_integrity", "update_hint", "task_hygiene", "job_health", "node_evidence"]) {
         checks.push({ name: n, status: "warn" as const, detail: "N/A in PG mode — SQLite workspace check (run without YGL_DB_URL)" });
       }
+      checks.push(checkNativeAbi());
       const failed = checks.filter((c) => c.status === "fail").length;
       if (ctx.json) {
         emitJson(ctx, checks, 2);
@@ -357,37 +360,9 @@ export function run(env: Env, action: string, rest: string[], args: any): number
     });
   }
 
-  // ── 3b. ORM SQLite driver resolution (#54) ──
-  // npm upgrades used to split better-sqlite3 (ours ^13, typeorm peer ^12) and
-  // leave typeorm without a driver ("SQLite package has not been found").
-  // Pin ^12 + this check: name the fix instead of a dead ORM write path.
-  try {
-    // #57: judge from TYPORM's resolution (not ours) and compare both copies.
-    // A split tree can resolve two different better-sqlite3 packages while a
-    // bare require from ygl-trees still reports one — that false pass is what
-    // this check must not repeat.
-    const typeormDir = require("node:path").dirname(require.resolve("typeorm"));
-    const theirsPkg = require.resolve("better-sqlite3/package.json", { paths: [typeormDir] });
-    const oursPkg = require.resolve("better-sqlite3/package.json");
-    const theirVersion = require(theirsPkg).version;
-    const ourVersion = require(oursPkg).version;
-    const sameCopy = require("node:fs").realpathSync(theirsPkg) === require("node:fs").realpathSync(oursPkg);
-    if (!sameCopy) {
-      checks.push({
-        name: "sqlite_driver",
-        status: "warn",
-        detail: `split better-sqlite3 tree: ygl-trees ${ourVersion} vs typeorm ${theirVersion} — run npm dedupe (or reinstall); see CHANGELOG 0.114.14 upgrade note`,
-      });
-    } else {
-      checks.push({ name: "sqlite_driver", status: "pass", detail: `better-sqlite3 ${theirVersion} resolves for typeorm (single copy)` });
-    }
-  } catch {
-    checks.push({
-      name: "sqlite_driver",
-      status: "fail",
-      detail: "typeorm cannot resolve better-sqlite3 — run: npm dedupe (or reinstall) so the driver resolves; see CHANGELOG 0.114.14 upgrade note",
-    });
-  }
+  // ── 3b. ORM SQLite driver resolution (#54) & native ABI (#430) ──
+  checks.push(checkSqliteDriver());
+  checks.push(checkNativeAbi());
 
   // ── 4. Duplicate content ──
   const dupChecks = [
