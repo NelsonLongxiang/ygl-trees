@@ -119,6 +119,11 @@
       "role": "gate"
     },
     {
+      "path": "scripts/full-diff-gate.mjs",
+      "sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "role": "gate"
+    },
+    {
       "path": "scripts/gate.js",
       "sha256": "38485e53b3a87518be4a4c7443a5d575300c94c131a8190c5a522dc1fe461d2d",
       "role": "gate"
@@ -165,7 +170,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
       "role": "gate"
     },
     {
@@ -1838,6 +1843,54 @@
       "reason": "G1 --record/--json after merging master@b33f2192",
       "actor": "longxiang",
       "at": "2026-12-07T22:37:45.603Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "2283cd8259645a4fef3931bc2acb0c1f524221da12d378c3781b020bc2f60f07",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "agy-neon",
+      "at": "2026-12-08T01:59:44.479Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "2283cd8259645a4fef3931bc2acb0c1f524221da12d378c3781b020bc2f60f07",
+      "new_sha256": "c3c927103ee7c9a64ea74210579261c6cf18b3e80a308cff73df97d72bf98e9f",
+      "reason": "#435 pin canonical git diff flags for cross-node G2 verification",
+      "actor": "agy-neon",
+      "at": "2026-12-08T03:09:24.167Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "c3c927103ee7c9a64ea74210579261c6cf18b3e80a308cff73df97d72bf98e9f",
+      "new_sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "reason": "#435 r3: pin --full-index, --inter-hunk-context=0, -O/dev/null, core.quotePath=true, diff.suppressBlankEmpty=false, diff.indentHeuristic=true, diff.submodule=short",
+      "actor": "agy-neon",
+      "at": "2026-12-08T04:03:20.732Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "new_sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
+      "reason": "#96 G5 hardening: add built-in Pin 4 (real-calls bad-rc & isExample), atomic --record JSON receipt, and strict CLI flags",
+      "actor": "agy-neon",
+      "at": "2026-12-08T04:40:59.149Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
+      "new_sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
+      "reason": "#445 rework: pre-run receipt invalidation + EACCES/fatal ok:false, worktree_dirty refusal on --record, --record target collision rc2",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:00:56.552Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
+      "new_sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
+      "reason": "#445 r2: move --record pre-invalidation and activeRecordContext before anchorChecks so unreadable/dir pin targets overwrite stale ok:true receipt; add realpathSync.native + dev/ino collision guard",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:08:14.228Z"
     }
   ],
   "kind": "engine",
