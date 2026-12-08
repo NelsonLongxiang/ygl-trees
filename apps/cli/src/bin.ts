@@ -3,6 +3,7 @@ import { validateScope } from "../../../packages/core/text/src/scope";
 import { LIBRARY_LIST_USAGE, LIBRARY_PROJECT_HELP, validateLibraryProject } from "../../../packages/ops/tools/src/library-usage";
 import { redactPgUrl } from "../../../packages/core/database/src/asyncdb";
 import { checkPgWorkspace, bindPgWorkspace, verifyPgBinding, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion } from "../../../packages/core/database/src/pg-workspace";
+import { formatNativeAbiError, runDbFreeDoctor } from "../../../packages/core/database/src/native-abi";
 /**
  * Command-line entry for ygl-trees (DSH bin.ts shape: shebang + self-execute;
  * root package.json bin field points at the compiled dist file — the old
@@ -742,6 +743,10 @@ export async function main(argv: string[]): Promise<number> {
   // sends authors the wrong way (they need examples, not a database).
   const VERIFY_DB_FREE = group === "verify" && (action === "example" || action === "lint-candidates" || action === "probe" || action === "self-check" || action === "collect"); // #93-①: self-check 语料驱动
   if (VERIFY_DB_FREE) process.env.YGL_DB_NO_CREATE = "1"; // #18: 不静默建库（缺库→:memory:）
+  // #430: `ygl-trees doctor` can diagnose native-abi / driver even when no workspace DB exists yet.
+  if (!pgUrl && group === "doctor" && !action && !require("node:fs").existsSync(file)) {
+    return runDbFreeDoctor(ctx, file, args);
+  }
   const needInit = !pgUrl && !(group === "db" && action === "init") && group !== "plugin" && !VERIFY_DB_FREE; // B7: PG 模式不要求 SQLite 工作区
   if (needInit && !require("node:fs").existsSync(file)) {
     // #18.3: a missing workspace is a RUNTIME condition (db not initialized),
@@ -818,6 +823,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       reportStartupFailure(e, home, VERSION);
       bad(ctx, "startup failed; inspect the private startup report");
+      return 1;
+    }
+    const abiHint = formatNativeAbiError(e);
+    if (abiHint) {
+      if (group === "doctor" && !action) return runDbFreeDoctor(ctx, file, args, e);
+      bad(ctx, abiHint);
       return 1;
     }
     bad(ctx, `cannot open database ${file}: ${e?.message || e}`);
@@ -1292,6 +1303,10 @@ export function generateLlmsManifest(): string {
 if (require.main === module) {
   main(process.argv.slice(2)).then(
     (rc) => { if (typeof rc === "number") process.exitCode = rc; },
-    () => { process.exitCode = 1; }
+    (err) => {
+      const abiHint = formatNativeAbiError(err);
+      if (abiHint) console.error(abiHint);
+      process.exitCode = 1;
+    }
   );
 }
