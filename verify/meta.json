@@ -120,7 +120,7 @@
     },
     {
       "path": "scripts/full-diff-gate.mjs",
-      "sha256": "2283cd8259645a4fef3931bc2acb0c1f524221da12d378c3781b020bc2f60f07",
+      "sha256": "c3c927103ee7c9a64ea74210579261c6cf18b3e80a308cff73df97d72bf98e9f",
       "role": "gate"
     },
     {
@@ -1851,6 +1851,14 @@
       "reason": "initial registration (--add; #37 item 1 anchor)",
       "actor": "agy-neon",
       "at": "2026-12-08T01:59:44.479Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "2283cd8259645a4fef3931bc2acb0c1f524221da12d378c3781b020bc2f60f07",
+      "new_sha256": "c3c927103ee7c9a64ea74210579261c6cf18b3e80a308cff73df97d72bf98e9f",
+      "reason": "#435 pin canonical git diff flags for cross-node G2 verification",
+      "actor": "agy-neon",
+      "at": "2026-12-08T03:09:24.167Z"
     }
   ],
   "kind": "engine",

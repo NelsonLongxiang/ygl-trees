@@ -209,6 +209,41 @@ describe("#96 G2 full-diff-gate", () => {
     expect(JSON.parse(ok.out).receipt.summary.files_changed).toBe(0);
   });
 
+  it("produces identical patch hashes and passes --verify across differing host git diff configs", () => {
+    const recPath = join(sandbox, "receipts/git-cfg.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "node-a", "--record", recPath, "--json"]).rc).toBe(0);
+
+    // Override user-level git diff settings that normally alter patch bytes across nodes.
+    const adversarialEnv: Record<string, string> = {
+      GIT_CONFIG_COUNT: "8",
+      GIT_CONFIG_KEY_0: "diff.noprefix",
+      GIT_CONFIG_VALUE_0: "true",
+      GIT_CONFIG_KEY_1: "color.ui",
+      GIT_CONFIG_VALUE_1: "always",
+      GIT_CONFIG_KEY_2: "color.diff",
+      GIT_CONFIG_VALUE_2: "always",
+      GIT_CONFIG_KEY_3: "diff.mnemonicPrefix",
+      GIT_CONFIG_VALUE_3: "true",
+      GIT_CONFIG_KEY_4: "diff.algorithm",
+      GIT_CONFIG_VALUE_4: "histogram",
+      GIT_CONFIG_KEY_5: "diff.context",
+      GIT_CONFIG_VALUE_5: "5",
+      GIT_CONFIG_KEY_6: "diff.renames",
+      GIT_CONFIG_VALUE_6: "copies",
+      GIT_CONFIG_KEY_7: "diff.relative",
+      GIT_CONFIG_VALUE_7: "true",
+    };
+    const r = spawnSync(
+      NODE,
+      [SCRIPT, "--verify", recPath, "--head", cFeat1, "--require-reviewer", "--cwd", gitRepo, "--json"],
+      { encoding: "utf8", env: { ...process.env, ...adversarialEnv } },
+    );
+    expect(r.status).toBe(0);
+    const body = JSON.parse(r.stdout);
+    expect(body.ok).toBe(true);
+    expect(body.findings).toEqual([]);
+  });
+
   it("refuses unknown flags, missing flag values, invalid refs, and malformed receipt JSON with rc=2", () => {
     expect(gate([]).rc).toBe(2);
     expect(gate(["--bogus"]).rc).toBe(2);
