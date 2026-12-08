@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync, execSync, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -594,7 +594,7 @@ describe("#98 二次复核（macOS）", () => {
 });
 
 describe("#96 G5 mutation-pins runner", () => {
-  it("lists all 3 registered pins and verifies unique anchors on the real repo without modifying files", () => {
+  it("lists all 5 registered pins (pins 1-4) and verifies unique anchors on the real repo without modifying files", () => {
     const listed = run(["scripts/mutation-pins.mjs", "--list", "--json"]);
     expect(listed.status, listed.stderr).toBe(0);
     const listJson = JSON.parse(listed.stdout);
@@ -603,19 +603,52 @@ describe("#96 G5 mutation-pins runner", () => {
       "pin-1-92-meta-rereg",
       "pin-2-93-pg-stats",
       "pin-3-91-last-flag",
+      "pin-4a-96-g3-bad-rc",
+      "pin-4b-96-g3-is-example",
     ]);
 
     const anchors = run(["scripts/mutation-pins.mjs", "--check-anchors", "--json"]);
     expect(anchors.status, anchors.stdout + anchors.stderr).toBe(0);
     const anchorJson = JSON.parse(anchors.stdout);
+    expect(anchorJson.schema).toBe("ygl.g5.mutation-pins.v1");
     expect(anchorJson.ok).toBe(true);
-    expect(anchorJson.checks).toHaveLength(3);
+    expect(anchorJson.manifest_source).toBe("builtin");
+    expect(anchorJson.head_sha).toMatch(/^[0-9a-f]{40}$/i);
+    expect(anchorJson.pins_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(anchorJson.checks).toHaveLength(5);
     for (const c of anchorJson.checks) expect(c.ok).toBe(true);
+
+    const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
+    expect(pkg.scripts["gate:g5"]).toBe("node scripts/mutation-pins.mjs");
   });
 
-  it("rejects unknown flags and unknown pin ids with rc2", () => {
-    expect(run(["scripts/mutation-pins.mjs", "--bogus"]).status).toBe(2);
-    expect(run(["scripts/mutation-pins.mjs", "--pin", "pin-does-not-exist"]).status).toBe(2);
+  it("rejects unknown/duplicate/empty flags and invalid --record usage with rc2 without writing a receipt", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-cli-strict-"));
+    try {
+      const untouched = join(root, "never-written.json");
+      const badCases: string[][] = [
+        ["scripts/mutation-pins.mjs", "--bogus"],
+        ["scripts/mutation-pins.mjs", "--pin", "pin-does-not-exist", "--record", untouched],
+        ["scripts/mutation-pins.mjs", "--pin", "", "--record", untouched],
+        ["scripts/mutation-pins.mjs", "--pin", " , ", "--record", untouched],
+        ["scripts/mutation-pins.mjs", "--record"],
+        ["scripts/mutation-pins.mjs", "--record", "   "],
+        ["scripts/mutation-pins.mjs", "--record", "--json"],
+        ["scripts/mutation-pins.mjs", "--record", "-x"],
+        ["scripts/mutation-pins.mjs", "--check-anchors", "--record", untouched, "--record", join(root, "dup.json")],
+        ["scripts/mutation-pins.mjs", "--list", "--record", untouched],
+        ["scripts/mutation-pins.mjs", "--check-anchors", "--root", REPO, "--root", REPO],
+        ["scripts/mutation-pins.mjs", "--check-anchors", "--manifest", untouched, "--manifest", untouched],
+      ];
+      for (const args of badCases) {
+        const r = run(args);
+        expect(r.status, args.join(" ")).toBe(2);
+      }
+      expect(existsSync(untouched)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("enforces killed/survived/baseline-failed/anchor-error/path-escape and byte-for-byte restore + rebuild in an isolated fixture", () => {
@@ -935,4 +968,142 @@ setTimeout(() => process.exit(1), 5000);
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 30_000);
+
+  it("writes auditable atomic JSON receipts via --record on check-anchors, killed, survived, and fails closed on unwritable path", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-record-fixture-"));
+    try {
+      const targetRel = "src/rule.js";
+      const targetAbs = join(root, targetRel);
+      mkdirSync(join(root, "src"), { recursive: true });
+      const original = "export const ok = (x) => x > 0;\n";
+      writeFileSync(targetAbs, original, "utf8");
+
+      const testStrict = join(root, "test-strict.mjs");
+      writeFileSync(testStrict, `import { readFileSync } from "node:fs";
+process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0") ? 0 : 1);
+`, "utf8");
+      const testWeak = join(root, "test-weak.mjs");
+      writeFileSync(testWeak, "process.exit(0);\n", "utf8");
+
+      const manifestKill = join(root, "kill.json");
+      writeFileSync(manifestKill, JSON.stringify([{
+        id: "fx-rec-kill",
+        file: targetRel,
+        anchor: "x > 0",
+        replacement: "x >= 0",
+        testCmd: ["$NODE", testStrict],
+      }]));
+
+      // 1) --check-anchors --record (pass) creates nested parent dir
+      const anchorRec = join(root, "receipts", "nested", "anchors.json");
+      const rAnchor = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestKill, "--check-anchors", "--json", "--record", anchorRec]);
+      expect(rAnchor.status, rAnchor.stdout + rAnchor.stderr).toBe(0);
+      const anchorDisk = JSON.parse(readFileSync(anchorRec, "utf8"));
+      expect(anchorDisk).toEqual(JSON.parse(rAnchor.stdout));
+      expect(anchorDisk).toMatchObject({
+        schema: "ygl.g5.mutation-pins.v1",
+        gate: "G5",
+        mode: "check-anchors",
+        ok: true,
+        head_sha: null,
+        manifest_source: manifestKill,
+      });
+      expect(anchorDisk.recorded_at).toBe(anchorDisk.at);
+      expect(anchorDisk.pins_sha256).toMatch(/^[0-9a-f]{64}$/);
+
+      // 2) run --record on KILLED (rc0)
+      const killRec = join(root, "receipts", "killed.json");
+      const rKill = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestKill, "--json", "--record", killRec]);
+      expect(rKill.status, rKill.stdout + rKill.stderr).toBe(0);
+      const killDisk = JSON.parse(readFileSync(killRec, "utf8"));
+      expect(killDisk).toEqual(JSON.parse(rKill.stdout));
+      expect(killDisk).toMatchObject({
+        schema: "ygl.g5.mutation-pins.v1",
+        gate: "G5",
+        mode: "run",
+        ok: true,
+        killed: 1,
+        total: 1,
+      });
+      expect(killDisk.pins[0]).toMatchObject({ id: "fx-rec-kill", status: "killed", restored: true });
+
+      // 3) run --record on SURVIVED (rc1) still persists truthful failure receipt
+      const manifestSurv = join(root, "surv.json");
+      writeFileSync(manifestSurv, JSON.stringify([{
+        id: "fx-rec-surv",
+        file: targetRel,
+        anchor: "x > 0",
+        replacement: "x >= 0",
+        testCmd: ["$NODE", testWeak],
+      }]));
+      const survRec = join(root, "receipts", "survived.json");
+      const rSurv = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestSurv, "--json", "--record", survRec]);
+      expect(rSurv.status).toBe(1);
+      const survDisk = JSON.parse(readFileSync(survRec, "utf8"));
+      expect(survDisk).toEqual(JSON.parse(rSurv.stdout));
+      expect(survDisk).toMatchObject({ schema: "ygl.g5.mutation-pins.v1", gate: "G5", mode: "run", ok: false, killed: 0, total: 1 });
+      expect(survDisk.pins[0]).toMatchObject({ id: "fx-rec-surv", status: "survived", restored: true });
+
+      // 4) Unwritable --record path (existing directory) fails closed (rc1) and leaves no stray .tmp files
+      const badDir = join(root, "occupied-dir");
+      mkdirSync(badDir, { recursive: true });
+      const rBad = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestKill, "--check-anchors", "--json", "--record", badDir]);
+      expect(rBad.status).toBe(1);
+      const badJson = JSON.parse(rBad.stdout);
+      expect(badJson.ok).toBe(false);
+      expect(String(badJson.record_error || "")).toMatch(/EISDIR|directory|rename|EPERM|EACCES/i);
+      const leftoverTmp = readdirSync(root).filter((f) => f.includes(".tmp-"));
+      expect(leftoverTmp).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("executes built-in Pin 4a (bad-rc) and Pin 4b (isExample) against real-calls.mjs in an isolated copy → both KILLED + restored", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-pin4-isolated-"));
+    try {
+      mkdirSync(join(root, "scripts"), { recursive: true });
+      mkdirSync(join(root, "docs", "reviews"), { recursive: true });
+      mkdirSync(join(root, "packages", "ops", "tools", "tests"), { recursive: true });
+      const realCallsSrc = readFileSync(join(REPO, "scripts", "real-calls.mjs"), "utf8");
+      writeFileSync(join(root, "scripts", "real-calls.mjs"), realCallsSrc, "utf8");
+      writeFileSync(join(root, "docs", "reviews", "real-calls.md"), readFileSync(join(REPO, "docs", "reviews", "real-calls.md"), "utf8"), "utf8");
+      writeFileSync(
+        join(root, "packages", "ops", "tools", "tests", "g3-real-calls.spec.ts"),
+        readFileSync(join(REPO, "packages", "ops", "tools", "tests", "g3-real-calls.spec.ts"), "utf8"),
+        "utf8",
+      );
+      writeFileSync(join(root, "vitest.config.mjs"), 'export default { test: { include: ["packages/**/*.spec.ts"] } };\n', "utf8");
+
+      const rec = join(root, "pin4-receipt.json");
+      const r = run([
+        "scripts/mutation-pins.mjs",
+        "--root", root,
+        "--pin", "pin-4a-96-g3-bad-rc,pin-4b-96-g3-is-example",
+        "--json",
+        "--record", rec,
+      ]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      const j = JSON.parse(r.stdout);
+      expect(j).toMatchObject({
+        schema: "ygl.g5.mutation-pins.v1",
+        gate: "G5",
+        mode: "run",
+        ok: true,
+        killed: 2,
+        total: 2,
+        manifest_source: "builtin",
+      });
+      expect(j.pins.map((p: any) => ({ id: p.id, status: p.status, restored: p.restored }))).toEqual([
+        { id: "pin-4a-96-g3-bad-rc", status: "killed", restored: true },
+        { id: "pin-4b-96-g3-is-example", status: "killed", restored: true },
+      ]);
+      expect(JSON.parse(readFileSync(rec, "utf8"))).toEqual(j);
+      expect(readFileSync(join(root, "scripts", "real-calls.mjs"), "utf8")).toBe(realCallsSrc);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 60_000);
 });

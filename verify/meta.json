@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
       "role": "gate"
     },
     {
@@ -1867,6 +1867,14 @@
       "reason": "#435 r3: pin --full-index, --inter-hunk-context=0, -O/dev/null, core.quotePath=true, diff.suppressBlankEmpty=false, diff.indentHeuristic=true, diff.submodule=short",
       "actor": "agy-neon",
       "at": "2026-12-08T04:03:20.732Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "new_sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
+      "reason": "#96 G5 hardening: add built-in Pin 4 (real-calls bad-rc & isExample), atomic --record JSON receipt, and strict CLI flags",
+      "actor": "agy-neon",
+      "at": "2026-12-08T04:40:59.149Z"
     }
   ],
   "kind": "engine",

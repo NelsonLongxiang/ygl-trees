@@ -9,19 +9,20 @@
  *
  * 用法：
  *   node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json]
- *                                  [--root <repo>] [--manifest <pins.json>]
+ *                                  [--record <receipt.json>] [--root <repo>] [--manifest <pins.json>]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: decodes %XX / 8.3 paths
 const isWin = process.platform === "win32";
+export const RECEIPT_SCHEMA = "ygl.g5.mutation-pins.v1";
 
-/** Built-in G5 pin registry matching docs/reviews/mutation-pins.md (pins 1-3). */
+/** Built-in G5 pin registry matching docs/reviews/mutation-pins.md (pins 1-4). */
 export const DEFAULT_PINS = [
   {
     id: "pin-1-92-meta-rereg",
@@ -56,14 +57,78 @@ export const DEFAULT_PINS = [
     testName: "#91: repeated --db keeps last-wins",
     rebuild: true,
   },
+  {
+    id: "pin-4a-96-g3-bad-rc",
+    issue: "#96",
+    summary: "real-calls rejects non-numeric rc taken through a pipe (bad-rc)",
+    file: "scripts/real-calls.mjs",
+    anchor: 'if (rc && !/^\\s*[0-9]+\\b/.test(rc[1] || "")) findings.push({ section: sec.title, kind: "bad-rc", detail: `rc must start with a bare number, got: ${(rc[1] || "").trim().slice(0, 40)}` });',
+    replacement: "/* G5 pin-4a mutant: bad-rc check removed */",
+    testFile: "packages/ops/tools/tests/g3-real-calls.spec.ts",
+    testName: "rejects an rc taken through a pipe",
+    rebuild: false,
+  },
+  {
+    id: "pin-4b-96-g3-is-example",
+    issue: "#96",
+    summary: "real-calls keeps narrow isExample matcher so 反例 sections are never skipped",
+    file: "scripts/real-calls.mjs",
+    anchor: "const isExample = (t) => /^(例|示例)[:：]?/.test(t);",
+    replacement: "const isExample = (t) => /例[:：]|示例/.test(t);",
+    testFile: "packages/ops/tools/tests/g3-real-calls.spec.ts",
+    testName: "rejects a judgement that offers tools/list as its round trip",
+    rebuild: false,
+  },
 ];
 
-const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--root", "--manifest"]);
+const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--record", "--root", "--manifest"]);
 
 function usage(msg) {
   if (msg) console.error(`mutation-pins: ${msg}`);
-  console.error("usage: node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--root <dir>] [--manifest <file>]");
+  console.error("usage: node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--record <file>] [--root <dir>] [--manifest <file>]");
   process.exit(2);
+}
+
+function readHeadSha(root) {
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  if (top.error || top.status !== 0) return null;
+  try {
+    if (realpathSync(String(top.stdout || "").trim()) !== realpathSync(root)) return null;
+  } catch {
+    return null;
+  }
+  const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  if (r.error || r.status !== 0) return null;
+  const sha = String(r.stdout || "").trim();
+  return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+}
+
+function pinsDigest(pins) {
+  const canonical = pins.map((p) => ({
+    id: p.id,
+    issue: p.issue || "",
+    file: p.file,
+    anchor: p.anchor,
+    replacement: p.replacement,
+    testFile: p.testFile || null,
+    testName: p.testName || null,
+    testCmd: Array.isArray(p.testCmd) ? p.testCmd : null,
+    rebuild: Boolean(p.rebuild),
+    rebuildCmd: Array.isArray(p.rebuildCmd) ? p.rebuildCmd : null,
+  }));
+  return sha256(Buffer.from(JSON.stringify(canonical), "utf8"));
+}
+
+function writeReceiptAtomic(recordPath, report) {
+  mkdirSync(dirname(recordPath), { recursive: true });
+  const tmpFile = `${recordPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  try {
+    writeFileSync(tmpFile, JSON.stringify(report, null, 2) + "\n", "utf8");
+    renameSync(tmpFile, recordPath);
+  } catch (err) {
+    try { rmSync(tmpFile, { force: true }); } catch {}
+    throw err;
+  }
 }
 
 function sha256(buf) {
@@ -216,6 +281,10 @@ function tail(text, max = 400) {
 function parseCli(argv) {
   let root = DEFAULT_ROOT;
   let manifestPath = null;
+  let recordPath = null;
+  let seenRoot = false;
+  let seenManifest = false;
+  let seenRecord = false;
   let listOnly = false;
   let checkAnchorsOnly = false;
   let asJson = false;
@@ -228,20 +297,33 @@ function parseCli(argv) {
     else if (a === "--check-anchors") checkAnchorsOnly = true;
     else if (a === "--json") asJson = true;
     else if (a === "--root") {
+      if (seenRoot) usage("duplicate --root");
+      seenRoot = true;
       const v = argv[++i];
-      if (!v || v.startsWith("--")) usage("--root requires a path");
+      if (!v || !v.trim() || v.startsWith("--")) usage("--root requires a path");
       root = resolve(v);
     } else if (a === "--manifest") {
+      if (seenManifest) usage("duplicate --manifest");
+      seenManifest = true;
       const v = argv[++i];
-      if (!v || v.startsWith("--")) usage("--manifest requires a JSON file path");
+      if (!v || !v.trim() || v.startsWith("--")) usage("--manifest requires a JSON file path");
       manifestPath = resolve(v);
+    } else if (a === "--record") {
+      if (seenRecord) usage("duplicate --record");
+      seenRecord = true;
+      const v = argv[++i];
+      if (!v || !v.trim() || v.startsWith("-")) usage("--record requires a file path");
+      recordPath = resolve(v);
     } else if (a === "--pin") {
       const v = argv[++i];
-      if (!v || v.startsWith("--")) usage("--pin requires one or more pin ids");
-      for (const id of v.split(",").map((s) => s.trim()).filter(Boolean)) selectedIds.push(id);
+      if (!v || !v.trim() || v.startsWith("--")) usage("--pin requires one or more pin ids");
+      const ids = v.split(",").map((s) => s.trim()).filter(Boolean);
+      if (ids.length === 0) usage("--pin requires at least one non-empty pin id");
+      for (const id of ids) selectedIds.push(id);
     }
   }
-  return { root, manifestPath, listOnly, checkAnchorsOnly, asJson, selectedIds };
+  if (listOnly && recordPath) usage("--record cannot be combined with --list");
+  return { root, manifestPath, recordPath, listOnly, checkAnchorsOnly, asJson, selectedIds };
 }
 
 function loadPins(manifestPath) {
@@ -300,12 +382,39 @@ async function main() {
     return { id: pin.id, file: pin.file, ok: true, hits: 1, fileAbs };
   });
 
+  const headSha = readHeadSha(opts.root);
+  const manifestSource = opts.manifestPath ?? "builtin";
+  const digest = pinsDigest(pins);
+
   if (opts.checkAnchorsOnly) {
-    const ok = anchorChecks.every((c) => c.ok);
-    const report = { gate: "G5", mode: "check-anchors", ok, checks: anchorChecks.map(({ fileAbs: _ignore, ...rest }) => rest), at: new Date().toISOString() };
+    const now = new Date().toISOString();
+    let ok = anchorChecks.every((c) => c.ok);
+    const report = {
+      schema: RECEIPT_SCHEMA,
+      gate: "G5",
+      mode: "check-anchors",
+      recorded_at: now,
+      at: now,
+      head_sha: headSha,
+      manifest_source: manifestSource,
+      pins_sha256: digest,
+      ok,
+      checks: anchorChecks.map(({ fileAbs: _ignore, ...rest }) => rest),
+    };
+    if (opts.recordPath) {
+      try {
+        writeReceiptAtomic(opts.recordPath, report);
+      } catch (e) {
+        ok = false;
+        report.ok = false;
+        report.record_error = String(e?.message || e);
+      }
+    }
     if (opts.asJson) console.log(JSON.stringify(report, null, 2));
     else {
       for (const c of report.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.id}  ${c.file}${c.ok ? "" : ` — ${c.reason}`}`);
+      if (report.record_error) console.error(`mutation-pins: failed to write receipt ${opts.recordPath}: ${report.record_error}`);
+      else if (opts.recordPath) console.log(`  ~ receipt recorded: ${opts.recordPath}`);
       console.log(`mutation-pins: anchor check ${ok ? "OK" : "FAIL"} (${report.checks.length} pin(s)) (G5)`);
     }
     process.exit(ok ? 0 : 1);
@@ -485,18 +594,33 @@ async function main() {
   process.off("SIGTERM", onSignal);
   process.off("exit", onExitFallback);
 
-  const ok = !interruptedSignal && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
+  const now = new Date().toISOString();
+  let ok = !interruptedSignal && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
   const report = {
+    schema: RECEIPT_SCHEMA,
     gate: "G5",
     mode: "run",
+    recorded_at: now,
+    at: now,
+    head_sha: headSha,
+    manifest_source: manifestSource,
+    pins_sha256: digest,
     ok,
     killed: results.filter((r) => r.status === "killed").length,
     total: results.length,
     ...(vitestEntry ? { vitest_entry: vitestEntry } : {}),
     ...(interruptedSignal ? { interrupted_signal: interruptedSignal } : {}),
     pins: results,
-    at: new Date().toISOString(),
   };
+  if (opts.recordPath) {
+    try {
+      writeReceiptAtomic(opts.recordPath, report);
+    } catch (e) {
+      ok = false;
+      report.ok = false;
+      report.record_error = String(e?.message || e);
+    }
+  }
   if (opts.asJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -504,6 +628,8 @@ async function main() {
       const mark = r.ok ? "✓" : "✗";
       console.log(`  ${mark} ${r.id} (${r.issue || "-"})  [${r.status}]  ${r.ms}ms${r.reason ? ` — ${r.reason}` : r.error ? ` — ${r.error}` : ""}`);
     }
+    if (report.record_error) console.error(`mutation-pins: failed to write receipt ${opts.recordPath}: ${report.record_error}`);
+    else if (opts.recordPath) console.log(`  ~ receipt recorded: ${opts.recordPath}`);
     console.log(`mutation-pins: ${report.killed}/${report.total} KILLED — ${ok ? "PASS" : "FAIL"} (G5)`);
   }
   if (interruptedSignal) {
