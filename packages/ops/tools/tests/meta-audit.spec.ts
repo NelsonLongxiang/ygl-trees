@@ -22,6 +22,20 @@ const SCRIPT = join(REPO, "scripts", "meta-tooling.mjs");
 // 这是回归基线用例，语义上就要求完整历史：浅克隆时显式 skip 并断言原因（同 gates.spec 的 bash 口径），不许静默绿。
 const SHALLOW = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: REPO, encoding: "utf8" });
 const isShallowClone = () => String(SHALLOW.stdout || "").trim() === "true";
+// #96 修正（C）：元测试自己的前提**不能调 isShallowClone()**——那正是被守护的目标用例的 skip 条件，
+// 它一旦被改成恒 true，前提与目标一起跳过，元测试静默变绿（变异 C 就是这样存活的）。
+// 这里独立判一次同一个事实，读的是本次进程启动时的常量，不经那个函数。
+const fullHistoryByIndependentProbe = (): boolean => {
+  const probe = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: REPO, encoding: "utf8" });
+  const shallow = String(probe.stdout || "").trim();
+  if (probe.status !== 0 || (shallow !== "true" && shallow !== "false")) return false; // 探不出来就当不满足，宁可 skip 也不静默绿
+  if (shallow === "true") return false;
+  // 还要能取到本用例依赖的那个提交对象，否则「完整历史」只是自报
+  return spawnSync("git", ["cat-file", "-e", "5e4978d^{commit}"], { cwd: REPO, encoding: "utf8" }).status === 0;
+};
+// #96 元测试用：记录依赖完整历史的用例「是否因环境跳过」，供文件末尾的自证断言核对。
+// 记录目标用例走到哪一步：skipped=因环境跳过；completed=跑到用例最后。
+const shallowDecisions = [];
 
 function runAudit(root: string) {
   const r = spawnSync(process.execNode || process.execPath, [SCRIPT, "--audit"], {
@@ -77,7 +91,12 @@ describe.skipIf(!readFileSync(SCRIPT, "utf8").includes("--audit"))("#37 meta-too
   }, 30_000);
 
   it("#37 item 5: orphan chain first old_sha256 → --against-git rc1", (ctx) => {
-    if (isShallowClone()) ctx.skip("shallow clone: 无 genesis 提交，--against-git 首锚对账无基线（git fetch --unshallow 后即跑）");
+    const genesisSkip = isShallowClone();
+    // #96 修正（E）：登记时留下本行引用，完成时置位它——不用「末项」，否则本条提前返回也会被
+    // 后面别的用例的 last.completed = true 顶替，元测试永远看不到 notRun。
+    const decision = { name: "#37 item 5 orphan chain", skipped: genesisSkip, completed: false };
+    shallowDecisions.push(decision);
+    if (genesisSkip) ctx.skip("shallow clone: 无 genesis 提交，--against-git 首锚对账无基线（git fetch --unshallow 后即跑）");
     const root = mkdtempSync(join(tmpdir(), "ygl-audit-orphan-"));
     const verifyDir = join(root, "verify");
     const { mkdirSync } = require("node:fs") as typeof import("node:fs");
@@ -103,6 +122,9 @@ describe.skipIf(!readFileSync(SCRIPT, "utf8").includes("--audit"))("#37 meta-too
     // 真仓应当有 git 一致链（回归基线）
     expect(r.status, (r.stdout || "") + (r.stderr || "")).toBe(0);
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // #96 修正（E）：本条全部断言跑完后置自己那一行——不用「末项」（原来打在 #88 那条上，
+    // 本条提前 return 也照样被记成跑完，元测试的 notRun 断言拿不到它）。
+    decision.completed = true;
   }, 180_000);
 
   it("#37 item 4: --reregister without actor and no git user.name → rc2 (temp repo; the real verify/meta.json is never written)", () => {
@@ -533,4 +555,31 @@ describe.skipIf(!readFileSync(SCRIPT, "utf8").includes("--audit"))("#37 meta-too
       wipe(root);
     }
   }, 120_000);
+});
+
+// #96 元测试：钉住「#37 item 5」在完整克隆下**确实跑了**。
+// 为什么需要（PR #451 复核 446ce672 判词非阻断建议第 1 条）：把 skip 条件放宽后，
+// 目标用例被静默吞掉、套件仍全绿，没有任何断言会失败。本用例补上这条自证。
+describe("#96 skip-guard: --against-git 首锚对账用例在完整克隆下必须真跑", () => {
+  it("完整历史下不该被 skip（环境不满足时本用例自身 skip）", (ctx) => {
+    // #96 修正（C）：前提走独立探针，不调用被守护的 isShallowClone()
+    if (!fullHistoryByIndependentProbe()) {
+      ctx.skip("shallow clone: 无完整历史，本条自证无从成立（git fetch --unshallow 后即跑）");
+      return;
+    }
+    expect(
+      shallowDecisions,
+      "本条要和同文件里的 #37 item 5 一起跑（只挑本条 -t 'skip-guard' 会假红：登记表为空）。用 pnpm vitest run packages/ops/tools/tests/meta-audit.spec.ts 全文件跑。",
+    ).toHaveLength(1);
+    const skipped = shallowDecisions.filter((d) => d.skipped).map((d) => d.name);
+    expect(
+      skipped,
+      `完整历史下这些用例被跳过了，说明 skip 条件被放宽：${skipped.join(", ")}`,
+    ).toEqual([]);
+    const notRun = shallowDecisions.filter((d) => !d.completed).map((d) => d.name);
+    expect(
+      notRun,
+      `完整历史下这些用例没跑到最后一条断言（走了错路径或中途失败）：${notRun.join(", ")}`,
+    ).toEqual([]);
+  });
 });

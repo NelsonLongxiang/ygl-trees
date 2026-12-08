@@ -20,6 +20,23 @@ import {
 const REPO = resolve(__dirname, "../../..");
 const SCRIPT = join(REPO, "scripts", "check-win-path.mjs");
 
+// #377 那条「97..111 roots」用例要把 scratch 垫到恰好 FIXTURE_ROOT_LEN 字符，
+// 因此隐含要求仓库自身路径足够短。两处表达（padLen 下界、注释里的「约 84 字符」）
+// 由这一组具名常量统一，避免将来改夹具宽度时两处漂移（PR #451 复核建议第 2 条）。
+const FIXTURE_ROOT_LEN = 108; // 刻意落在 97..111 区间内
+const MIN_PAD_LEN = 4; // 垫出的名字至少要有 4 个字符可读，否则夹具名无意义
+// 由上面两项反推的仓库根长度上限：baseScratch = REPO + "/tmp/win-cli-XXXXXX"，
+// padLen = FIXTURE_ROOT_LEN - baseScratch.length - 1，要求 padLen >= MIN_PAD_LEN。
+const SCRATCH_SUFFIX_LEN = "/tmp/win-cli-XXXXXX".length;
+const MAX_REPO_LEN_FOR_FIXTURE = FIXTURE_ROOT_LEN - 1 - SCRATCH_SUFFIX_LEN - MIN_PAD_LEN;
+// 夹具能否成立：仓库根过长时 padLen 会不足，本条用例只能 skip（同 gates.spec 的 hasTags 口径）。
+const fixtureFits = (scratchLen: number) => FIXTURE_ROOT_LEN - scratchLen - 1 >= MIN_PAD_LEN;
+
+// #96 元测试用：记录 「#377 97..111 roots」是否因环境（仓库路径过长）跳过。
+// 记录目标用例走到哪一步：skipped=因环境跳过；completed=全部断言跑完。
+// completed 是关键——只看 skipped 抓不到「条件被改歪、用例走了错路径」的变异。
+const padDecisions: Array<{ name: string; skipped: boolean; completed: boolean }> = [];
+
 const cleanups: string[] = [];
 afterEach(() => {
   for (const dir of cleanups.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -307,17 +324,21 @@ describe("Preventive Windows clone-root MAX_PATH guard", () => {
     mkdirSync(tmpRoot, { recursive: true });
     const baseScratch = mkdtempSync(join(tmpRoot, "win-cli-"));
     cleanups.push(baseScratch);
-    const TARGET_ROOT_LEN = 108; // strictly inside 97..111
+    const TARGET_ROOT_LEN = FIXTURE_ROOT_LEN;
     const padLen = TARGET_ROOT_LEN - baseScratch.length - 1;
     // #96 既有红归因（克隆路径过长）：本例要把 scratch 垫到恰好 108 字符，前提是仓库本身位于
     // ≤ 约 84 字符的路径下。深嵌套的工单目录里 padLen 为负，被测 CLI 的 --root 语义无从构造——
     // 这是用例对「仓库在短路径」的隐含前提，与被测代码无关。同 gates.spec 的 hasTags 口径：
     // 环境不满足时显式 skip 并断言原因，不许静默绿；换短路径根克隆即恢复全测。
-    if (padLen < 4) {
-      ctx.skip(`clone root too long for the 108-char fixture: padLen=${padLen} (repo ${REPO.length} chars; clone into a shorter path to run)`);
+    if (!fixtureFits(baseScratch.length)) {
+      const decision = { name: "#377 97..111 roots", skipped: true, completed: false };
+      padDecisions.push(decision);
+      ctx.skip(`clone root too long for the ${FIXTURE_ROOT_LEN}-char fixture: padLen=${padLen} (repo ${REPO.length} chars, limit ~${MAX_REPO_LEN_FOR_FIXTURE}; clone into a shorter path to run)`);
       return;
     }
-    expect(padLen).toBeGreaterThanOrEqual(4);
+    const decision = { name: "#377 97..111 roots", skipped: false, completed: false };
+    padDecisions.push(decision);
+    expect(padLen).toBeGreaterThanOrEqual(MIN_PAD_LEN);
 
     // Case 1: Exact locked vitest@5.0.5 layout (index.1TqnEahn.js=147, plus longer .d.ts=162 and module-dependencies.js=161).
     const installedOk = join(baseScratch, "a" + "p".repeat(padLen - 1));
@@ -375,5 +396,40 @@ describe("Preventive Windows clone-root MAX_PATH guard", () => {
     });
     expect(deepJson.vitest_rel_budget).toBeGreaterThan(DEFAULT_VITEST_REL_BUDGET);
     expect(deepJson.projected_vitest_path).toBeGreaterThan(WIN_MAX_USABLE_PATH);
+
+    // 全部断言跑完才置 completed——元测试据此判断「真跑到底」而非只看「没 skip」。
+    // 判词（E）要求：置的是本条自己登记的那一行，不用「末项」这种位置耦合。
+    decision.completed = true;
+  });
+});
+
+// #96 元测试：钉住「#377 97..111 roots」在夹具成立时**确实跑了**。
+// 为什么需要（PR #451 复核 446ce672 判词非阻断建议第 1 条）：把 `padLen < 4` 放宽成
+// `padLen < 100` 后，该用例在正常短路径下也被跳过，而套件仍全绿、无人抓。本用例补上这条自证。
+describe("#96 skip-guard: 97..111 roots 用例在夹具成立时必须真跑", () => {
+  it("夹具成立时不该被 skip（仓库路径过长时本用例自身 skip）", (ctx) => {
+    // 前提判断刻意**不调用 fixtureFits**：那个函数正是本用例要守护的对象，
+    // 一旦它被改歪，用它做前提会让元测试自己也跟着失真（变异自证时实测到过）。
+    const baseScratchLen = join(REPO, "tmp/win-cli-XXXXXX").length;
+    const padFits = FIXTURE_ROOT_LEN - baseScratchLen - 1 >= MIN_PAD_LEN;
+    if (!padFits) {
+      ctx.skip(`clone root too long for the ${FIXTURE_ROOT_LEN}-char fixture (repo ${REPO.length} chars, limit ~${MAX_REPO_LEN_FOR_FIXTURE})；本条自证无从成立`);
+      return;
+    }
+    expect(
+      padDecisions,
+      "本条要和同文件里的 #377 用例一起跑（只挑本条 -t 'skip-guard' 会假红：登记表为空）。用 pnpm vitest run apps/cli/tests/win-path-guard.spec.ts 全文件跑。",
+    ).toHaveLength(1);
+    const d = padDecisions[0];
+    // 两条都要满足：不许因环境跳过（抓「无条件 skip」类变异），
+    // 且必须跑到最后一条断言（抓「条件被改歪、用例走了错路径」类变异，如 padLen < 100）。
+    expect(
+      d.skipped,
+      `夹具成立时该用例被跳过了，说明 skip 条件被放宽：${d.name}`,
+    ).toBe(false);
+    expect(
+      d.completed,
+      `夹具成立时该用例没跑到最后一条断言（走了错路径或中途失败）：${d.name}`,
+    ).toBe(true);
   });
 });
