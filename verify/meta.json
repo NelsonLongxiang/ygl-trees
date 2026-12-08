@@ -215,7 +215,7 @@
     },
     {
       "path": "scripts/readme-verify.sh",
-      "sha256": "d926df7595171e6b9a8e0cc9f2b250056f39351030aea0d1c8c2e124455dec13",
+      "sha256": "b21ead186cea7a932bf8cb7a11a3bfa9e9d48c99d854cd19a6e84ae08b4cfc01",
       "role": "gate"
     },
     {
@@ -1915,6 +1915,14 @@
       "reason": "#443 r2: scan fences/comments only for registered count while running red checks on raw sections and flagging unclosed fences/comments",
       "actor": "agy-neon",
       "at": "2026-12-08T05:13:56.094Z"
+    },
+    {
+      "path": "scripts/readme-verify.sh",
+      "old_sha256": "d926df7595171e6b9a8e0cc9f2b250056f39351030aea0d1c8c2e124455dec13",
+      "new_sha256": "b21ead186cea7a932bf8cb7a11a3bfa9e9d48c99d854cd19a6e84ae08b4cfc01",
+      "reason": "#446: README unit count is written at release time; between releases the gate only refuses an over-count",
+      "actor": "workbench-local",
+      "at": "2026-12-08T05:16:27.457Z"
     }
   ],
   "kind": "engine",
