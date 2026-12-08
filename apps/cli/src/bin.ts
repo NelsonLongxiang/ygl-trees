@@ -129,6 +129,7 @@ ${paint(C.bold, "db", color)}
   export <file.sql> [--lean] dump ALL data tables (+ summary); --lean skips derived
   sync pg <url>              one-way full mirror to PostgreSQL (L1, see docs/pg-compat.md)
   migrate pg <url> [--fresh] one-time full-fidelity graduation (constraints + data, atomic)
+  bind-pg [--read-only]      establish/verify PG workspace binding (YGL_DB_URL, zero business writes)
   dups                       list duplicate-content rows
   reset                      delete the database (asks nothing, be careful)
   sql "<sql>"                ad-hoc statement (can mutate — power tool, no guardrails)
@@ -573,8 +574,35 @@ export async function main(argv: string[]): Promise<number> {
     bad(ctx, `conflicting targets: YGL_DB_URL=${redactPgUrl(pgUrl)} (PG) vs --db ${dbFlagRaw} (SQLite) — pick one (plan D2 fail-closed, no silent precedence)`);
     return 2;
   }
+  if (group === "db" && action === "bind-pg") {
+    const allowed = new Set(["home", "json", "no-color", "no-colour", "quiet", "debug", "help", "version", "read-only"]);
+    if (Object.keys(args.flags).some(k => !allowed.has(k))) {
+      bad(ctx, "usage: db bind-pg [--read-only] [--json]   (target from YGL_DB_URL; unknown option)");
+      return 2;
+    }
+    if (args.flags.home === true || (Array.isArray(args.flags.home) && (args.flags.home as unknown[]).some(v => v === true))) {
+      bad(ctx, "db bind-pg --home requires a path value");
+      return 2;
+    }
+    if (args.flags["read-only"] !== undefined && args.flags["read-only"] !== true) {
+      bad(ctx, "db bind-pg --read-only is a boolean flag and takes no value");
+      return 2;
+    }
+    if (args._.length !== 2) {
+      bad(ctx, "usage: db bind-pg [--read-only]   (target from YGL_DB_URL; no positional arguments)");
+      return 2;
+    }
+    if (!pgUrl) {
+      bad(ctx, "db bind-pg requires PG mode: set YGL_DB_URL to the migrated PG target (no SQLite fallback)");
+      return 2;
+    }
+    if (require("node:fs").existsSync(dbPath(home))) {
+      bad(ctx, `conflicting targets: SQLite file ${dbPath(home)} present in the selected PG workspace; use a separate YGL_HOME (no SQLite fallback)`);
+      return 2;
+    }
+  }
   // verify self-check is corpus-driven and does not initialize a PG or SQLite business workspace.
-  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade"]);
+  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade", "bind-pg"]);
   const PG_RESEARCH = group === "research" && ((["source", "evidence", "claim"].includes(action || "") && ["add", "list", "show"].includes(args._[2] || "")) || (action === "query" && ["add", "attach", "list", "done"].includes(args._[2] || "")) || (action === "claim" && ["link", "unlink", "resolve", "unresolve", "rescope"].includes(args._[2] || "")) || (["source", "evidence"].includes(action || "") && args._[2] === "rm"));
   // #176 W1-T1: techtree on PG — tree new/list/show/use, node add/list/show (bare `node` = list).
   // #176 W1-T2: + structure — node link/unlink/rm/move/index/validate.
@@ -592,7 +620,7 @@ export async function main(argv: string[]): Promise<number> {
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
   const PG_VERIFY_PACK = group === "verify" && action === "pack" && ["register", "list", "show", "resolve", "retire"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK || PG_VERIFY_RUN;
-  // #176 W1-K1/K2: task lifecycle + read-only stale on PG (task add --node waits for rel).
+  // #176 W1-K1/K2: task lifecycle + read-only stale on PG; task add --node links through rel.
   const PG_TASK_WRITES = ["add", "doing", "done", "todo", "reopen", "cancel", "assign"];
   const PG_TASK = group === "task" && ["list", "stale", ...PG_TASK_WRITES].includes(action || "");
   // #176 W1-C1: config list/get/set/reset on PG (bare `config` = list).
@@ -603,13 +631,15 @@ export async function main(argv: string[]): Promise<number> {
   const PG_REL = group === "rel" && (!action || ["add", "rm", "list", "prune"].includes(action));
   // #176 W1-P1: read-only produce artifact projections on PG (list/show; writes stay rc2).
   const PG_PRODUCE = group === "produce" && ["list", "show"].includes(action || "");
-  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
+  // #176 W1-J1: read-only job projections on PG (list/show/logs).
+  const PG_JOB = group === "job" && ["list", "show", "logs"].includes(action || "");
+  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || (group === "kb" && ["add", "list", "show", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | job list/show/logs | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -646,7 +676,6 @@ export async function main(argv: string[]): Promise<number> {
       const usageProblem = preflightCondDue(args._.slice(2), args.flags);
       if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
-    if (group === "task" && action === "add" && args.flags.node !== undefined) { bad(ctx, "PG mode: task add --node needs rel on PG; omit --node or drop YGL_DB_URL"); return 2; }
     if (!(process.env.YGL_SESSION || process.env.DSH_SESSION_ID || "").trim()) {
       bad(ctx, "PG business commands require YGL_SESSION or DSH_SESSION_ID for session isolation"); return 2;
     }
@@ -654,9 +683,9 @@ export async function main(argv: string[]): Promise<number> {
       const usageProblem = configPg.preflight(action || "", args._.slice(2));
       if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
-    if (PG_TASK && action) {
+    if ((PG_TASK || PG_JOB) && action) {
       const { taskJobPreflight } = await import("../../../packages/research/pipeline/src/lifecycle");
-      const usageProblem = taskJobPreflight("task", action, args._.slice(2), args.flags);
+      const usageProblem = taskJobPreflight(group, action, args._.slice(2), args.flags);
       if (usageProblem) { bad(ctx, usageProblem); return 2; }
     }
     if (PG_REL) {
@@ -701,7 +730,9 @@ export async function main(argv: string[]): Promise<number> {
           });
         }
         if (PG_TASK) {
-          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns, ...(action === "stale" ? { config: ["key", "value"] } : {}) });
+          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns, ...(action === "stale" ? { config: ["key", "value"] } : {}),
+            // --node writes the task first, then the relation: check the relation side up front too.
+            ...(action === "add" && args.flags.node !== undefined ? { relations: "id src_type src_id dst_type dst_id rel weight created".split(" "), trees: ["id", "name"], nodes: ["id", "tree_id", "key", "name"], meta: ["key", "value"] } : {}) });
         }
         if (PG_CONFIG) {
           await requirePgColumns(ds, { config: ["key", "value", "note", "updated"], ...(PG_CONFIG_W ? { events: eventColumns } : {}) });
@@ -719,6 +750,14 @@ export async function main(argv: string[]): Promise<number> {
             artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"],
             projects: ["id", "name", "status"],
             meta: ["key", "value"],
+          });
+        }
+        if (PG_JOB && action) {
+          await requirePgColumns(ds, {
+            jobs: ["id", "title", "command", "every_minutes", "at", "enabled", "runs", "last_run", "status", "created", "project_id", "owner"],
+            runs: ["id", "job_id", "started", "finished", "rc", "output"],
+            ...(action === "list" ? { projects: ["id", "name"], meta: ["key", "value"], config: ["key", "value"] } : {}),
+            ...(action === "show" ? { config: ["key", "value"], events: eventColumns } : {}),
           });
         }
         const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (["create", "retire", "state", "rebind"].includes(args._[2] || "") || (["patrol", "retention"].includes(args._[2] || "") && args.flags?.apply === true))) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || "")) || (PG_VERIFY_PACK && ["register", "retire"].includes(args._[2] || "")) || PG_VERIFY_RUN;
