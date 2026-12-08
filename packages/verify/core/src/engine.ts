@@ -93,6 +93,9 @@ export interface VerifyOptions {
   publicKeyFingerprint?: string;
   /** #28: optional file-scan recorder (CLI persists it as run provenance). */
   onFileScan?: (record: FileScanRecord) => void;
+  /** #438: awaited before each check. Checkers run synchronously, so this is the only point where a caller
+   *  holding a lease can do I/O during a run. Absent = no extra await. */
+  betweenChecks?: () => Promise<void>;
 }
 
 const EMPTY_SCHEMA = "sha256:unknown";
@@ -1348,6 +1351,7 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
   const outputs = new Map<string, Row[]>();
   const results: VuResult[] = [];
   for (const vu of orderResult.order) {
+    if (opts.betweenChecks) await opts.betweenChecks();
     if (vu.role === "source") {
       const fetched = executeSourceRows(vu, opts, runnerOf(opts));
       outputs.set(vu.id, fetched.rows);
