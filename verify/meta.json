@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
       "role": "gate"
     },
     {
@@ -1877,12 +1877,36 @@
       "at": "2026-12-08T04:32:04.603Z"
     },
     {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "0bd88165522ae7d5f8a31ad22ad7a3e4df858d542668b0e3fae6e1009349726b",
+      "new_sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
+      "reason": "#96 G5 hardening: add built-in Pin 4 (real-calls bad-rc & isExample), atomic --record JSON receipt, and strict CLI flags",
+      "actor": "agy-neon",
+      "at": "2026-12-08T04:40:59.149Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "6d57337e6b52d20a582712813a94cde3b63917aec25aef3824593873d7324d1e",
+      "new_sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
+      "reason": "#445 rework: pre-run receipt invalidation + EACCES/fatal ok:false, worktree_dirty refusal on --record, --record target collision rc2",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:00:56.552Z"
+    },
+    {
       "path": "scripts/real-calls.mjs",
       "old_sha256": "1f5746cdd5b26cf6ff16321da2e375eb84a6d8c4f21827744d8945a414c26025",
       "new_sha256": "c048f9d66a21c09604754b16f6450619a2b5b9f9fc50403d43630704565c443a",
       "reason": "#443 rework: refuse --record targeting registry (rc=2), overwrite/invalidate stale ok:true receipt on read/write errors, strip fenced/comment headings",
       "actor": "agy-neon",
       "at": "2026-12-08T05:04:54.480Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
+      "new_sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
+      "reason": "#445 r2: move --record pre-invalidation and activeRecordContext before anchorChecks so unreadable/dir pin targets overwrite stale ok:true receipt; add realpathSync.native + dev/ino collision guard",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:08:14.228Z"
     }
   ],
   "kind": "engine",
