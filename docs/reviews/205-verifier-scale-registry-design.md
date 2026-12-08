@@ -1,0 +1,67 @@
+---
+name: 205-verifier-scale-registry-design
+description: 验证器从单实例到规模化注册表的架构去向——S0–S5 已落地部分与 #205 剩余路径的记录、切片 1–4（#402/#409/#413/#416）与母计划 §5–§7 的对应、S5 收仓剩余三步与依赖（设计页，不改代码、不关 #205、不重盘 D1–D5）
+kind: 设计
+---
+
+# #205 设计页：验证器规模化注册表的架构与剩余路径
+
+状态：Draft。只记录现状与剩余路径。不改代码、不动在途 PR、不重盘已裁定项（D1–D5、Q7/D1–D6 属 #35），不关 #205。
+
+读数时点：2026-12-08。基线 `master@2e9fda7`（v0.131.0 后，含 #416 S5 Slice 4 合入与 #422 钩子修复）。
+
+## 上下文
+
+#205（2026-11-04 发起）回答的问题：各节点各自手搭验证器（2026-11-04 盘点 10 个独立仓）之后，验证如何规模化——
+谁登记、谁执行、结论放哪、过期怎么回收。母设计文档 `verifier-scale-plan.md`（PR #208 合入）定了对象模型与裁定：
+
+- **对象模型**：Pack（`ygl-verifier-pack/1` 定义）/ Instance（绑定，注册表行，内容寻址 id）/ Run（证据，内容寻址、append-only）；
+- **节点**：从「仓的拥有者」变为「持租约的执行者」；`latest.json` 与舰队聚合退化为查询；
+- **裁定**（2026-11-04 监督席，属主授权）：D1 SQLite 试点、S2 起 PG；D2 create 开放、retire 需池负责人；D3 TTL 7 天 / SLA=3×节奏 / K=20 / 每负责人 50 活跃；D4 未登记验证器不调度不聚合、巡检点名、30 天待清理；D5 每日 `db export` + PG 镜像。
+
+本页只补一件事：**S5（收仓）这一期走到哪、还差什么、按什么顺序收口**——S0–S4 的验收判据见母计划 §7，本页不复述。
+
+## 决策（现状映射：切片与已交付物）
+
+#205 的分期（母计划 §7）与实际交付的对应，全部在当前 master 上可核：
+
+| 母计划期 | 状态 | 交付物 |
+|---|---|---|
+| S0 登记表与入口 | **已合** | #206：`verifier_instances` + `verifier_runs`（schema 已到 v19），`verify instance create/list/show/retire` |
+| S1 桥接 | **已合** | #207：legacy-repo 适配器（现有 `latest.json` → 运行记录）、舰队聚合双读 |
+| S2 执行者 | **已合（切片化）** | #409 **S5 Slice 2**：`verify instance rebind`（legacy→pack 原子换绑，同事务可选 retire） |
+| S3 生命周期 | **部分落地（切片化）** | #413 **S5 Slice 3**：`verify instance cutover-check`（双跑一致性 + S5 收仓关单条件只读检查，`--strict` 在 `open_legacy_count=0` 时才 rc=0） |
+| S4 包接入 | **已合（早于切片化）** | pack 解析与 `ygl-v-*` / `@<project>/ygl-v-*` 全局/项目分层（Tiers，见 #205 勾选） |
+| S5 收仓 | **进行中（四切片已合）** | Slice 1 #402 `list --kind`（legacy 清点）→ Slice 2 #409 `rebind` → Slice 3 #413 `cutover-check` → Slice 4 #416 `fleet`（只读 M-criteria 聚合，`--strict` 判 PASS/FAIL） |
+
+切片化的决策含义（本页记录，非新裁定）：S5 原计划「一个编排脚本 + 原语退场」被拆为**四个只读小片**逐个送审，
+每片独立可验（纯聚合函数 + 真实 bundle SQLite 端到端 + 活体变异 + contract/skills audit）。编排脚本不再前置，
+改为**各片原语就绪后由使用方组合**；退场编排脚本降级为收仓后的一次性脚本。
+
+### S5 剩余三步（收仓路径）
+
+按 cutover-check 的关单条件（`open_legacy_count = 0`）倒推，剩余工作只有三步：
+
+1. **换绑执行**：对每个 legacy-repo 实例跑 Slice 2 的 `rebind`（原子：建 pack 实例 + 换绑 + 可选同事务 retire）；前置是每个仓的**抽包**（母计划 §6.2：`specs/` + `tree.json` + 夹具 → `@<项目>/ygl-v-<名>`）——抽包是仓内容工作，不是注册表代码，按仓逐个做；
+2. **双跑对照**：换绑后并跑 K 轮（D3：K=20），`cutover-check --strict` 核 `verdict_mismatch / unbound / target_sha_mismatch` 全清；
+3. **收仓**：`open_legacy_count=0` 后，#205 关单条件达成（含发版后复查），编排脚本按 sunset 退场。
+
+### 与在途/已合 PR 的边界
+
+- **#416（S5 Slice 4）已合入**（2026-12-07T22:36Z，经非作者变基 + 等价核迁移，最终头 `537d2777`）；
+- 设计页成文时**没有同区在途 PR**（S5 切片链暂告一段落）；
+- 本页不预设后续切片的接口与表结构——若 S5 剩余三步需要新原语（如批量换绑），届时另开切片送审，不在本页锁定形状。
+
+## 后果
+
+- **对使用者**：`verify instance list --kind legacy-repo`（Slice 1）给出待换绑清单；`fleet`（Slice 4）给全舰队健康；`cutover-check --strict`（Slice 3）给收仓判据——三者组合即 S5 剩余三步的操作面，**不需要新命令**；
+- **对实现者**：S5 剩余是**数据工作（抽包+换绑）而非平台工作**；平台侧 S0–S4 原语已闭环，新需求按需另开片；
+- **对维护者**：legacy 退役后，注册表只剩 pack 实例；TTL/保留/配额（D3）继续由巡检按 Slice 3 的口径执行；`latest.json` 适配器在全部换绑后可降级为只读归档读取；
+- **未决项**（不阻塞本页，留待 S5 执行时按需裁）：①每个仓抽包的验收口径（复用包方案 VP-1/2/3 还是从简）；②双跑对照的节奏与机器预算（D3 只定了 K=20 与 SLA 倍数，没定并发上限）；③编排脚本的 sunset 时点。
+
+## 证据与出处
+
+- 母计划：`docs/reviews/verifier-scale-plan.md`（PR #208 合入；§5 生命周期表、§6 迁移四步、§7 分期验收、§8 裁定 D1–D5）；
+- 切片交付：#402（Slice 1）、#409（Slice 2）、#413（Slice 3）、#416（Slice 4，含非作者变基与等价核记录）；
+- 身份与边界：#35 设计页（`35-recursive-verifier-identity-design.md`，Q7/D1–D6 已裁，本页不复述）；
+- 读数命令：`gh api repos/NelsonLongxiang/ygl-trees/pulls?state=…`（PR 状态）、`git show <ref>:<file>`（内容核），2026-12-08。

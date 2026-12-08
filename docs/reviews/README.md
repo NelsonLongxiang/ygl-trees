@@ -57,6 +57,7 @@
 | [sdk-transaction-receipt-adr.md](archive-sdk/sdk-transaction-receipt-adr.md)（提案，已结） | #297 首片事务与持久请求收据 | SQLite封闭工件+关系+收据，规范intent与原子expected；unknown不重发外部动作、PG新写拒绝；对齐PR339提案，未实施 |
 | [adr-336-g7-sqlite-leg-timeouts.md](adr-336-g7-sqlite-leg-timeouts.md)（ADR方案，PROPOSED） | #336 G7 sqlite 腿 `unit` 段两类超时的分工与剩余范围 | 首片 #348、慢测 #357、第二片 #360 均已合入主干；剩余仅方向②（`plugin-args.spec.ts` 真实安装用例，耗时构成待取证）与③（`unit` 段 45 分钟上限，门禁参数待属主裁定）；本页仅设计，不改代码与参数 |
 | [35-recursive-verifier-identity-design.md](35-recursive-verifier-identity-design.md)（设计页，Draft） | #35 递归验证器身份与 Q4 边界句的去向 | Q1 身份判据与 Q4 边界句现状；六条待裁定；不改 charter、不关 #35、不选逐字措辞 |
+| [205-verifier-scale-registry-design.md](205-verifier-scale-registry-design.md)（设计页，Draft） | #205 验证器规模化注册表：S0-S5 落地映射与 S5 收仓剩余三步 | 切片 1-4 已合；抽包/双跑/收仓；未决：抽包验收口径、双跑预算、编排脚本 sunset |
 
 ## 与 plan 的关系
 
