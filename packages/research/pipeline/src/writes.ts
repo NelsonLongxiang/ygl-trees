@@ -1530,6 +1530,32 @@ export async function projectRestore(ds: DataSource, name: string): Promise<Reco
   });
 }
 
+/** #176 W1: archive / restore on PG, with the same row, audit event and selection effect as SQLite.
+ *  The project row is taken FOR UPDATE: writers hold it FOR SHARE (assertPgProjectWritable), so an archive waits
+ *  for writes already in flight and later ones see `archived`. Unlike the SQLite path, the selection pointers
+ *  are cleared in the same transaction. Hard delete is not offered here. */
+export async function projectStatusPg(ds: DataSource, name: string, to: "archived" | "active"): Promise<{ row: Record<string, any>; counts: Record<string, number> }> {
+  return runTx(ds, async (mgr) => {
+    await assertPgWriteTarget(mgr);
+    const rows = await mgr.query("SELECT * FROM projects WHERE name=$1 FOR UPDATE", [name]);
+    if (!rows.length) throw new PgWriteError("project not found: " + name);
+    const id = rows[0].id;
+    const counts: Record<string, number> = {};
+    if (to === "archived") {
+      for (const t of ["queries", "sources", "evidence", "claims", "artifacts", "trees"]) {
+        counts[t] = Number((await mgr.query(`SELECT COUNT(*) AS n FROM ${t} WHERE project_id=$1`, [id]))[0]?.n ?? 0);
+      }
+    }
+    await mgr.query("UPDATE projects SET status=$2, updated=$3 WHERE id=$1", [id, to, nowIso()]);
+    if (to === "archived") {
+      const sid = process.env.YGL_SESSION || process.env.DSH_SESSION_ID!;
+      await mgr.query("UPDATE meta SET value='' WHERE key IN ($1,'current_project') AND value=$2", ["current_project@" + sid, name]);
+    }
+    await logEvent(mgr, to === "archived" ? "project.archive" : "project.restore", "project", id, name);
+    return { row: { ...rows[0], status: to, ...(to === "archived" ? { archived: true } : { restored: true }) }, counts };
+  });
+}
+
 /** #82：硬删只对**空项目**开放（无级联）——调用方先按类型点名计数并拒绝非空；
  *  这里再断言一次（同事务内），防止并发或调用方漏检。 */
 export async function projectDeleteEmpty(ds: DataSource, name: string): Promise<Record<string, any>> {

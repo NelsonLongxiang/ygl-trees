@@ -7,7 +7,7 @@ import { emitJson, ok, bad, out, head, table, show, paint, C, ack } from "../../
 
 import { pgFailure } from "../../../core/database/src/pg-workspace";
 import { resolveProject, ambiguousProject, projectSample, projectCount, sessionId } from "../../../core/database/src/selection";
-import { PgWriteError as writes_PgWriteError, projectArchive as writes_projectArchive, projectCreate as writes_projectCreate, projectDeleteEmpty as writes_projectDeleteEmpty, projectRestore as writes_projectRestore, projectUsePg as writes_projectUsePg } from "../../pipeline/src/writes";
+import { PgWriteError as writes_PgWriteError, projectArchive as writes_projectArchive, projectCreate as writes_projectCreate, projectDeleteEmpty as writes_projectDeleteEmpty, projectRestore as writes_projectRestore, projectStatusPg as writes_projectStatusPg, projectUsePg as writes_projectUsePg } from "../../pipeline/src/writes";
 import { Project } from "../../pipeline/src/entities";
 
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
@@ -159,7 +159,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       // 用户自行迁移/清理后再删。--force 只对**空项目**做硬删（级联在 agent 批量脚本下是灾难放大器）。
       const name = rest[0] || String(args.flags.project || args.flags.p || "");
       if (!name) {
-        bad(ctx, "usage: project rm <name> [--force]   (default: soft delete = status archived, assets untouched)");
+        bad(ctx, RM_USAGE);
         return 2;
       }
       const resolved = store.projectByName(name);
@@ -172,10 +172,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         const r = store.db.get(`SELECT COUNT(*) AS n FROM ${t} WHERE project_id=?`, [resolved.id]) as any;
         counts[t] = Number(r?.n ?? 0);
       }
-      const named = Object.entries(counts)
-        .filter(([, n]) => n > 0)
-        .map(([t, n]) => `${t} ${n}`)
-        .join(" · ");
+      const named = namedCounts(counts);
       if (!args.flags.force) {
         return sqliteOrm(env)
           .then((ds) => writes_projectArchive(ds, resolved.name))
@@ -189,8 +186,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
               emitJson(ctx, { ...r, soft: true, remaining: counts }, 2);
               return 0;
             }
-            ok(ctx, `project archived: ${resolved.name}  (status=archived; assets untouched)`);
-            if (named) out(ctx, paint(C.dim, `  remains: ${named} — archiving keeps the evidence chain intact`, ctx.color));
+            sayArchived(ctx, resolved.name, counts);
             return 0;
           });
       }
@@ -218,7 +214,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       // #82（监督席 direct-d41b913e ②：报错指路死胡同）：归档不是单向——restore 把 status 拨回 active。
       const nm = rest[0] || String(args.flags.project || args.flags.p || "");
       if (!nm) {
-        bad(ctx, "usage: project restore <name>");
+        bad(ctx, RESTORE_USAGE);
         return 2;
       }
       const found = store.projectByName(nm) as any;
@@ -233,7 +229,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
             emitJson(ctx, r, 2);
             return 0;
           }
-          ok(ctx, `project restored: ${found.name}  (status=active; writing allowed again)`);
+          ok(ctx, restoredLine(found.name));
           return 0;
         });
     }
@@ -328,7 +324,24 @@ export function run(env: Env, action: string, rest: string[], args: any): number
   }
 }
 
-/** The first PG batch exposes creation and readback only; other project mutations stay refused at boot. */
+const namedCounts = (counts: Record<string, number>) => Object.entries(counts).filter(([, n]) => n > 0).map(([t, n]) => `${t} ${n}`).join(" · ");
+const restoredLine = (name: string) => `project restored: ${name}  (status=active; writing allowed again)`;
+function sayArchived(ctx: Env["ctx"], name: string, counts: Record<string, number>): void {
+  ok(ctx, `project archived: ${name}  (status=archived; assets untouched)`);
+  const named = namedCounts(counts);
+  if (named) out(ctx, paint(C.dim, `  remains: ${named} — archiving keeps the evidence chain intact`, ctx.color));
+}
+const RM_USAGE = "usage: project rm <name> [--force]   (default: soft delete = status archived, assets untouched)";
+const RESTORE_USAGE = "usage: project restore <name>";
+
+/** #176 W1: the rc 2 answers of `project rm|restore` on PG, decided without I/O (the CLI asks before connecting). */
+export function pgProjectStatusPreflight(action: string, rest: string[], flags: Record<string, any>): string | null {
+  if (!(rest[0] || String(flags.project || flags.p || ""))) return action === "rm" ? RM_USAGE : RESTORE_USAGE;
+  if (action === "rm" && flags.force) return "PG mode: project rm --force (hard delete) is not available; drop --force to archive (nothing written)";
+  return null;
+}
+
+/** PG exposes creation, readback and the archive/restore pair; hard delete and other mutations stay refused. */
 async function runPgProject(env: Env, action: string, rest: string[], args: any): Promise<number> {
   const { ctx, asyncStore } = env;
   const sid = sessionId();
@@ -366,6 +379,16 @@ async function runPgProject(env: Env, action: string, rest: string[], args: any)
       const claims = await asyncStore.query("SELECT c.id,c.text,c.status,c.confidence,(SELECT COUNT(*)::int FROM claim_evidence ce WHERE ce.claim_id=c.id AND ce.stance='supports') AS sup,(SELECT COUNT(*)::int FROM claim_evidence ce WHERE ce.claim_id=c.id AND ce.stance='refutes') AS ref FROM claims c WHERE c.project_id=? ORDER BY c.created", [p.id]);
       if (ctx.json) emitJson(ctx, { project: p, queries, claims, selection_source: via }, 2);
       else { head(ctx, "Project " + p.name + "  (selection: " + via + ")"); show(ctx, { id: p.id, status: p.status, question: p.question || "(none)", inclusion: p.inclusion || "-", exclusion: p.exclusion || "-", queries: queries.length, claims: claims.length }); }
+      return 0;
+    }
+    if (action === "rm" || action === "restore") {
+      const problem = pgProjectStatusPreflight(action, rest, args.flags);
+      if (problem) { bad(ctx, problem); return 2; }
+      const name = rest[0] || String(args.flags.project || args.flags.p);
+      const { row, counts } = await writes_projectStatusPg(await requireOrm(env).getPgOrm(env.pgUrl!), name, action === "rm" ? "archived" : "active");
+      if (action === "restore") ack(ctx, row, restoredLine(name));
+      else if (ctx.json) emitJson(ctx, { ...row, soft: true, remaining: counts }, 2);
+      else sayArchived(ctx, name, counts);
       return 0;
     }
     bad(ctx, "project action is unavailable in PG mode"); return 2;
