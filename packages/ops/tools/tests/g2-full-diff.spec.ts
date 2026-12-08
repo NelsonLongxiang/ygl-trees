@@ -1,0 +1,223 @@
+/**
+ * #96 G2 全量 diff 门（scripts/full-diff-gate.mjs）测试：
+ * 钉住完整 diff 回执生成（两/三点区间、单提交、重命名、二进制、中文路径）与
+ * 复核拦截面（漏文件/grep 过滤抽读、截断/改写单文件补丁、篡改摘要、陈旧 head/base、
+ * 缺 reviewer、空 diff 拒收、非法参数 rc=2）。
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const REPO = resolve(__dirname, "../../../..");
+const SCRIPT = join(REPO, "scripts/full-diff-gate.mjs");
+const NODE = process.execPath;
+
+let sandbox = "";
+let gitRepo = "";
+let cBase = "";
+let cFeat1 = "";
+let cFeat2 = "";
+let cMainMove = "";
+
+function git(args: string[]) {
+  return execFileSync("git", args, {
+    cwd: gitRepo,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "g2-test",
+      GIT_AUTHOR_EMAIL: "g2@example.test",
+      GIT_COMMITTER_NAME: "g2-test",
+      GIT_COMMITTER_EMAIL: "g2@example.test",
+    },
+  }).trim();
+}
+
+function gate(args: string[]) {
+  const r = spawnSync(NODE, [SCRIPT, ...args, "--cwd", gitRepo], {
+    cwd: REPO,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  return { rc: r.status ?? -1, out: r.stdout || "", err: r.stderr || "", raw: (r.stdout || "") + (r.stderr || "") };
+}
+
+describe("#96 G2 full-diff-gate", () => {
+  beforeAll(() => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    sandbox = mkdtempSync(join(REPO, "tmp/g2-full-diff-"));
+    gitRepo = join(sandbox, "repo");
+    mkdirSync(gitRepo, { recursive: true });
+
+    git(["init", "-b", "main"]);
+    writeFileSync(join(gitRepo, "keep.txt"), "line1\nline2\n");
+    writeFileSync(join(gitRepo, "old-name.txt"), "rename target line 1\nrename target line 2\n");
+    writeFileSync(join(gitRepo, "drop.txt"), "goodbye\n");
+    git(["add", "."]);
+    git(["commit", "-m", "base commit"]);
+    cBase = git(["rev-parse", "HEAD"]);
+
+    // Feature branch: modify, rename, delete, add CJK filename, add binary file
+    git(["checkout", "-b", "feat"]);
+    writeFileSync(join(gitRepo, "keep.txt"), "line1\nline2-edited\nline3\n");
+    git(["mv", "old-name.txt", "new-name.txt"]);
+    git(["rm", "drop.txt"]);
+    mkdirSync(join(gitRepo, "文档"), { recursive: true });
+    writeFileSync(join(gitRepo, "文档/说明 空间.md"), "# 标题\n正文\n");
+    writeFileSync(join(gitRepo, "asset.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe]));
+    git(["add", "."]);
+    git(["commit", "-m", "feat commit 1"]);
+    cFeat1 = git(["rev-parse", "HEAD"]);
+
+    writeFileSync(join(gitRepo, "extra.txt"), "second commit file\n");
+    git(["add", "extra.txt"]);
+    git(["commit", "-m", "feat commit 2"]);
+    cFeat2 = git(["rev-parse", "HEAD"]);
+
+    // Advance main so three-dot `main...feat` differs from two-dot `main..feat`
+    git(["checkout", "main"]);
+    writeFileSync(join(gitRepo, "main-only.txt"), "main moved\n");
+    git(["add", "main-only.txt"]);
+    git(["commit", "-m", "main advance"]);
+    cMainMove = git(["rev-parse", "HEAD"]);
+    git(["checkout", "feat"]);
+  });
+
+  afterAll(() => {
+    if (sandbox) rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  it("records a complete auditable full-diff receipt (modify/rename/delete/CJK/binary) and verifies rc=0", () => {
+    const recPath = join(sandbox, "receipts/g2-feat1.json");
+    const r = gate([`${cBase}..${cFeat1}`, "--reviewer", "seat-alpha", "--record", recPath, "--json"]);
+    expect(r.rc, r.raw).toBe(0);
+    const payload = JSON.parse(r.out);
+    expect(payload.ok).toBe(true);
+    expect(payload.receipt.schema).toBe("ygl-g2-full-diff/1");
+    expect(payload.receipt.gate).toBe("G2");
+    expect(payload.receipt.reviewer).toBe("seat-alpha");
+    expect(payload.receipt.base_sha).toBe(cBase);
+    expect(payload.receipt.head_sha).toBe(cFeat1);
+    expect(payload.receipt.summary).toMatchObject({ files_changed: 5, binary_files: 1 });
+    expect(payload.receipt.files.map((f: any) => [f.path, f.status])).toEqual([
+      ["asset.bin", "A"],
+      ["drop.txt", "D"],
+      ["keep.txt", "M"],
+      ["new-name.txt", "R"],
+      ["文档/说明 空间.md", "A"],
+    ]);
+    expect(payload.receipt.files.find((f: any) => f.path === "new-name.txt").old_path).toBe("old-name.txt");
+    expect(payload.receipt.files.find((f: any) => f.path === "asset.bin").binary).toBe(true);
+
+    const v = gate(["--verify", recPath, "--head", cFeat1, "--base", cBase, "--require-reviewer", "--json"]);
+    expect(v.rc, v.raw).toBe(0);
+    expect(JSON.parse(v.out)).toMatchObject({ ok: true, files_verified: 5, findings: [] });
+  });
+
+  it("supports three-dot (merge-base) and single-commit ranges accurately", () => {
+    const rec3 = join(sandbox, "receipts/three-dot.json");
+    const r3 = gate([`${cMainMove}...${cFeat1}`, "--record", rec3, "--json"]);
+    expect(r3.rc, r3.raw).toBe(0);
+    const p3 = JSON.parse(r3.out).receipt;
+    expect(p3.range_mode).toBe("three-dot");
+    expect(p3.base_sha).toBe(cBase); // merge-base, NOT cMainMove!
+    expect(p3.files.map((f: any) => f.path)).not.toContain("main-only.txt");
+    expect(gate(["--verify", rec3, "--base", cMainMove, "--head", cFeat1, "--json"]).rc).toBe(0);
+
+    const rec1 = join(sandbox, "receipts/single.json");
+    const r1 = gate([cFeat2, "--record", rec1, "--json"]);
+    expect(r1.rc, r1.raw).toBe(0);
+    const p1 = JSON.parse(r1.out).receipt;
+    expect(p1.range_mode).toBe("single");
+    expect(p1.base_sha).toBe(cFeat1);
+    expect(p1.files.map((f: any) => f.path)).toEqual(["extra.txt"]);
+  });
+
+  it("rejects partial/grep-filtered receipt omitting a changed file (missing-files -> rc=1)", () => {
+    const recPath = join(sandbox, "receipts/missing-file.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "r1", "--record", recPath, "--json"]).rc).toBe(0);
+    const tampered = JSON.parse(readFileSync(recPath, "utf8"));
+    tampered.files = tampered.files.filter((f: any) => f.path !== "keep.txt");
+    writeFileSync(recPath, JSON.stringify(tampered, null, 2));
+
+    const v = gate(["--verify", recPath, "--json"]);
+    expect(v.rc).toBe(1);
+    const res = JSON.parse(v.out);
+    expect(res.ok).toBe(false);
+    expect(res.findings.some((f: any) => f.kind === "missing-files" && f.files.includes("keep.txt"))).toBe(true);
+  });
+
+  it("rejects truncated/altered file patch hash or line counts (file-mismatch -> rc=1)", () => {
+    const recPath = join(sandbox, "receipts/bad-patch.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "r1", "--record", recPath, "--json"]).rc).toBe(0);
+    const tampered = JSON.parse(readFileSync(recPath, "utf8"));
+    const target = tampered.files.find((f: any) => f.path === "keep.txt");
+    target.patch_sha256 = "0".repeat(64);
+    writeFileSync(recPath, JSON.stringify(tampered, null, 2));
+
+    const v = gate(["--verify", recPath, "--json"]);
+    expect(v.rc).toBe(1);
+    const res = JSON.parse(v.out);
+    expect(res.findings.some((f: any) => f.kind === "file-mismatch" && f.path === "keep.txt" && f.fields.includes("patch_sha256"))).toBe(true);
+  });
+
+  it("rejects stale head or base mismatch (head-mismatch / base-mismatch -> rc=1)", () => {
+    const recPath = join(sandbox, "receipts/stale-head.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "r1", "--record", recPath, "--json"]).rc).toBe(0);
+
+    const vHead = gate(["--verify", recPath, "--head", cFeat2, "--json"]);
+    expect(vHead.rc).toBe(1);
+    expect(JSON.parse(vHead.out).findings.some((f: any) => f.kind === "head-mismatch")).toBe(true);
+
+    const vBase = gate(["--verify", recPath, "--base", cMainMove, "--json"]);
+    expect(vBase.rc).toBe(1);
+    expect(JSON.parse(vBase.out).findings.some((f: any) => f.kind === "base-mismatch")).toBe(true);
+  });
+
+  it("rejects tampered top-level digest and summary totals (digest-mismatch / summary-mismatch -> rc=1)", () => {
+    const recPath = join(sandbox, "receipts/bad-digest.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "r1", "--record", recPath, "--json"]).rc).toBe(0);
+    const tampered = JSON.parse(readFileSync(recPath, "utf8"));
+    tampered.raw_diff_sha256 = "f".repeat(64);
+    tampered.summary.total_additions = 9999;
+    writeFileSync(recPath, JSON.stringify(tampered, null, 2));
+
+    const v = gate(["--verify", recPath, "--json"]);
+    expect(v.rc).toBe(1);
+    const kinds = JSON.parse(v.out).findings.map((f: any) => f.kind);
+    expect(kinds).toContain("digest-mismatch");
+    expect(kinds).toContain("summary-mismatch");
+  });
+
+  it("enforces --require-reviewer and refuses missing reviewer (rc=1)", () => {
+    const recPath = join(sandbox, "receipts/no-reviewer.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--record", recPath, "--json"]).rc).toBe(0);
+    expect(gate(["--verify", recPath, "--json"]).rc).toBe(0);
+    const v = gate(["--verify", recPath, "--require-reviewer", "--json"]);
+    expect(v.rc).toBe(1);
+    expect(JSON.parse(v.out).findings.map((f: any) => f.kind)).toEqual(["missing-reviewer"]);
+  });
+
+  it("fails closed on empty diff unless --allow-empty is passed", () => {
+    const r = gate([`${cBase}..${cBase}`, "--json"]);
+    expect(r.rc).toBe(1);
+    expect(JSON.parse(r.out).error).toMatch(/empty diff/);
+
+    const ok = gate([`${cBase}..${cBase}`, "--allow-empty", "--json"]);
+    expect(ok.rc).toBe(0);
+    expect(JSON.parse(ok.out).receipt.summary.files_changed).toBe(0);
+  });
+
+  it("refuses unknown flags, missing flag values, invalid refs, and malformed receipt JSON with rc=2", () => {
+    expect(gate([]).rc).toBe(2);
+    expect(gate(["--bogus"]).rc).toBe(2);
+    expect(gate([`${cBase}..${cFeat1}`, "--record"]).rc).toBe(2);
+    expect(gate(["no-such-ref..HEAD"]).rc).toBe(2);
+    expect(gate([`${cBase}..${cFeat1}`, "--head", cFeat1]).rc).toBe(2);
+
+    const badJson = join(sandbox, "bad.json");
+    writeFileSync(badJson, "{not json");
+    expect(gate(["--verify", badJson]).rc).toBe(2);
+  });
+});

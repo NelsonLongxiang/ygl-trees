@@ -64,7 +64,7 @@ G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为
 
 ### G2 全量 diff 门 / G3 真调用门（评审过程门禁，检查清单项）
 
-- [ ] **G2**：任何快审/双审盖章前**读完整 diff**——按 grep 过滤过的行不算读过（PR#140 事故）。
+- [ ] **G2**：任何快审/双审盖章前**读完整 diff**——按 grep 过滤过的行不算读过（PR#140 事故）。用 `node scripts/full-diff-gate.mjs <base>..<head> --reviewer <席位> --record <receipt.json>` 产出逐文件完整补丁哈希回执，复核走 `node scripts/full-diff-gate.mjs --verify <receipt.json> --head <head> --require-reviewer`（漏文件、截断 hunk、陈旧 head、篡改摘要均判红）。
 - [ ] **G3**：工具/MCP 类判据必须有**一次真实往返**——`tools/list` 里出现不算证明。登记表 `docs/reviews/real-calls.md`（判据/工具/往返/rc/反证 五件齐），`node scripts/real-calls.mjs --check` 判红空证。
 - [ ] **G4**：`node scripts/commit-claims.mjs <发版区间>` ——提交说明声称的路径逐条对 `--stat`，声称了却不在 diff = 红。
       豁免面：message 里 `reads:<path>` 行显式声明只读不称；跑批 `--allow p1,p2`（须在发布记录注明理由）。

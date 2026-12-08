@@ -119,6 +119,11 @@
       "role": "gate"
     },
     {
+      "path": "scripts/full-diff-gate.mjs",
+      "sha256": "2283cd8259645a4fef3931bc2acb0c1f524221da12d378c3781b020bc2f60f07",
+      "role": "gate"
+    },
+    {
       "path": "scripts/gate.js",
       "sha256": "38485e53b3a87518be4a4c7443a5d575300c94c131a8190c5a522dc1fe461d2d",
       "role": "gate"
@@ -1838,6 +1843,14 @@
       "reason": "G1 --record/--json after merging master@b33f2192",
       "actor": "longxiang",
       "at": "2026-12-07T22:37:45.603Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "2283cd8259645a4fef3931bc2acb0c1f524221da12d378c3781b020bc2f60f07",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "agy-neon",
+      "at": "2026-12-08T01:59:44.479Z"
     }
   ],
   "kind": "engine",
