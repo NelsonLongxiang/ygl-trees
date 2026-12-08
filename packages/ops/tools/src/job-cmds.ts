@@ -7,10 +7,13 @@ import { emitJson, ok, bad, out, table, paint, C, writeResult } from "../../../c
 import { nowIso } from "../../../core/text/src/text";
 
 import { resolveProject, eventActor } from "../../../core/database/src/selection";
+import { pgFailure } from "../../../core/database/src/pg-workspace";
 import { jobAdd as writes_jobAdd, jobPruneRuns as writes_jobPruneRuns, jobRetire as writes_jobRetire } from "../../../research/pipeline/src/writes";
-import { configGetNumber } from "./config";
+import { configGetNumber, specOf } from "./config";
 import { sessionId } from "../../../core/database/src/selection";
 import { jobFamilyStem, jobHealth, JobRunFacts, JobRunRow } from "../../../research/pipeline/src/lifecycle";
+
+type JobAsyncReader = Pick<NonNullable<Env["asyncStore"]>, "query" | "queryOne" | "configValue">;
 
 const JOB_USAGE = 'usage: job add <title> [--every <min> [--allow-frequent]|--at "YYYY-MM-DD HH:MM"|--manual] [--replaces <id|title>|--force] -- <command> | ' +
   "list | show <id|title> | run <id|title> | tick | enable|disable <id> | retire <id|title> --reason <why> | prune-runs [--keep N] [--apply] | logs";
@@ -24,30 +27,74 @@ const JOB_USAGE = 'usage: job add <title> [--every <min> [--allow-frequent]|--at
 const NEWEST_OK = `SELECT r.job_id, r.id, r.started, COALESCE(NULLIF(r.finished,''), r.started) AS last_ok FROM runs r
   WHERE r.finished != '' AND r.rc = 0 AND r.id = (SELECT r2.id FROM runs r2 WHERE r2.job_id = r.job_id AND r2.finished != '' AND r2.rc = 0
     ORDER BY r2.started DESC, r2.id DESC LIMIT 1)`;
+const STREAKS_SQL = `SELECT r.job_id, count(*) AS n FROM runs r LEFT JOIN (${NEWEST_OK}) o ON o.job_id = r.job_id
+  WHERE r.finished != '' AND r.rc != 0 AND (o.id IS NULL OR r.started > o.started OR (r.started = o.started AND r.id > o.id))
+  GROUP BY r.job_id`;
+const ERRORS_SQL = `SELECT r.job_id, r.rc, r.output FROM runs r WHERE r.finished != '' AND r.rc != 0 AND r.id = (
+  SELECT r2.id FROM runs r2 WHERE r2.job_id = r.job_id AND r2.finished != '' AND r2.rc != 0 ORDER BY r2.started DESC, r2.id DESC LIMIT 1)`;
+const RUNS_ORDER_SQL = "SELECT job_id, started, finished, rc, output FROM runs ORDER BY started DESC, id DESC";
+const RECENT_RUNS_SQL = "SELECT id, started, finished, rc, substr(output,1,200) AS output FROM runs WHERE job_id=? ORDER BY started DESC, id DESC LIMIT 10";
+const LOGS_SQL = "SELECT r.id,j.title,r.started,r.rc,substr(r.output,1,120) AS output FROM runs r JOIN jobs j ON j.id=r.job_id ORDER BY r.started DESC, r.id DESC LIMIT ?";
 
-function runFacts(env: Env): Map<string, JobRunFacts> {
+function buildRunFacts(okRows: any[], streakRows: any[], errorRows: any[]): Map<string, JobRunFacts> {
   const facts = new Map<string, JobRunFacts>();
   const get = (id: string) => facts.get(id) ?? (facts.set(id, { streak: 0, last_ok: "", last_error: "" }), facts.get(id)!);
-  for (const r of env.db.all(NEWEST_OK) as any[]) get(r.job_id).last_ok = r.last_ok;
-  const streaks = env.db.all(`SELECT r.job_id, count(*) AS n FROM runs r LEFT JOIN (${NEWEST_OK}) o ON o.job_id = r.job_id
-    WHERE r.finished != '' AND r.rc != 0 AND (o.id IS NULL OR r.started > o.started OR (r.started = o.started AND r.id > o.id))
-    GROUP BY r.job_id`) as any[];
-  for (const r of streaks) get(r.job_id).streak = Number(r.n);
-  const errors = env.db.all(`SELECT r.job_id, r.rc, r.output FROM runs r WHERE r.finished != '' AND r.rc != 0 AND r.id = (
-    SELECT r2.id FROM runs r2 WHERE r2.job_id = r.job_id AND r2.finished != '' AND r2.rc != 0 ORDER BY r2.started DESC, r2.id DESC LIMIT 1)`) as any[];
-  for (const r of errors) get(r.job_id).last_error = String(r.output || `rc=${r.rc}`);
+  for (const r of okRows) get(r.job_id).last_ok = r.last_ok;
+  for (const r of streakRows) get(r.job_id).streak = Number(r.n);
+  for (const r of errorRows) get(r.job_id).last_error = String(r.output || `rc=${r.rc}`);
   return facts;
+}
+
+function groupRunsByJob(rows: any[], perJob = 20): Map<string, JobRunRow[]> {
+  const by = new Map<string, JobRunRow[]>();
+  for (const r of rows) {
+    const list = by.get(r.job_id) ?? [];
+    if (list.length < perJob) list.push({ ...r, rc: r.rc === null || r.rc === undefined ? null : Number(r.rc) });
+    by.set(r.job_id, list);
+  }
+  return by;
+}
+
+function shapeJobViews(rows: any[], runs: Map<string, JobRunRow[]>, facts: Map<string, JobRunFacts>, failing: number, now: number): Array<Record<string, any>> {
+  return rows.map((j) => {
+    const norm = { ...j, every_minutes: Number(j.every_minutes ?? 0), enabled: Number(j.enabled ?? 0), runs: Number(j.runs ?? 0) };
+    return {
+      id: norm.id, title: norm.title, command: norm.command, every: norm.every_minutes, at: norm.at, enabled: norm.enabled, runs: norm.runs,
+      last_run: norm.last_run, status: norm.status, created: norm.created, project_id: norm.project_id ?? "", owner: norm.owner ?? "",
+      ...jobHealth(norm, runs.get(norm.id) ?? [], now, failing, facts.get(norm.id) ?? { streak: 0, last_ok: "", last_error: "" }),
+    };
+  });
+}
+
+function renderJobList(ctx: Env["ctx"], rows: Array<Record<string, any>>): number {
+  if (ctx.json) { emitJson(ctx, rows, 2); return 0; }
+  table(ctx, rows, ["id", "title", "every", "at", "on", "runs", "last_run", "health"], [
+    "id", "title", "every", "at", "enabled", "runs", "last_run", "health",
+  ]);
+  return 0;
+}
+
+function renderJobShow(ctx: Env["ctx"], shown: Record<string, any>, recent: any[]): number {
+  if (ctx.json) { emitJson(ctx, { ...shown, recent_runs: recent }, 2); return 0; }
+  for (const k of ["id", "title", "command", "every", "at", "enabled", "status", "health", "consecutive_failures", "last_ok", "last_error", "next_due", "runs", "last_run", "last_actor", "project_id", "owner"])
+    out(ctx, `  ${k.padEnd(21)} ${shown[k] === "" || shown[k] === undefined ? "—" : String(shown[k])}`);
+  out(ctx, `  recent runs`);
+  for (const r of recent) out(ctx, `    ${r.started}  rc=${r.rc ?? "…"}  ${String(r.output || "").replace(/\s+/g, " ").slice(0, 100)}`);
+  return 0;
+}
+
+function renderJobLogs(ctx: Env["ctx"], rows: any[]): number {
+  table(ctx, rows, ["id", "job", "started", "rc", "output"], ["id", "title", "started", "rc", "output"]);
+  return 0;
+}
+
+function runFacts(env: Env): Map<string, JobRunFacts> {
+  return buildRunFacts(env.db.all(NEWEST_OK) as any[], env.db.all(STREAKS_SQL) as any[], env.db.all(ERRORS_SQL) as any[]);
 }
 
 /** Each job's newest runs (newest first), for health. One query, grouped in memory. */
 function runsByJob(env: Env, perJob = 20): Map<string, JobRunRow[]> {
-  const by = new Map<string, JobRunRow[]>();
-  for (const r of env.db.all("SELECT job_id, started, finished, rc, output FROM runs ORDER BY started DESC, id DESC") as any[]) {
-    const list = by.get(r.job_id) ?? [];
-    if (list.length < perJob) list.push(r);
-    by.set(r.job_id, list);
-  }
-  return by;
+  return groupRunsByJob(env.db.all(RUNS_ORDER_SQL) as any[], perJob);
 }
 
 /** Session that last wrote an event about this row (#220 item 12) — names somebody even when no owner is set. */
@@ -55,22 +102,38 @@ export function lastActor(env: Env, entityId: string): string {
   return (env.db.get("SELECT actor FROM events WHERE entity_id=? ORDER BY rowid DESC LIMIT 1", [entityId]) as any)?.actor ?? "";
 }
 
+/** PG-safe equivalent of lastActor(): uses seq/ts/id ordering instead of SQLite rowid (#176 W1-J1). */
+export async function lastActorAsync(asyncStore: Pick<JobAsyncReader, "queryOne">, entityId: string): Promise<string> {
+  const row = await asyncStore.queryOne("SELECT actor FROM events WHERE entity_id=? ORDER BY seq DESC NULLS LAST, ts DESC, id DESC LIMIT 1", [entityId]);
+  return (row as any)?.actor ?? "";
+}
+
 /** Job rows as `job list --json` / `job show` expose them (#220): the stored row, its command, and derived health. */
-export function jobViews(env: Env, projectId?: string): Array<Record<string, any>> {
+export function jobViews(env: Env, projectId?: string, now = Date.now()): Array<Record<string, any>> {
   const failing = configGetNumber(env.db, "job.failing_runs");
   // health reads whole-history facts (streak, last_ok, last_error) from SQL; the run window is only a fallback
   const runs = runsByJob(env, Math.max(20, failing + 1));
   const facts = runFacts(env);
-  const now = Date.now();
   // #258: attribution columns travel; an explicit project narrows to that project's rows.
   const rows = projectId === undefined
-    ? (env.db.all("SELECT * FROM jobs ORDER BY created") as any[])
-    : (env.db.all("SELECT * FROM jobs WHERE project_id=? ORDER BY created", [projectId]) as any[]);
-  return rows.map((j) => ({
-    id: j.id, title: j.title, command: j.command, every: j.every_minutes, at: j.at, enabled: j.enabled, runs: j.runs,
-    last_run: j.last_run, status: j.status, created: j.created, project_id: j.project_id ?? "", owner: j.owner ?? "",
-    ...jobHealth(j, runs.get(j.id) ?? [], now, failing, facts.get(j.id) ?? { streak: 0, last_ok: "", last_error: "" }),
-  }));
+    ? (env.db.all("SELECT * FROM jobs ORDER BY created, id") as any[])
+    : (env.db.all("SELECT * FROM jobs WHERE project_id=? ORDER BY created, id", [projectId]) as any[]);
+  return shapeJobViews(rows, runs, facts, failing, now);
+}
+
+/** Dialect-neutral async job views for PG read paths (#176 W1-J1). */
+export async function jobViewsAsync(asyncStore: JobAsyncReader, projectId?: string, now = Date.now()): Promise<Array<Record<string, any>>> {
+  const fallbackStr = specOf("job.failing_runs")?.def ?? "3";
+  const rawFailing = Number(await asyncStore.configValue("job.failing_runs", fallbackStr));
+  const failing = Number.isFinite(rawFailing) ? rawFailing : Number(fallbackStr);
+  const okRows = await asyncStore.query(NEWEST_OK);
+  const streakRows = await asyncStore.query(STREAKS_SQL);
+  const errorRows = await asyncStore.query(ERRORS_SQL);
+  const runRows = await asyncStore.query(RUNS_ORDER_SQL);
+  const jobRows = projectId === undefined
+    ? await asyncStore.query("SELECT * FROM jobs ORDER BY created, id")
+    : await asyncStore.query("SELECT * FROM jobs WHERE project_id=? ORDER BY created, id", [projectId]);
+  return shapeJobViews(jobRows, groupRunsByJob(runRows, Math.max(20, failing + 1)), buildRunFacts(okRows, streakRows, errorRows), failing, now);
 }
 
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
@@ -183,6 +246,19 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         });
     }
     case "list": {
+      if (env.pgUrl && env.asyncStore) {
+        return (async (): Promise<number> => {
+          let listProject: string | undefined;
+          if (args.flags.project !== undefined) {
+            const raw = String(args.flags.project);
+            const name = raw || (await env.asyncStore!.pgProjectSelection()).name;
+            const proj = name ? await env.asyncStore!.projectByName(name) : null;
+            if (!proj?.id) { bad(ctx, "project not found: " + args.flags.project); return 1; }
+            listProject = String(proj.id);
+          }
+          return renderJobList(ctx, await jobViewsAsync(env.asyncStore!, listProject));
+        })().catch(() => { bad(ctx, pgFailure()); return 1; });
+      }
       // #258: --project <name|id> narrows the list to that project's jobs (rc=1 when the name matches nothing).
       let listProject: string | undefined;
       if (args.flags.project !== undefined) {
@@ -190,32 +266,24 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         if (!sel.id) { bad(ctx, "project not found: " + args.flags.project); return 1; }
         listProject = sel.id;
       }
-      const rows = jobViews(env, listProject);
-      if (ctx.json) { emitJson(ctx, rows, 2); return 0; }
-      table(ctx, rows, ["id", "title", "every", "at", "on", "runs", "last_run", "health"], [
-        "id",
-        "title",
-        "every",
-        "at",
-        "enabled",
-        "runs",
-        "last_run",
-        "health",
-      ]);
-      return 0;
+      return renderJobList(ctx, jobViews(env, listProject));
     }
     case "show": {
       if (!rest[0]) { bad(ctx, `job show needs <id|title> — ${JOB_USAGE}`); return 2; }
+      if (env.pgUrl && env.asyncStore) {
+        return (async (): Promise<number> => {
+          const j = (await jobViewsAsync(env.asyncStore!)).find((r) => r.id === rest[0] || r.title === rest[0]);
+          if (!j) { bad(ctx, `job not found: ${rest[0]}`); return 1; }
+          const rawRecent = await env.asyncStore!.query(RECENT_RUNS_SQL, [j.id]);
+          const actor = await lastActorAsync(env.asyncStore!, j.id);
+          const recent = rawRecent.map((r: any) => ({ ...r, rc: r.rc === null || r.rc === undefined ? null : Number(r.rc) }));
+          return renderJobShow(ctx, { ...j, last_actor: actor }, recent);
+        })().catch(() => { bad(ctx, pgFailure()); return 1; });
+      }
       const j = jobViews(env).find((r) => r.id === rest[0] || r.title === rest[0]);
       if (!j) { bad(ctx, `job not found: ${rest[0]}`); return 1; }
-      const recent = store.db.all("SELECT id, started, finished, rc, substr(output,1,200) AS output FROM runs WHERE job_id=? ORDER BY started DESC, id DESC LIMIT 10", [j.id]);
-      const shown: Record<string, any> = { ...j, last_actor: lastActor(env, j.id) };
-      if (ctx.json) { emitJson(ctx, { ...shown, recent_runs: recent }, 2); return 0; }
-      for (const k of ["id", "title", "command", "every", "at", "enabled", "status", "health", "consecutive_failures", "last_ok", "last_error", "next_due", "runs", "last_run", "last_actor", "project_id", "owner"])
-        out(ctx, `  ${k.padEnd(21)} ${shown[k] === "" || shown[k] === undefined ? "—" : String(shown[k])}`);
-      out(ctx, `  recent runs`);
-      for (const r of recent as any[]) out(ctx, `    ${r.started}  rc=${r.rc ?? "…"}  ${String(r.output || "").replace(/\s+/g, " ").slice(0, 100)}`);
-      return 0;
+      const recent = store.db.all(RECENT_RUNS_SQL, [j.id]);
+      return renderJobShow(ctx, { ...j, last_actor: lastActor(env, j.id) }, recent as any[]);
     }
     case "retire": {
       if (!rest[0] || typeof args.flags.reason !== "string" || !args.flags.reason.trim()) {
@@ -320,15 +388,16 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       ok(ctx, `job enabled: ${rest[0]}`);
       return 0;
     }
-    case "logs":
-      table(ctx, store.runsList(Number(args.flags.limit || 10)), ["id", "job", "started", "rc", "output"], [
-        "id",
-        "title",
-        "started",
-        "rc",
-        "output",
-      ]);
-      return 0;
+    case "logs": {
+      const rawLimit = args.flags.limit === undefined || args.flags.limit === "" ? 10 : Number(args.flags.limit);
+      const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? Math.trunc(rawLimit) : 10;
+      if (env.pgUrl && env.asyncStore) {
+        return env.asyncStore.query(LOGS_SQL, [limit])
+          .then((rows) => renderJobLogs(ctx, rows.map((r: any) => ({ ...r, rc: r.rc === null || r.rc === undefined ? null : Number(r.rc) }))))
+          .catch(() => { bad(ctx, pgFailure()); return 1; });
+      }
+      return renderJobLogs(ctx, store.db.all(LOGS_SQL, [limit]) as any[]);
+    }
     case "":
       out(ctx, paint(C.dim, `  ${JOB_USAGE}`, ctx.color));
       return 0;
