@@ -1281,7 +1281,11 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       }]);
       writeFileSync(manifest, manifestOrig, "utf8");
 
-      for (const badRec of [targetAbs, testAbs, manifest]) {
+      const badRecs = [targetAbs, testAbs, manifest];
+      if (process.platform === "darwin" || process.platform === "win32") {
+        badRecs.push(join(root, "src", "RULE.js"));
+      }
+      for (const badRec of badRecs) {
         const r = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--check-anchors", "--record", badRec]);
         expect(r.status, badRec).toBe(2);
       }
@@ -1289,6 +1293,68 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       expect(readFileSync(testAbs, "utf8")).toBe(testOrig);
       expect(readFileSync(manifest, "utf8")).toBe(manifestOrig);
     } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("invalidates a prior ok:true receipt with fatal-error ok:false when a pinned target is unreadable (chmod 000) or a directory (EISDIR)", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-unreadable-target-"));
+    const targetAbs = join(root, "src", "rule.js");
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(targetAbs, "export const ok = (x) => x > 0;\n", "utf8");
+      const testStrict = join(root, "test-strict.mjs");
+      writeFileSync(testStrict, `import { readFileSync } from "node:fs";
+process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0") ? 0 : 1);
+`, "utf8");
+      const manifestOk = join(root, "ok.json");
+      writeFileSync(manifestOk, JSON.stringify([{
+        id: "fx-unreadable",
+        file: "src/rule.js",
+        anchor: "x > 0",
+        replacement: "x >= 0",
+        testCmd: ["$NODE", testStrict],
+      }]));
+      const rec = join(root, "receipt.json");
+
+      // Seed an ok:true receipt
+      expect(run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestOk, "--json", "--record", rec]).status).toBe(0);
+      expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+
+      // Case 1: pinned path is a directory (EISDIR during anchorChecks) -> rc1 and receipt overwritten to fatal-error ok:false
+      mkdirSync(join(root, "src", "as-dir"), { recursive: true });
+      const manifestDir = join(root, "dir.json");
+      writeFileSync(manifestDir, JSON.stringify([{
+        id: "fx-dir",
+        file: "src/as-dir",
+        anchor: "x > 0",
+        replacement: "x >= 0",
+        testCmd: ["$NODE", testStrict],
+      }]));
+      const rDir = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestDir, "--json", "--record", rec]);
+      expect(rDir.status).toBe(1);
+      const diskDir = JSON.parse(readFileSync(rec, "utf8"));
+      expect(diskDir).toMatchObject({ ok: false, status: "fatal-error" });
+      expect(String(diskDir.error || "")).toMatch(/EISDIR/i);
+
+      // Case 2 (non-root POSIX): chmod 000 target file (EACCES during anchorChecks) -> rc1 and receipt overwritten to fatal-error ok:false
+      if (process.platform !== "win32" && !(typeof process.geteuid === "function" && process.geteuid() === 0)) {
+        expect(run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestOk, "--json", "--record", rec]).status).toBe(0);
+        expect(JSON.parse(readFileSync(rec, "utf8")).ok).toBe(true);
+        chmodSync(targetAbs, 0o000);
+        try {
+          const rNoRead = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifestOk, "--json", "--record", rec]);
+          expect(rNoRead.status).toBe(1);
+          const diskNoRead = JSON.parse(readFileSync(rec, "utf8"));
+          expect(diskNoRead).toMatchObject({ ok: false, status: "fatal-error" });
+          expect(String(diskNoRead.error || "")).toMatch(/EACCES|EPERM/i);
+        } finally {
+          try { chmodSync(targetAbs, 0o644); } catch {}
+        }
+      }
+    } finally {
+      try { chmodSync(targetAbs, 0o644); } catch {}
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });

@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
+      "sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
       "role": "gate"
     },
     {
@@ -1883,6 +1883,14 @@
       "reason": "#445 rework: pre-run receipt invalidation + EACCES/fatal ok:false, worktree_dirty refusal on --record, --record target collision rc2",
       "actor": "agy-neon",
       "at": "2026-12-08T05:00:56.552Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "4d53672b20418a26a58418194dd615caea5da982e68fe20a371d140abd8f2723",
+      "new_sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
+      "reason": "#445 r2: move --record pre-invalidation and activeRecordContext before anchorChecks so unreadable/dir pin targets overwrite stale ok:true receipt; add realpathSync.native + dev/ino collision guard",
+      "actor": "agy-neon",
+      "at": "2026-12-08T05:08:14.228Z"
     }
   ],
   "kind": "engine",

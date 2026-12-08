@@ -90,6 +90,7 @@ function usage(msg) {
 }
 
 function canonicalPath(p) {
+  const real = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
   const abs = resolve(p);
   const tailParts = [];
   let cur = abs;
@@ -100,10 +101,20 @@ function canonicalPath(p) {
     cur = parent;
   }
   try {
-    return join(realpathSync(cur), ...tailParts);
+    return join(real(cur), ...tailParts);
   } catch {
     return abs;
   }
+}
+
+function isSameFilePath(a, b) {
+  if (canonicalPath(a) === canonicalPath(b)) return true;
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (sa.dev && sb.dev && sa.ino && sb.ino && sa.dev === sb.dev && sa.ino === sb.ino) return true;
+  } catch {}
+  return false;
 }
 
 function readGitState(root) {
@@ -428,38 +439,20 @@ async function main() {
 
   // Guard --record against colliding with any pin target file, testFile, or manifest.
   if (opts.recordPath) {
-    const recCanon = canonicalPath(opts.recordPath);
-    const protectedPaths = new Set();
-    if (opts.manifestPath) protectedPaths.add(canonicalPath(opts.manifestPath));
+    const protectedCandidates = [];
+    if (opts.manifestPath) protectedCandidates.push(opts.manifestPath);
     for (const pin of pins) {
       const fAbs = insideRoot(opts.root, pin.file);
-      if (fAbs) protectedPaths.add(canonicalPath(fAbs));
+      if (fAbs) protectedCandidates.push(fAbs);
       if (pin.testFile) {
         const tAbs = insideRoot(opts.root, pin.testFile);
-        if (tAbs) protectedPaths.add(canonicalPath(tAbs));
+        if (tAbs) protectedCandidates.push(tAbs);
       }
     }
-    if (protectedPaths.has(recCanon)) {
+    if (protectedCandidates.some((cand) => isSameFilePath(opts.recordPath, cand))) {
       usage("--record path must not collide with any pin target file, testFile, or manifest");
     }
   }
-
-  // Validate target paths & anchor uniqueness up front.
-  const anchorChecks = pins.map((pin) => {
-    const fileAbs = insideRoot(opts.root, pin.file);
-    if (!fileAbs) return { id: pin.id, file: pin.file, ok: false, reason: "file path escapes root" };
-    if (!existsSync(fileAbs)) return { id: pin.id, file: pin.file, ok: false, reason: "target file missing" };
-    if (pin.testFile) {
-      const testAbs = insideRoot(opts.root, pin.testFile);
-      if (!testAbs) return { id: pin.id, file: pin.file, ok: false, reason: "testFile path escapes root" };
-      if (!existsSync(testAbs)) return { id: pin.id, file: pin.file, ok: false, reason: `testFile missing: ${pin.testFile}` };
-    }
-    const content = readFileSync(fileAbs, "utf8");
-    const hits = countOccurrences(content, pin.anchor);
-    if (hits !== 1) return { id: pin.id, file: pin.file, ok: false, hits, reason: hits === 0 ? "anchor not found" : `anchor ambiguous (${hits} hits)` };
-    if (pin.anchor === pin.replacement) return { id: pin.id, file: pin.file, ok: false, hits, reason: "replacement equals anchor (no-op mutant)" };
-    return { id: pin.id, file: pin.file, ok: true, hits: 1, fileAbs };
-  });
 
   const gitState = readGitState(opts.root);
   const manifestSource = opts.manifestPath ?? "builtin";
@@ -477,7 +470,7 @@ async function main() {
       manifest_source: manifestSource,
       pins_sha256: digest,
     };
-    // Invalidate any stale receipt at recordPath BEFORE running checks or mutating files.
+    // Invalidate any stale receipt at recordPath BEFORE reading targets or running checks.
     const startAt = new Date().toISOString();
     const inProgress = {
       schema: RECEIPT_SCHEMA,
@@ -509,6 +502,23 @@ async function main() {
       process.exit(1);
     }
   }
+
+  // Validate target paths & anchor uniqueness up front.
+  const anchorChecks = pins.map((pin) => {
+    const fileAbs = insideRoot(opts.root, pin.file);
+    if (!fileAbs) return { id: pin.id, file: pin.file, ok: false, reason: "file path escapes root" };
+    if (!existsSync(fileAbs)) return { id: pin.id, file: pin.file, ok: false, reason: "target file missing" };
+    if (pin.testFile) {
+      const testAbs = insideRoot(opts.root, pin.testFile);
+      if (!testAbs) return { id: pin.id, file: pin.file, ok: false, reason: "testFile path escapes root" };
+      if (!existsSync(testAbs)) return { id: pin.id, file: pin.file, ok: false, reason: `testFile missing: ${pin.testFile}` };
+    }
+    const content = readFileSync(fileAbs, "utf8");
+    const hits = countOccurrences(content, pin.anchor);
+    if (hits !== 1) return { id: pin.id, file: pin.file, ok: false, hits, reason: hits === 0 ? "anchor not found" : `anchor ambiguous (${hits} hits)` };
+    if (pin.anchor === pin.replacement) return { id: pin.id, file: pin.file, ok: false, hits, reason: "replacement equals anchor (no-op mutant)" };
+    return { id: pin.id, file: pin.file, ok: true, hits: 1, fileAbs };
+  });
 
   if (opts.checkAnchorsOnly) {
     const now = new Date().toISOString();
