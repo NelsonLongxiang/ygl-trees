@@ -706,6 +706,84 @@ describe("verify prune --check-budget (#259 C3/D3 read-only storage budget audit
   });
 });
 
+// A leaf that cannot see part of a member must not turn green on the part it did see. chmod does not bind root or win32.
+describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("verify prune --check-budget with unreadable paths (#259 C3)", () => {
+  const withMode = <T>(path: string, mode: number, fn: () => T): T => {
+    chmodSync(path, mode);
+    try {
+      return fn();
+    } finally {
+      chmodSync(path, 0o755);
+    }
+  };
+  const member = () => {
+    const m = repo();
+    series(m.v, "spec_unread", 1, 3);
+    mkdirSync(join(m.v, "snapshots"), { recursive: true });
+    writeFileSync(join(m.v, "snapshots", "big.sqlite"), Buffer.alloc(100_000, 0x42));
+    writeFileSync(join(m.results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
+    return m;
+  };
+
+  it("an unreadable subdirectory is FAIL and named, not a smaller PASS", () => {
+    const { v } = member();
+    expect(measureVerifyStorage(v, { maxBytes: 50_000 })).toMatchObject({ verdict: "FAIL", breaches: ["verify_bytes"] });
+    expect(measureVerifyStorage(v)).toMatchObject({ verdict: "PASS" });
+    expect(measureVerifyStorage(v)).not.toHaveProperty("unreadable");
+    const hidden = join(v, "snapshots");
+    const r = withMode(hidden, 0o000, () => measureVerifyStorage(v, { maxBytes: 50_000 }));
+    expect(r.verdict).toBe("FAIL");
+    expect(r.over_budget).toBe(false);
+    expect(r.unreadable).toEqual([`${hidden}: EACCES`]);
+  });
+
+  it("reports/ that lists but cannot be entered, or cannot be listed, is FAIL instead of 0 reports", () => {
+    const { v } = member();
+    const reports = join(v, "reports");
+    for (const mode of [0o600, 0o000]) {
+      const r = withMode(reports, mode, () => measureVerifyStorage(v, { maxReports: 2 }));
+      expect(r.verdict, mode.toString(8)).toBe("FAIL");
+      expect(r.unreadable?.every((line) => line.startsWith(reports)), String(r.unreadable)).toBe(true);
+    }
+  });
+
+  it("an unreadable verify root is FAIL; a subdirectory that simply does not exist stays PASS", () => {
+    const { v } = member();
+    const r = withMode(v, 0o000, () => measureVerifyStorage(v));
+    expect(r).toMatchObject({ verdict: "FAIL", unreadable: expect.arrayContaining([expect.stringContaining(`${v}`)]) });
+    rmSync(join(v, "snapshots"), { recursive: true });
+    expect(measureVerifyStorage(v)).toMatchObject({ verdict: "PASS", breaches: [] });
+    expect(measureVerifyStorage(v)).not.toHaveProperty("unreadable");
+    // a home that never ran verify has no verify/ at all: nothing there, nothing unreadable
+    const never = measureVerifyStorage(join(v, "never-created"));
+    expect(never).toMatchObject({ verdict: "PASS", reports_files: 0, verify_bytes: 0 });
+    expect(never).not.toHaveProperty("unreadable");
+  });
+
+  it("bundled CLI: one unmeasured member turns the fleet red by name and the others are still reported", () => {
+    const a = member();
+    const b = member();
+    const node = join(ROOT, "tmp", `verify-budget-unread-${process.pid}`);
+    mkdirSync(node, { recursive: true });
+    made.push(node);
+    const env = { ...process.env, YGL_HOME: node, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+    const run = (...extra: string[]) => spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--repo", a.dir, "--repo", b.dir, ...extra], { cwd: ROOT, encoding: "utf8", env });
+    expect(run().status).toBe(0);
+    for (const sub of ["snapshots", "reports"]) {
+      const [json, text] = withMode(join(b.v, sub), 0o000, () => [run("--json"), run()]);
+      expect(json.status, json.stdout + json.stderr).toBe(1);
+      const body = JSON.parse(json.stdout);
+      expect(body.overall).toBe("FAIL");
+      expect(body.over_budget_members).toEqual([]);
+      expect(body.unmeasured_members).toEqual([body.repos[1].member]);
+      expect(body.repos[0]).toMatchObject({ verdict: "PASS", reports_files: 3 });
+      expect(text.status).toBe(1);
+      expect(text.stdout).toContain(`could not measure ${body.repos[1].member}`);
+      expect(text.stdout).toContain(`${join(b.v, sub)}: EACCES`);
+    }
+  });
+});
+
 describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)", () => {
   it("applyPrune records exact storage_before and storage_after in result and prune-log.jsonl", () => {
     const h = home();

@@ -58,6 +58,9 @@ export interface StorageBudgetResult {
   budget: { max_reports: number; max_bytes: number };
   over_budget: boolean;
   breaches: StorageBreach[];
+  /** Paths that could not be read (`<path>: <code>`). Present only when the numbers above are incomplete; the verdict
+   *  is then FAIL whatever they say. */
+  unreadable?: string[];
   verdict: "PASS" | "FAIL";
 }
 
@@ -654,21 +657,37 @@ export function registryPins(home: string): string[] {
 
 const gib = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
 
-/** Count direct regular files in `dir` without following symlinks. */
-function countRegularFiles(dir: string): number {
-  if (!existsSync(dir)) return 0;
+/** A path that is gone is simply not there; any other failure leaves a hole in the measurement. Without a collector
+ *  the caller keeps the old behaviour. */
+function noteUnread(unread: Set<string> | undefined, path: string, e: any): void {
+  if (e?.code !== "ENOENT") unread?.add(`${path}: ${e?.code || e?.message || e}`);
+}
+
+/** Count direct regular files in `dir` without following symlinks. With `unread`, what cannot be read is recorded
+ *  there; without it, a directory that cannot be listed throws. */
+function countRegularFiles(dir: string, unread?: Set<string>): number {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return 0;
+    if (!unread) throw e;
+    noteUnread(unread, dir, e);
+    return 0;
+  }
   let count = 0;
-  for (const name of readdirSync(dir)) {
+  for (const name of entries) {
     try {
       if (lstatSync(join(dir, name)).isFile()) count++;
-    } catch { /* ignore vanished entry */ }
+    } catch (e: any) {
+      noteUnread(unread, join(dir, name), e);
+    }
   }
   return count;
 }
 
 /** Recursively sum regular file bytes under `dir` without following symlinks (prevents loops / escapes). */
-function sumRegularBytes(dir: string): number {
-  if (!existsSync(dir)) return 0;
+function sumRegularBytes(dir: string, unread?: Set<string>): number {
   let total = 0;
   const stack = [dir];
   while (stack.length) {
@@ -676,7 +695,8 @@ function sumRegularBytes(dir: string): number {
     let entries: string[];
     try {
       entries = readdirSync(cur);
-    } catch {
+    } catch (e: any) {
+      noteUnread(unread, cur, e);
       continue;
     }
     for (const name of entries) {
@@ -686,7 +706,9 @@ function sumRegularBytes(dir: string): number {
         if (st.isSymbolicLink()) continue;
         if (st.isDirectory()) stack.push(full);
         else if (st.isFile()) total += st.size;
-      } catch { /* ignore vanished entry */ }
+      } catch (e: any) {
+        noteUnread(unread, full, e);
+      }
     }
   }
   return total;
@@ -711,11 +733,11 @@ function readPruneLogSummary(root: string): { entries: number; lastAt: string | 
 }
 
 /** #259 C2/C3/D3: pure read-only snapshot of a verify root's regular files and byte size (never follows symlinks). */
-export function snapshotVerifyStorage(root: string): VerifyStorageSnapshot {
+export function snapshotVerifyStorage(root: string, unread?: Set<string>): VerifyStorageSnapshot {
   return {
-    reports_files: countRegularFiles(join(root, "reports")),
-    archives_files: countRegularFiles(join(root, "archives")),
-    verify_bytes: sumRegularBytes(root),
+    reports_files: countRegularFiles(join(root, "reports"), unread),
+    archives_files: countRegularFiles(join(root, "archives"), unread),
+    verify_bytes: sumRegularBytes(root, unread),
   };
 }
 
@@ -729,7 +751,8 @@ export function measureVerifyStorage(
   const absRoot = resolve(root);
   const absRepo = opts.repo ? resolve(opts.repo) : null;
   const member = absRepo ? basename(absRepo) : basename(resolve(absRoot, ".."));
-  const { reports_files, archives_files, verify_bytes } = snapshotVerifyStorage(absRoot);
+  const unread = new Set<string>();
+  const { reports_files, archives_files, verify_bytes } = snapshotVerifyStorage(absRoot, unread);
   const log = readPruneLogSummary(absRoot);
   const breaches: StorageBreach[] = [];
   if (reports_files > maxReports) breaches.push("reports_files");
@@ -747,7 +770,8 @@ export function measureVerifyStorage(
     budget: { max_reports: maxReports, max_bytes: maxBytes },
     over_budget,
     breaches,
-    verdict: over_budget ? "FAIL" : "PASS",
+    ...(unread.size ? { unreadable: [...unread].sort() } : {}),
+    verdict: over_budget || unread.size ? "FAIL" : "PASS",
   };
 }
 
@@ -768,7 +792,8 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
       ? repos.map((repo) => measureVerifyStorage(join(repo, "state", "home", "verify"), { maxReports, maxBytes, repo }))
       : [measureVerifyStorage(join(home, "verify"), { maxReports, maxBytes })];
     const over_budget_members = results.filter((r) => r.over_budget).map((r) => r.member);
-    const overall: "PASS" | "FAIL" = over_budget_members.length ? "FAIL" : "PASS";
+    const unmeasured_members = results.filter((r) => r.unreadable).map((r) => r.member);
+    const overall: "PASS" | "FAIL" = results.some((r) => r.verdict === "FAIL") ? "FAIL" : "PASS";
     const totals = {
       reports_files: results.reduce((n, r) => n + r.reports_files, 0),
       archives_files: results.reduce((n, r) => n + r.archives_files, 0),
@@ -776,7 +801,7 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
     };
     if (ctx.json) {
       const body = repos.length
-        ? { mode: "check-budget", overall, budget: { max_reports: maxReports, max_bytes: maxBytes }, over_budget_members, totals, repos: results }
+        ? { mode: "check-budget", overall, budget: { max_reports: maxReports, max_bytes: maxBytes }, over_budget_members, unmeasured_members, totals, repos: results }
         : { mode: "check-budget", overall, ...results[0] };
       emitJson(ctx, body, 2);
       return overall === "PASS" ? 0 : 1;
@@ -791,13 +816,17 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
         size: gib(r.verify_bytes),
         prunes: String(r.prune_log_entries),
         verdict: r.verdict,
-        breaches: r.breaches.join(",") || "—",
+        breaches: [...r.breaches, ...(r.unreadable ? ["unreadable"] : [])].join(",") || "—",
       })),
       ["member", "reports", "archives", "size", "prunes", "verdict", "breaches"],
       ["member", "reports", "archives", "size", "prunes", "verdict", "breaches"]
     );
     if (over_budget_members.length) {
       out(ctx, paint(C.red, `  ✗ over budget: ${over_budget_members.join(", ")}`, ctx.color));
+    }
+    for (const r of results.filter((x) => x.unreadable)) {
+      out(ctx, paint(C.red, `  ✗ could not measure ${r.member}: ${r.unreadable!.length} unreadable path(s), the numbers above are incomplete`, ctx.color));
+      for (const line of r.unreadable!.slice(0, 10)) out(ctx, paint(C.red, `      ${line}`, ctx.color));
     }
     return overall === "PASS" ? 0 : 1;
   }
