@@ -17,7 +17,7 @@ Import from `@ygl/techtree-model` when you need tech tree node model: nodes, edg
 
 ## PostgreSQL business mode (#176 W1-T1)
 
-With `YGL_DB_URL` set to a migrated PG target, `tree new/list/show/use` and `node add/list/show/link/unlink/rm/move/index/validate` run on PG and print the same JSON as SQLite; W1-T3 adds `node cond add/rm/list`, `unlock/lock`, `can/ready/path` (incl. `ready --all`) and `parents/children/ancestors/descendants`. `--eval` and `cond --due` stay refused with rc2, and so do `search/export/import`.
+With `YGL_DB_URL` set to a migrated PG target, `tree new/list/show/use` and `node add/list/show/link/unlink/rm/move/index/validate` run on PG and print the same JSON as SQLite; W1-T3 adds `node cond add/rm/list`, `unlock/lock`, `can/ready/path` (incl. `ready --all`) and `parents/children/ancestors/descendants`; W1-T4a/T4b/T5/T6 add `export`, `import`, `timeline`, and read-only cross-tree `node cond --due [--days N]`. `--eval` (incl. `cond --due --eval`) and `node search` stay refused with rc2.
 - Writes keep one statement text for both dialects: `runTx` translates `?` to `$n` on a PG manager (`pgPlaceholders`).
 - `tree new` and `node add` use `INSERT … ON CONFLICT DO NOTHING` on PG, so concurrent writes of one name give one row.
 - PG has no `nodes_fts`; the search input goes to `nodes.ngram`, and rows drop `ngram`/`ngram_tsv` (`withoutSearchCols`) before they leave the store.

@@ -648,7 +648,8 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) |  tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | skill list/show (no add/import/rm/enable/disable/link/match) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | skill list/show (no add/import/rm/enable/disable/link/match) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }
@@ -677,10 +678,14 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl && PG_BUSINESS) {
     if (group === "project" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped"); return 2; }
     if (group === "tree" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG tree use does not support --global; selection is session-scoped"); return 2; }
-    // #176 W1-T3: the decision-model paths read SQLite config (token/endpoint/thresholds) and the cross-tree
-    // --due sweep reads the SQLite face directly — both stay refused on PG until their own slice.
+    // #176 W1-T3 / W1-T6: decision-model --eval reads SQLite config (token/endpoint/thresholds) and stays
+    // refused on PG; cross-tree `node cond --due [--days N]` is read-only and open on PG (with preflight checks).
     if (group === "node" && args.flags.eval !== undefined) { bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL"); return 2; }
-    if (group === "node" && action === "cond" && args.flags.due !== undefined) { bad(ctx, "PG mode: node cond --due needs the SQLite workspace face; drop --due or YGL_DB_URL"); return 2; }
+    if (group === "node" && action === "cond" && args.flags.due !== undefined) {
+      const { preflightCondDue } = await import("../../../packages/techtree/model/src/cmds");
+      const usageProblem = preflightCondDue(args._.slice(2), args.flags);
+      if (usageProblem) { bad(ctx, usageProblem); return 2; }
+    }
     if (!(process.env.YGL_SESSION || process.env.DSH_SESSION_ID || "").trim()) {
       bad(ctx, "PG business commands require YGL_SESSION or DSH_SESSION_ID for session isolation"); return 2;
     }
