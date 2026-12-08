@@ -55,7 +55,7 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       return { rc: r.status, out: r.stdout || "", text: (r.stdout || "") + (r.stderr || "") };
     } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   };
-  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"], ["node", "import", "--file", "x.json"], ["node", "timeline"]])(
+  it.each([["tree", "list"], ["tree", "new", "x"], ["node", "add", "k"], ["node", "list"], ["node", "show", "k"], ["node", "link", "a", "b"], ["node", "unlink", "a", "b"], ["node", "rm", "a"], ["node", "move", "a", "--to", "t"], ["node", "index"], ["node", "validate"], ["node", "cond", "a"], ["node", "cond", "add", "a", "--name", "n"], ["node", "cond", "--due"], ["node", "unlock", "a"], ["node", "lock", "a"], ["node", "can", "a"], ["node", "ready"], ["node", "ready", "--all"], ["node", "path", "a"], ["node", "parents", "a"], ["node", "children", "a"], ["node", "ancestors", "a"], ["node", "descendants", "a"], ["node", "export"], ["node", "import", "--file", "x.json"], ["node", "timeline"]])(
     "opened face %s %s reaches PG (rc 1 masked failure, not the rc 2 refusal)", (...args) => {
       const r = run(args);
       expect(r.rc, r.text).toBe(1);
@@ -63,16 +63,16 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       expect(r.text).not.toMatch(/127\.0\.0\.1:1/);
     }, 60_000);
   it.each([["node", "search", "q"]])(
-    "face outside W1-T5 %s %s is refused with rc 2", (...args) => {
+    "face outside W1-T6 %s %s is refused with rc 2", (...args) => {
       const r = run(args);
       expect(r.rc).toBe(2);
-      expect(JSON.parse(r.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no cond --due, no search\)/);
+      expect(JSON.parse(r.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no search\)/);
     }, 60_000);
-  it.each([["node", "can", "a", "--eval"], ["node", "ready", "--eval"], ["node", "cond", "--due"]])(
-    "%s %s %s: decision-model and cross-tree sweeps stay rc2 on PG before any connection", (...args) => {
+  it.each([["node", "can", "a", "--eval"], ["node", "ready", "--eval"], ["node", "cond", "--due", "--eval"]])(
+    "%s %s %s: decision-model --eval stays rc2 on PG before any connection", (...args) => {
       const r = run(args);
       expect(r.rc, r.text).toBe(2);
-      expect(JSON.parse(r.out).error).toMatch(/PG mode: node (--eval|cond --due)/);
+      expect(JSON.parse(r.out).error).toMatch(/PG mode: node --eval/);
     }, 60_000);
 
   it("tree use --global is a usage error on PG before any connection", () => {

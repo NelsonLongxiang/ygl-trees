@@ -183,16 +183,39 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     } finally { await c.end(); }
   }, 60000);
 
-  it("faces outside T1–T5 stay refused on PG with rc 2: --eval, cond --due, node search, --global", () => {
+  it("W1-T6: node cond --due [--days N] matches SQLite across trees and stays strictly read-only on an unbound home", async () => {
+    const dueQuestion = "截止 2000-01-31 是否完成验收？";
+    const farQuestion = "截止 2099-12-31 是否完成远期目标？";
+    for (const side of ["pg", "sqlite"] as const) {
+      expect(cli(side, ["node", "cond", "add", "B", "--name", "due_eval", "--op", "eval", "--value", dueQuestion, "--json"]).rc).toBe(0);
+      expect(cli(side, ["node", "cond", "add", "B", "--name", "far_eval", "--op", "eval", "--value", farQuestion, "--json"]).rc).toBe(0);
+    }
+    const pgDue = json(cli("pg", ["node", "cond", "--due", "--days", "7", "--json"]));
+    const sqDue = json(cli("sqlite", ["node", "cond", "--due", "--days", "7", "--json"]));
+    const norm = (rows: any[]) => rows.map(({ tree_id: _tid, node_id: _nid, ...rest }) => rest);
+    expect(norm(pgDue)).toEqual(norm(sqDue));
+    expect(pgDue.map((r: any) => r.name)).toEqual(["due_eval"]);
+
+    // Strictly read-only on an unbound home: zero pg-binding.json created
+    const unboundHome = join(dir, "pg-due-unbound-home");
+    const unboundR = spawnSync(process.execPath, [BIN, "node", "cond", "--due", "--days", "7", "--json"], {
+      cwd: ROOT, encoding: "utf8", timeout: 30000,
+      env: { ...cleanEnv(), YGL_HOME: unboundHome, YGL_DB_URL: target, YGL_SESSION: "b8-tree", YGL_NO_UPDATE_CHECK: "1" },
+    });
+    expect(unboundR.status, (unboundR.stdout || "") + (unboundR.stderr || "")).toBe(0);
+    expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
+  });
+
+  it("faces outside T1–T6 stay refused on PG with rc 2: --eval (incl. cond --due --eval), node search, --global", () => {
     const evalR = cli("pg", ["node", "can", "B", "--eval", "--json"]);
     expect(evalR.rc).toBe(2);
     expect(JSON.parse(evalR.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
-    const due = cli("pg", ["node", "cond", "--due", "--json"]);
-    expect(due.rc).toBe(2);
-    expect(JSON.parse(due.out).error).toMatch(/cond --due needs the SQLite workspace face/);
+    const dueEval = cli("pg", ["node", "cond", "--due", "--eval", "--json"]);
+    expect(dueEval.rc).toBe(2);
+    expect(JSON.parse(dueEval.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
     const other = cli("pg", ["node", "search", "q", "--json"]);
     expect(other.rc, other.text).toBe(2);
-    expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no cond --due, no search\)/);
+    expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no search\)/);
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
   });
 

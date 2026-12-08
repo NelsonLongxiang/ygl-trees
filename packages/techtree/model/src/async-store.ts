@@ -392,6 +392,30 @@ export class AsyncTreeStore {
     );
   }
 
+  /** #176 W1-T6: cross-tree eval conditions for `node cond --due` (read-only on both SQLite and PG). */
+  async dueEvalConditions(): Promise<Row[]> {
+    if (this.pg) {
+      return this.adb.all(
+        `SELECT nc.id, nc.name, nc.op, nc.value, n.key AS node_key, n.id AS node_id, t.id AS tree_id, t.name AS tree
+           FROM node_conditions nc
+           JOIN nodes n ON n.id = nc.node_id
+           JOIN trees t ON t.id = n.tree_id
+          WHERE nc.op LIKE 'eval%'
+          ORDER BY t.name COLLATE "C", n.key COLLATE "C", nc.id COLLATE "C"`,
+        []
+      );
+    }
+    this.guard();
+    return this.sync.db.all(
+      `SELECT nc.id, nc.name, nc.op, nc.value, n.key AS node_key, n.id AS node_id, t.id AS tree_id, t.name AS tree
+         FROM node_conditions nc
+         JOIN nodes n ON n.id = nc.node_id
+         JOIN trees t ON t.id = n.tree_id
+        WHERE nc.op LIKE 'eval%'
+        ORDER BY t.name, n.key, nc.id`
+    );
+  }
+
   // ================================================================ raw async (for new code)
 
   /** Direct async query — for B1+ new code paths that should not add sync reads. */

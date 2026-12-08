@@ -92,6 +92,41 @@ async function runPgExport(env: Env, url: string, flags: Env["args"]["flags"]): 
   }
 }
 
+/** #176 W1-T6: usage preflight for `node cond --due [--days N]` shared by CLI PG gate and handler. */
+export function preflightCondDue(rest: string[], flags: Record<string, any> | undefined): string | null {
+  if (!flags || flags.due === undefined) return null;
+  if (flags.due !== true) return "node cond --due is a boolean flag and takes no value";
+  if (rest.length > 0) return "usage: node cond --due [--days N] [--eval] [--json]   (cross-tree sweep takes no positional arguments)";
+  if (flags.days !== undefined) {
+    if (flags.days === true || String(flags.days).trim() === "") {
+      return "node cond --due --days requires a non-negative number";
+    }
+    const n = Number(flags.days);
+    if (!Number.isFinite(n) || n < 0) return "node cond --due --days requires a non-negative number";
+  }
+  return null;
+}
+
+/** #176 W1-T6: deterministic projection of due eval conditions (shared between SQLite and PG). */
+export function projectDueEvalConditions(conds: any[], days: number, now = Date.now()): any[] {
+  const due: any[] = [];
+  for (const c of conds) {
+    const spec = parseEvalSpec(c.value);
+    const q = spec.q || String(c.name);
+    const m = q.match(/(20\d{2})-(\d{2})-(\d{2})/);
+    if (!m) continue;
+    const dl = Date.parse(`${m[1]}-${m[2]}-${m[3]}T23:59:59Z`);
+    if (!Number.isFinite(dl) || dl > now + days * 86400000) continue;
+    due.push({
+      tree: c.tree, tree_id: c.tree_id, node: c.node_key, node_id: c.node_id,
+      name: String(c.name), op: String(c.op), question: q, envelope: spec,
+      deadline: `${m[1]}-${m[2]}-${m[3]}`, days_left: Math.ceil((dl - now) / 86400000),
+    });
+  }
+  due.sort((a: any, b: any) => a.days_left - b.days_left);
+  return due;
+}
+
 export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
   if (env.pgUrl && env.group === "node" && action === "export") return runPgExport(env, env.pgUrl, args.flags);
   const trees = new AsyncTreeStore(env.db);
@@ -347,30 +382,21 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
   // (default 7). --eval runs the decision model on each; judgment only —
   // resolve/unlock stay human (same discipline as predict audit). Pre-tree-
   // resolution like ready --all: --due is inherently cross-tree.
-  if (env.group === "node" && action === "cond" && args?.flags?.due === true) {
+  // #176 W1-T6: read-only cross-tree sweep works on both SQLite and PG (--eval stays SQLite-only).
+  if (env.group === "node" && action === "cond" && args?.flags?.due !== undefined) {
+    const usageProblem = preflightCondDue(rest, args?.flags);
+    if (usageProblem) {
+      bad(ctx, usageProblem);
+      return 2;
+    }
+    if (env.pgUrl && args?.flags?.eval !== undefined) {
+      bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL");
+      return 2;
+    }
     const days = flagNum("days", 7);
     const ctxName = flagStr("context", "default");
-    const conds = db.all(
-      `SELECT nc.id, nc.name, nc.op, nc.value, n.key node_key, n.id node_id, t.id tree_id, t.name tree
-         FROM node_conditions nc JOIN nodes n ON n.id=nc.node_id JOIN trees t ON t.id=n.tree_id
-        WHERE nc.op LIKE 'eval%' ORDER BY t.name, n.key`
-    ) as any[];
-    const now = Date.now();
-    const due: any[] = [];
-    for (const c of conds) {
-      const spec = parseEvalSpec(c.value);
-      const q = spec.q || String(c.name);
-      const m = q.match(/(20\d{2})-(\d{2})-(\d{2})/);
-      if (!m) continue;
-      const dl = Date.parse(`${m[1]}-${m[2]}-${m[3]}T23:59:59Z`);
-      if (!Number.isFinite(dl) || dl > now + days * 86400000) continue;
-      due.push({
-        tree: c.tree, tree_id: c.tree_id, node: c.node_key, node_id: c.node_id,
-        name: String(c.name), op: String(c.op), question: q, envelope: spec,
-        deadline: `${m[1]}-${m[2]}-${m[3]}`, days_left: Math.ceil((dl - now) / 86400000),
-      });
-    }
-    due.sort((a: any, b: any) => a.days_left - b.days_left);
+    const conds = await trees.dueEvalConditions();
+    const due = projectDueEvalConditions(conds, days);
     if (args?.flags?.eval !== true) {
       if (ctx.json) emitJson(ctx, due, 2);
       else {
