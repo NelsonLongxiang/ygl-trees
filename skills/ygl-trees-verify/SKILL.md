@@ -178,7 +178,7 @@ ygl-trees verify lint-candidates specs/<叶名>/candidates.json --text specs/<�
 - 聚合仓（如 ygl-fleet-verifier）用 `fleet.json` 列成员（id、verifier、owner、latest 的相对路径），用**一份 member spec 挂所有成员**，逐成员判：报到、根结论 PASS、时效、根归档自校验、自检、目标、测的是被验分支当前提交、引擎钉版、元验证。根 = 全舰队合取。
 - 引擎 `verify tree` **不跨 workspace**（`cross-workspace` → rc2），跨仓引入外部报告的原语（import-report）仍是 unshipped；所以跨仓聚合目前由聚合仓的编排读 latest.json 完成，并用 `verify archive verify` 校验成员根归档。
 
-**新建一个验证器的最小清单（#213 起）**：先定层——通用于所有项目的，提 ygl-trees PR 进全局包名单；否则是项目包 → 在被验项目仓建 `verify/packs/<名>/`（清单 + `specs/<叶名>/` 三件 + 树 + 好夹具）→ 用登记入口 verify instance create 登记（包名 @<项目>/ygl-v-<名>@<semver>，target 写 git:<owner>/<项目>，必填负责人）。**不建新仓库**。
+**新建一个验证器的最小清单（#213 起）**：先定层——通用于所有项目的，提 ygl-trees PR 进全局包名单；否则是项目包 → 在被验项目仓建 `verify/packs/<名>/`（清单 + `specs/<叶名>/` 三件 + 树 + 好夹具）→ 先 `verify pack register <包目录>` 登记包，再用登记入口 verify instance create 登记实例（包名 @<项目>/ygl-v-<名>@<semver>，target 写 git:<owner>/<项目>，必填负责人）。**不建新仓库**。
 
 **维护现存 legacy 仓的清单**（只用于已有的仓）：AGENTS.md → `package.json` 钉引擎 → `verify/meta.json` + `verify/registration.json` → `specs/<叶名>/` 三件 → 编排进 `verify/orchestration/` 并登记 → 好夹具与 selfcheck → `ygl-trees verify meta .` PASS → 每轮写 `latest.json` → 交聚合仓登记到 `fleet.json`，并由 S1 的桥（verify instance import-latest）导入登记表。
 
@@ -357,6 +357,7 @@ ygl-trees verify graduate spec_xxx --patrol                   # 仅当被验库 
 方案见 `docs/reviews/verifier-scale-plan.md`（包 / 实例 / 运行三分）。
 
 ```bash
+ygl-trees verify pack register <包目录> --keys <signing-keys.json>     # 先登记包（本地未签名包用 --allow-unsigned）
 ygl-trees verify instance create --pack ygl-v-core-aggregate@1.0.0 --target git:owner/repo --rev origin/master --owner <who> [--param k=v] [--schedule on-push] [--draft]
 ygl-trees verify instance create --pack @repo/ygl-v-webui@1.0.0 --target git:owner/repo --rev origin/master --owner <who>   # 项目包：作用域 = 目标仓名
 ygl-trees verify instance list --owner <who> --state active
@@ -365,6 +366,8 @@ ygl-trees verify instance show <instance-id>
 ygl-trees verify instance retire <instance-id> --reason "superseded by 2.0.0"
 ```
 
+- **包要先登记（#205 S4）**：`create` 默认只收「已登记且未退役」的包，不要求签名。没登记 → rc1 `not_registered`、不写入；已退役 → rc2 `retired`。确实要绑一个没登记的包，加 `--allow-unregistered`：输出带 `unregistered_allowed: true`；它**不能**放行已退役的包。要连签名一起核，用 `--require-registered-pack`（配 `--keys` 或 `--allow-unsigned`），两个开关不能同时给。对已有的未登记实例重复 `create`（比如改负责人）同样要带 `--allow-unregistered`。
+- **patrol 点名**：`verify instance patrol` 另列 `unregistered_active`——活跃实例里包没登记（`not_registered`）或已退役（`retired`）的；只报告，`--apply` 不因此改状态；legacy-repo 实例不在内。
 - **身份按内容寻址**：`identity_sha256` = sha256(JCS{pack, version, target, rev, params})，`id` = `vi_` + 前 24 位。同一绑定再建 → rc0 `duplicate:true`（参数顺序无关）；`--owner` / `--schedule` 不进身份，换了就原地更新，`updated` 点名。
 - 包名硬性 `ygl-v-` 前缀，版本必须完整 semver；target 写成 `<kind>:<ref>`（如 `git:owner/repo`、`sqlite:<path>`）。
 - **两层（#213，严格）**：不带作用域的 `ygl-v-<名>` 只给全局包，名单写死在 ygl-trees 源码里（`ygl-v-core-aggregate`、`ygl-v-pr-gate`、`ygl-v-release-audit`），名单外 rc2；其余一律是项目包 `@<项目>/ygl-v-<名>`，target 是 git 仓时 `<项目>` 必须等于目标仓名（小写），对不上 rc2——项目验证器只验自己的项目。全局包可绑任何目标。

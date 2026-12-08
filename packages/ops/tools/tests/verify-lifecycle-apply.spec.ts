@@ -313,7 +313,7 @@ describe("#205 S3 Slice 2 bundled CLI E2E — patrol --apply, create --quota, an
       ]);
 
       // Now alice has 1 active instance (vi_healthy). Creating a 2nd with --quota 1 MUST fail rc=1 naming vi_healthy!
-      const over = spawnSync(process.execPath, [BIN, "verify", "instance", "create", "--pack", "ygl-v-release-audit@1.0.0", "--target", "git:o/r6", "--owner", "alice", "--quota", "1", "--json"], { cwd: ROOT, encoding: "utf8", env });
+      const over = spawnSync(process.execPath, [BIN, "verify", "instance", "create", "--pack", "ygl-v-release-audit@1.0.0", "--target", "git:o/r6", "--owner", "alice", "--quota", "1", "--allow-unregistered", "--json"], { cwd: ROOT, encoding: "utf8", env });
       expect(over.status).toBe(1);
       const errJson = JSON.parse(over.stdout);
       expect(errJson.reason).toBe("quota_exceeded");

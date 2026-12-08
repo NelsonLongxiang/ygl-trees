@@ -528,6 +528,7 @@ describe.skipIf(!adminUrl)("#205 S2 central PG verifier leases (real PG)", () =>
       "--target", "git:NelsonLongxiang/ygl-trees",
       "--rev", "origin/master",
       "--owner", "supervisor",
+      "--allow-unregistered",
     ], 0).json;
     expect(created.incarnation).toMatch(/^inc_[0-9a-f]{24}$/);
 

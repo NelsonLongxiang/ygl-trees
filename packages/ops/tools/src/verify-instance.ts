@@ -64,7 +64,7 @@ const SHOW_RUNS = 20;
 const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner", "apply"];
 const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
 const STATE_FLAGS = ["to", "reason", "owner", "quota"];
-const CREATE_PACK_FLAGS = ["require-registered-pack", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"];
+const CREATE_PACK_FLAGS = ["require-registered-pack", "allow-unregistered", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"];
 const REBIND_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec", "retire", "reason"];
 const CUTOVER_FLAGS = ["owner", "scope", "strict"];
 const FLEET_FLAGS = ["owner", "scope", "kind", "strict"];
@@ -343,11 +343,12 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
   if (sub === "create") {
     const qErr = posIntFlag(flags, "quota");
     if (qErr) return qErr;
-    for (const b of ["require-registered-pack", "allow-unsigned"]) {
+    for (const b of ["require-registered-pack", "allow-unregistered", "allow-unsigned"]) {
       const bErr = boolFlagErr(flags, b);
       if (bErr) return bErr;
     }
     const requirePack = flags["require-registered-pack"] === true;
+    if (requirePack && flags["allow-unregistered"] === true) return "--allow-unregistered and --require-registered-pack contradict each other — pass one";
     if (!requirePack) {
       for (const k of ["keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec"]) {
         if (flags[k] !== undefined) return `--${k} only applies with --require-registered-pack`;
@@ -572,13 +573,33 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         })
         .catch(fail);
     }
+    // #440 (#205 S4): by default the pack must be registered and not retired; a signature is not required here
+    // (--require-registered-pack asks for that). --allow-unregistered lets only an unregistered pack through.
+    const allowUnregistered = f["allow-unregistered"] === true;
     return workspaceOrm(env)
-      .then((ds) => verifierInstanceCreateWithQuota(ds, input, { owner_active_quota: quota }))
+      .then(async (ds) => {
+        try {
+          const r = await verifierInstanceCreateBound(ds, input, { require_signed: false, owner_active_quota: quota });
+          return { ...r, pack: r.pack as typeof r.pack | null };
+        } catch (e) {
+          if (!(e instanceof VerifierPackError) || e.reason !== "not_registered") throw e;
+          if (!allowUnregistered) {
+            throw new VerifierPackError(e.rc, e.reason, `${e.message} — register it first (verify pack register <dir>), or pass --allow-unregistered to bind it anyway`);
+          }
+          return { ...(await verifierInstanceCreateWithQuota(ds, input, { owner_active_quota: quota })), pack: null };
+        }
+      })
       .then(async (r): Promise<number> => {
-        const row = present((await queryInstanceRow(env, r.row.id)) ?? r.row);
+        const base = present((await queryInstanceRow(env, r.row.id)) ?? r.row);
+        const row: Record<string, any> = r.pack
+          ? { ...base, pack_id: r.pack.id, pack_manifest_sha256: r.pack.manifest_sha256 }
+          : { ...base, unregistered_allowed: true };
         if (ctx.json) emitJson(ctx, r.dup ? { ...row, duplicate: true, updated: r.updated } : row, 2);
-        else if (r.dup) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${row.id} already registered (${row.pack}@${row.pack_version})${r.updated.length ? ` — updated: ${r.updated.join(", ")}` : ""}`, ctx.color));
-        else out(ctx, `  ✓ verifier instance registered: ${row.id}  ${row.pack}@${row.pack_version} → ${p.binding.target}  [${row.state}]`);
+        else {
+          if (r.dup) out(ctx, paint(C.yellow, `  ⚠ duplicate: ${row.id} already registered (${row.pack}@${row.pack_version})${r.updated.length ? ` — updated: ${r.updated.join(", ")}` : ""}`, ctx.color));
+          else out(ctx, `  ✓ verifier instance registered: ${row.id}  ${row.pack}@${row.pack_version} → ${p.binding.target}  [${row.state}${r.pack ? ` · pack=${r.pack.id}` : ""}]`);
+          if (!r.pack) out(ctx, paint(C.yellow, `  ⚠ pack ${row.pack}@${row.pack_version} is not registered — allowed by --allow-unregistered`, ctx.color));
+        }
         return 0;
       })
       .catch(fail);
@@ -858,7 +879,9 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
       });
       const leases = (await queryRows(env, `SELECT instance_id,holder,expires_at,terminal_run_id FROM verifier_leases`, [])) as LifecycleLeaseRow[];
       const quota = f.quota !== undefined ? Number(f.quota) : undefined;
+      const packs = (await queryRows(env, `SELECT name,version,state FROM verifier_packs`, [])) as Array<{ name: string; version: string; state: string }>;
       const plan = planVerifierLifecyclePatrol(instances, leases, {
+        packs,
         now: f.now !== undefined ? strictIsoTimestamp(f.now, "--now") : undefined,
         draft_ttl_days: f["draft-ttl-days"] !== undefined ? Number(f["draft-ttl-days"]) : undefined,
         sla_multiplier: f["sla-multiplier"] !== undefined ? Number(f["sla-multiplier"]) : undefined,
@@ -869,13 +892,21 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
         scope: flag(f.scope) || undefined,
         owner: flag(f.owner) || undefined,
       });
+      // #440: report only — never a transition, so --apply cannot act on these.
+      const unregistered = plan.unregistered_active ?? [];
+      const printUnregistered = (): void => {
+        if (!unregistered.length) return;
+        out(ctx, paint(C.yellow, `  ⚠ ${unregistered.length} active instance(s) on a pack that is not registered or is retired:`, ctx.color));
+        for (const u of unregistered) out(ctx, paint(C.yellow, `    ${u.instance_id}  ${u.pack}@${u.pack_version}  owner=${u.owner || "—"}  ${u.pack_status}`, ctx.color));
+      };
       if (f.apply === true) {
         const ds = await workspaceOrm(env);
         const applied = await applyVerifierLifecyclePatrol(ds, plan, { owner_active_quota: quota });
-        if (ctx.json) { emitJson(ctx, applied, 2); return 0; }
+        if (ctx.json) { emitJson(ctx, { ...applied, unregistered_active: unregistered }, 2); return 0; }
         head(ctx, `Verifier lifecycle patrol applied (${applied.applied.length} transitioned · ${applied.skipped.length} skipped)`);
         for (const a of applied.applied) out(ctx, `  ✓ ${a.instance_id}  ${a.from}→${a.to}  (${a.reason})`);
         for (const s of applied.skipped) out(ctx, paint(C.yellow, `  ⚠ skipped ${s.instance_id} (${s.from}→${s.recommended}): ${s.skip_reason}`, ctx.color));
+        printUnregistered();
         return 0;
       }
       if (ctx.json) { emitJson(ctx, plan, 2); return 0; }
@@ -889,6 +920,7 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
       if (exceeded.length) {
         for (const q of exceeded) out(ctx, paint(C.yellow, `  ⚠ owner quota exceeded: ${q.owner} (${q.active_count}/${q.limit}; retire oldest: ${q.oldest_excess_ids.join(", ")})`, ctx.color));
       }
+      printUnregistered();
       return 0;
     })().catch(fail);
   }
