@@ -109,8 +109,10 @@ export class AsyncResearchStore {
   }
   async skillGet(name: string): Promise<Row | null> {
     if (this.adb.dialect === "pg") {
-      const skill = await this.adb.get("SELECT * FROM skills WHERE name=? OR id=?", [name, name]);
-      if (!skill) return null;
+      const found = await this.adb.get("SELECT * FROM skills WHERE name=? OR id=?", [name, name]);
+      if (!found) return null;
+      // PG's skills table is wider than SQLite's (search-only columns); keep the row's key set the same on both faces.
+      const { ngram: _ngram, ngram_tsv: _tsv, ...skill } = found;
       const support_refs = await this.adb.all("SELECT DISTINCT dst_type AS type,dst_id AS id FROM relations WHERE src_type='skill' AND src_id=? AND rel='promoted-with' ORDER BY dst_type,dst_id", [skill.name]);
       return { ...skill, support_refs };
     }

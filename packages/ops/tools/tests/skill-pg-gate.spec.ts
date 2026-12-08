@@ -88,7 +88,9 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
           if (sql.includes("?")) throw new Error("unrewritten placeholder reached the PG face: " + sql);
           const sq = sql.trim().replace(/;$/, "").replace(/\$\d+/g, () => "?");
           if (!/^select/i.test(sq)) throw new Error("unexpected write on the read face: " + sq);
-          return { rows: sqlite.all(sq, params) };
+          const rows = sqlite.all(sq, params);
+          // Real PG's skills table also carries the search columns, so `SELECT *` returns them there.
+          return { rows: /^select \* from skills/i.test(sq) ? rows.map((r: any) => ({ ...r, ngram: "x", ngram_tsv: "'x':1" })) : rows };
         },
       };
       const store = new AsyncResearchStore("postgres://stub@127.0.0.1:1/ygl");

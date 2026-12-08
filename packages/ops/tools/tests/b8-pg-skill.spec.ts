@@ -1,7 +1,7 @@
 /** #176 W1-S1: skill list/show read-only face on real PG. Supply an isolated admin URL: the suite creates/drops its own random database. */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -89,6 +89,19 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     expect(s.refs.map((r: any) => r.path)).toEqual(["guide.md"]);
     expect(s.refs[0].size).toBe("step by step".length);
     expect(s.support_refs).toEqual([{ type: "kb_note", id: "kb_note_1" }]);
+  });
+
+  it("skill show and list --json carry the same key set on PG as on SQLite", () => {
+    const sqliteHome = join(dir, "sqlite-home");
+    mkdirSync(sqliteHome, { recursive: true });
+    copyFileSync(join(dir, "seed.sqlite"), join(sqliteHome, "ygl-trees.db"));
+    const sqlite = (args: string[]) => json(cli(args, { YGL_HOME: sqliteHome, YGL_DB_URL: "" }));
+    const keys = (o: object) => Object.keys(o).sort();
+    const pgShow = json(cli(["skill", "show", "alpha", "--json"]));
+    const sqShow = sqlite(["skill", "show", "alpha", "--json"]);
+    expect(keys(pgShow)).toEqual(keys(sqShow));
+    expect(keys(pgShow.refs[0])).toEqual(keys(sqShow.refs[0]));
+    expect(keys(json(cli(["skill", "list", "--json"]))[0])).toEqual(keys(sqlite(["skill", "list", "--json"])[0]));
   });
 
   it("skill show by id resolves on PG", () => {
