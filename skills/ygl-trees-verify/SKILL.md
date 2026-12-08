@@ -76,7 +76,8 @@ YGL_DB_URL=… YGL_SESSION=… ygl-trees verify run <spec-id> --db snapshot.sqli
 ```
 
 - `YGL_DB_URL` 是登记库，`--db` 是检查器要读的 SQLite 快照（只有带 `--instance` 时两者可以同时给）；SQLite 工作区带 `--instance` → rc=2、不落任何文件。
-- 登记库接受前，报告只在 `verify/handback/`，不进 `reports/`；执行中按 TTL 续租；回执号是 `<base>.claim|renew-N|accept|release`。
+- 登记库接受前，报告只在 `verify/handback/`，不进 `reports/`；回执号是 `<base>.claim|renew-N|accept|release`。
+- 续租发生在**两条检查之间**（距上次超过 TTL/3 时）。检查器是同步执行的，单条检查期间续不了：`--ttl`（默认 60）要明显大于最慢的那一条，单条短于 TTL 的 2/3 一定不丢租约。
 - **rc=0** 已接受并发布（结论是 FAIL 也一样，看 `overall`）。**rc=2** 被拒（实例忙、停用、接手、证据不合格等）：执行后被拒时报告留在 `report_kept`。
 - **rc=1** 先看 JSON：`accepted:true` 是已接受、只差发布或归档，按 `next` 补，不要重跑；`reason:"process_error"` 且带 `report_kept` 是提交结果未知，租约保留，先 `verify lease receipt <base>.accept` 查清。
 - 归档在发布之后做，登记行里不带 `archive_sha256`；需要绑定归档时仍用手工链 `verify lease claim` → `run` → `accept --archive`。

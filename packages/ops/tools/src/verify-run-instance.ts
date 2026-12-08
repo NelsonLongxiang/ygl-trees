@@ -1,6 +1,6 @@
 /**
  * #205 S2 / #438: `verify run --instance` — one lease acquisition around one run.
- * claim → execute (renewing by TTL) → atomic hand-back with the full claim fence → publish → release.
+ * claim → execute (renewing between checks) → atomic hand-back with the full claim fence → publish → release.
  *
  * The lease is released when the outcome is known (execution failed, or the registry refused the
  * hand-back). It is NOT released when the commit outcome is unknown: the caller looks up the accept
@@ -73,11 +73,13 @@ export type RunLeaseResult =
     });
 
 /**
- * `execute` runs the checks and returns the path of the report it wrote OUTSIDE `reports/`.
- * A refused claim throws (nothing was executed, nothing to clean up).
+ * `execute` runs the checks and returns the path of the report it wrote OUTSIDE `reports/`. It calls
+ * `keepAlive` between checks; that renews once a third of the TTL has passed, so a single check shorter
+ * than two thirds of the TTL never loses the lease. A refused claim throws (nothing was executed).
  */
-export async function runWithLease(ds: DataSource, input: RunLeaseInput, execute: () => Promise<string>): Promise<RunLeaseResult> {
+export async function runWithLease(ds: DataSource, input: RunLeaseInput, execute: (keepAlive: () => Promise<void>) => Promise<string>): Promise<RunLeaseResult> {
   const { instance_id, holder, op_base, ttl_seconds } = input;
+  const claimedAt = Date.now(); // before the claim: the registry's expiry cannot be earlier than this + TTL
   const claim = await verifierLeaseClaim(ds, { instance_id, holder, op_id: `${op_base}.claim`, ttl_seconds });
   const fence = {
     registry_id: claim.registry_id,
@@ -86,21 +88,21 @@ export async function runWithLease(ds: DataSource, input: RunLeaseInput, execute
   };
   const facts: LeaseFacts = { instance_id, generation: String(claim.generation), attempt_id: String(claim.attempt_id), renewals: 0 };
 
-  // Heartbeat: one renewal in flight at most; a failed renewal is reported, not thrown — the
-  // hand-back's own fence decides whether the acquisition is still good.
-  let inFlight: Promise<void> | null = null;
+  // Renewal is driven by the execution, not by a timer: checkers are synchronous (SQLite, spawnSync), so a timer
+  // would not fire during a run. A failed renewal is reported, not thrown — the hand-back's own fence decides.
   let seq = 0;
-  const timer = setInterval(() => {
-    if (inFlight) return;
+  let renewedAt = claimedAt;
+  const keepAlive = async (): Promise<void> => {
+    const now = Date.now();
+    if (now - renewedAt < (ttl_seconds * 1000) / 3) return;
     seq += 1;
-    inFlight = verifierLeaseRenew(ds, { instance_id, holder, generation: facts.generation, op_id: `${op_base}.renew-${seq}`, ttl_seconds, ...fence })
-      .then(() => { facts.renewals += 1; })
-      .catch((e: any) => { facts.renew_error = e?.message || String(e); })
-      .finally(() => { inFlight = null; });
-  }, Math.max(100, Math.floor((ttl_seconds * 1000) / 3)));
-  const stopHeartbeat = async (): Promise<void> => {
-    clearInterval(timer);
-    if (inFlight) await inFlight;
+    try {
+      await verifierLeaseRenew(ds, { instance_id, holder, generation: facts.generation, op_id: `${op_base}.renew-${seq}`, ttl_seconds, ...fence });
+      facts.renewals += 1;
+      renewedAt = now;
+    } catch (e: any) {
+      facts.renew_error = e?.message || String(e);
+    }
   };
 
   const refused = async (e: unknown, reportFile: string | undefined, release: boolean): Promise<RunLeaseResult> => {
@@ -129,12 +131,10 @@ export async function runWithLease(ds: DataSource, input: RunLeaseInput, execute
 
   let reportFile: string;
   try {
-    reportFile = await execute();
+    reportFile = await execute(keepAlive);
   } catch (e) {
-    await stopHeartbeat();
     return refused(e, undefined, true);
   }
-  await stopHeartbeat();
 
   try {
     const handback = await acceptAndPublishRun(input.verifyRoot, ds, {
@@ -196,8 +196,8 @@ export interface LeasedRunHooks {
   verifyRoot: string;
   /** sha256 of the exact spec.json bytes that are executed. */
   specSha: string;
-  /** Run the checks and write the report into `dir`. */
-  execute: (dir: string) => Promise<JudgedRun>;
+  /** Run the checks, calling `keepAlive` between them, and write the report into `dir`. */
+  execute: (dir: string, keepAlive: () => Promise<void>) => Promise<JudgedRun>;
   /** Archive a published report (`reports/<run_id>.json`); null when --no-archive. */
   archive: ((report: VerifyReport) => { path: string; archive_id: string }) | null;
   printVerdicts: (report: VerifyReport) => void;
@@ -250,8 +250,8 @@ export async function runLeased(env: Env, args: any, hooks: LeasedRunHooks): Pro
             },
           }
         : {}),
-    }, async () => {
-      judged = await hooks.execute(join(hooks.verifyRoot, "handback"));
+    }, async (keepAlive) => {
+      judged = await hooks.execute(join(hooks.verifyRoot, "handback"), keepAlive);
       return judged.file;
     });
   } catch (e: any) {

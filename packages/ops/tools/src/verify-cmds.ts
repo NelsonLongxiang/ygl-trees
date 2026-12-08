@@ -1892,8 +1892,8 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       };
       const fileScans: FileScanRecord[] = [];
       /** Run the checks and write the report into `reportDir`. */
-      const judge = async ({ snap, runner }: ReturnType<typeof openTarget>, reportDir: string) => {
-        const report = await runVerify(spec, { runner, submissionDir: submission, mode: "open", engineVersion: env.version, onFileScan: (r) => fileScans.push(r) });
+      const judge = async ({ snap, runner }: ReturnType<typeof openTarget>, reportDir: string, betweenChecks?: () => Promise<void>) => {
+        const report = await runVerify(spec, { runner, submissionDir: submission, mode: "open", engineVersion: env.version, onFileScan: (r) => fileScans.push(r), betweenChecks });
         const withSource = { ...report, data_source: { kind: "sqlite-snapshot", sha256: snap.sha256, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
         attachProducer(withSource, producer, producerBaseline(p.reports, String(spec.spec_id), report.verifier.spec_version));
         withSource.payload_sha256 = payloadHash(withSource);
@@ -1937,10 +1937,10 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         return runLeased(env, args, {
           verifyRoot: p.root,
           specSha: sha256(specBytes),
-          execute: async (dir) => {
+          execute: async (dir, keepAlive) => {
             const target = openTarget();
             try {
-              const { withSource, file, extra } = await judge(target, dir);
+              const { withSource, file, extra } = await judge(target, dir, keepAlive);
               return { report: withSource, file, extra };
             } finally {
               target.finishRun();

@@ -2,7 +2,7 @@
  * #205 S2 / #438: `verify run --instance` — claim → run on a snapshot → atomic hand-back → publish → release.
  * The central registry is the in-memory PG emulator; the checker target is a real SQLite snapshot.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +19,7 @@ const BIN = join(ROOT, "dist/bundle/bin.cjs");
 const SPEC_ID = "spec_s3";
 const INST = "vi_s2_2"; // active, never leased
 
-function workspace(minRows = 1) {
+function workspace(minRows = 1, checks = 1) {
   mkdirSync(join(ROOT, "tmp"), { recursive: true });
   const home = mkdtempSync(join(ROOT, "tmp/s3-run-"));
   const snap = join(home, "target.sqlite");
@@ -39,9 +39,9 @@ function workspace(minRows = 1) {
     verifier: { engine_version: "0.115.0", corpus_version: "1.2" },
     as_of: { kind: "snapshot", value: "2026-12-08T00:00:00.000Z" },
     attachments: [], sealed: { review: false },
-    vu: [{ id: "V1", role: "assert", title: "rows", severity: "S3", source_clause: "x",
+    vu: Array.from({ length: checks }, (_, i) => ({ id: `V${i + 1}`, role: "assert", title: "rows", severity: "S3", source_clause: "x",
       expected_from: { quote: "x", locator: "m:1" },
-      checker: { type: "count", sql: "SELECT COUNT(*) AS n FROM s3_rows", op: ">=", value: minRows } }],
+      checker: { type: "count", sql: "SELECT COUNT(*) AS n FROM s3_rows", op: ">=", value: minRows } })),
   });
   writeFileSync(join(specDir, "spec.json"), specBytes);
   return { home, snap, specSha: createHash("sha256").update(specBytes).digest("hex") };
@@ -203,10 +203,13 @@ describe("#438 verify run --instance: hand-back path", () => {
     } finally { cleanup(home); }
   });
 
-  it("renews the lease while the checks run and stops renewing afterwards", async () => {
+  // Checkers are synchronous (SQLite queries, spawnSync): the event loop is not free while they run,
+  // so a timer would never fire. Renewal has to happen between checks.
+  const block = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+  it("renews between checks even though the checks never yield the event loop", async () => {
     const { home } = workspace();
-    let statements = 0;
-    const mock = createMockPg(() => { statements += 1; });
+    const mock = createMockPg();
     const renewals = () => [...mock.state.receipts.keys()].filter((k) => k.startsWith("hb.renew-")).length;
     try {
       const base: VerifyReport = {
@@ -223,15 +226,35 @@ describe("#438 verify run --instance: hand-back path", () => {
       const out = await runWithLease(mock.ds, {
         verifyRoot, instance_id: INST, holder: "worker-a", op_base: "hb", ttl_seconds: 1, spec_sha256: "a".repeat(64),
         validation: { registrationsDir: join(verifyRoot, "registrations"), binariesDir: join(verifyRoot, "binaries"), resolveKeyTable: () => null },
-      }, async () => { await new Promise((r) => setTimeout(r, 900)); return file; });
+      }, async (keepAlive) => {
+        await keepAlive(); // right after the claim: not due yet
+        expect(renewals()).toBe(0);
+        block(400); // past ttl/3
+        await keepAlive();
+        expect(renewals()).toBe(1);
+        await keepAlive(); // just renewed: not due again
+        expect(renewals()).toBe(1);
+        block(400);
+        await keepAlive();
+        return file;
+      });
       expect(out.accepted).toBe(true);
-      expect(renewals()).toBeGreaterThanOrEqual(1);
-      expect(out.renewals).toBe(renewals());
-      // no timer left behind: a renewal after release is refused (no receipt), so count statements, not receipts
-      const after = statements;
-      await new Promise((r) => setTimeout(r, 800));
-      expect(statements).toBe(after);
+      expect(renewals()).toBe(2);
+      expect(out.renewals).toBe(2);
     } finally { cleanup(home); }
+  });
+
+  it("the CLI run renews between the spec's checks", async () => {
+    const { home, snap } = workspace(1, 3);
+    const mock = createMockPg();
+    let t = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (t += 30_000)); // every look: past ttl/3
+    try {
+      const { rc, json } = await cli(home, mock, { db: snap, "no-archive": true });
+      expect(rc, JSON.stringify(json)).toBe(0);
+      expect(json.renewals).toBe(3);
+      expect([...mock.state.receipts.keys()].filter((k) => k.startsWith("op1.renew-")).sort()).toEqual(["op1.renew-1", "op1.renew-2", "op1.renew-3"]);
+    } finally { clock.mockRestore(); cleanup(home); }
   });
 });
 
