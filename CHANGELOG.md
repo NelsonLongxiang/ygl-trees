@@ -1,3 +1,8 @@
+## 未发布
+
+- **`verify instance create` 默认要求包已登记且未退役**（#440，Refs #205 S4 第一步；**行为变化**）：未登记 → rc1 `not_registered`、零写入；已退役 → rc2 `retired`。签名仍不要求（`--require-registered-pack` 才核）。新增 `--allow-unregistered` 显式放行未登记的包，输出带 `unregistered_allowed: true`，不放行已退役的包。原来直接绑未登记包的脚本（含对已有未登记实例重复 `create`）需要先 `verify pack register` 或带上该开关。`lease accept` 的默认不变。
+- **`verify instance patrol` 点名未登记的活跃实例**（#440）：结果多 `unregistered_active`（`not_registered`／`retired`），只报告，`--apply` 不据此改状态。
+
 ## 0.130.0
 
 发布候选（Draft，未 tag／publish）。范围是 `v0.129.0` 标签（`8078080`）之后已进入 `master` 的改动，切点 `master` `e8600f2`。本区间含 schema 升版（v16→v17）且不能自动降级，按 0.127.0 的先例取次版本 0.130.0（统筹 2026-12-06 定）。区间内的 #331 是上一版候选的重冻结，属上一版发版事务，不单列条目。

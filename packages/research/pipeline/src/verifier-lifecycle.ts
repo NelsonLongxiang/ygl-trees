@@ -90,6 +90,17 @@ export interface PatrolOptions {
   active_owners?: Iterable<string>;
   scope?: string;
   owner?: string;
+  /** #440: the pack registry rows. Given → the plan names active instances on an unregistered or retired pack. */
+  packs?: Array<{ name: string; version: string; state: string }>;
+}
+
+export interface UnregisteredActive {
+  instance_id: string;
+  pack: string;
+  pack_version: string;
+  scope: string;
+  owner: string;
+  pack_status: "not_registered" | "retired";
 }
 
 export interface PatrolFinding {
@@ -135,9 +146,12 @@ export interface PatrolPlan {
     findings_total: number;
     by_reason: Record<PatrolReason, number>;
     quota_exceeded_owners: number;
+    unregistered_active?: number;
   };
   findings: PatrolFinding[];
   owner_quotas: OwnerQuotaAudit[];
+  /** Report only (never a state transition). Absent when the pack registry was not read. */
+  unregistered_active?: UnregisteredActive[];
 }
 
 export interface RetentionOptions {
@@ -385,6 +399,22 @@ export function planVerifierLifecyclePatrol(
       };
     });
 
+  // #440 (#205 S4): legacy-repo rows are the S1 bridge, not registry packs (S5 retires them).
+  let unregisteredActive: UnregisteredActive[] | undefined;
+  if (opts.packs) {
+    const stateByRef = new Map(opts.packs.map((p) => [`${p.name}@${p.version}`, p.state]));
+    unregisteredActive = [];
+    for (const inst of scopedInsts) {
+      if (inst.state !== "active" || inst.kind !== "pack") continue;
+      const packState = stateByRef.get(`${inst.pack}@${inst.pack_version}`);
+      if (packState === "active") continue;
+      unregisteredActive.push({
+        instance_id: inst.id, pack: inst.pack, pack_version: inst.pack_version, scope: inst.scope,
+        owner: (inst.owner || "").trim(), pack_status: packState === undefined ? "not_registered" : "retired",
+      });
+    }
+  }
+
   return {
     read_only: true,
     evaluated_at: nowIso,
@@ -402,9 +432,11 @@ export function planVerifierLifecyclePatrol(
       findings_total: findings.length,
       by_reason: byReason,
       quota_exceeded_owners: ownerQuotas.filter((q) => q.exceeded).length,
+      ...(unregisteredActive ? { unregistered_active: unregisteredActive.length } : {}),
     },
     findings,
     owner_quotas: ownerQuotas,
+    ...(unregisteredActive ? { unregistered_active: unregisteredActive } : {}),
   };
 }
 

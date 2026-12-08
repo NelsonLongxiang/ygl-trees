@@ -25,6 +25,7 @@ import { run as libraryCmdsRun } from "../../../packages/ops/tools/src/library-c
 
 export { runProjectSync } from "../../../packages/ops/tools/src/project-sync";
 export { pgProjectStatusPreflight } from "../../../packages/research/produce/src/project-cmds";
+export { patrolPgPreflight } from "../../../packages/ops/tools/src/patrol-cmds";
 export { createWorkspaceOrm } from "./workspace-orm";
 
 const dbCmds = { run: dbCmdsRun };

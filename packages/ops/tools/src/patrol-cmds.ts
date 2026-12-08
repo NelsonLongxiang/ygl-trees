@@ -14,11 +14,126 @@ import { sqliteOrm } from "../../../core/database/src/orm-access";
  * the transactional write service; a hand-crafted write smuggled past the
  * gates would still need a ';' to run. */
 import { Env } from "../../../core/database/src/types";
+import { pgFailure } from "../../../core/database/src/pg-workspace";
 import { emitJson, ok, bad, out, table, paint, C } from "../../../core/text/src/fmt";
 
 import { patrolAdd as writes_patrolAdd, patrolDisposition as writes_patrolDisposition, patrolRecord as writes_patrolRecord, patrolRm as writes_patrolRm } from "../../../research/pipeline/src/writes";
 
 const SEVERITIES = ["S1", "S2", "S3"] as const;
+export const PATROL_FINDING_STATUSES = ["open", "ack", "fixed", "fp"] as const;
+
+export interface PatrolCheckRow {
+  id: string;
+  name: string;
+  severity: string;
+  enabled: number;
+  description: string;
+  open: number;
+}
+
+export interface PatrolFindingRow {
+  id: string;
+  check_name: string;
+  severity: string;
+  status: string;
+  row_key: string;
+  first_seen: string;
+  last_seen: string;
+  note: string;
+}
+
+/** #176 W1-PT1: I/O-free preflight for read-only PG patrol commands (`list`, `findings`). */
+export function patrolPgPreflight(action: string, rest: string[], flags: Record<string, unknown>): string | null {
+  if (action === "list") {
+    if (rest.length > 0) return "usage: patrol list [--json]";
+    if (flags.status !== undefined) return "patrol list does not accept --status";
+    return null;
+  }
+  if (action === "findings") {
+    if (rest.length > 0) return "usage: patrol findings [--status open|ack|fixed|fp] [--json]";
+    if (flags.status !== undefined) {
+      if (typeof flags.status !== "string" || !PATROL_FINDING_STATUSES.includes(flags.status.trim() as any)) {
+        return `--status must be one of ${PATROL_FINDING_STATUSES.join("|")}`;
+      }
+    }
+    return null;
+  }
+  return "patrol action is unavailable in PG mode";
+}
+
+/** #176 W1-PT1: read-only check list projection (PG COLLATE "C" + ::int parity with SQLite). */
+export async function queryPatrolChecks(
+  query: (sql: string, params?: unknown[]) => Promise<any[]>,
+  dialect: "sqlite" | "pg"
+): Promise<PatrolCheckRow[]> {
+  const sql = dialect === "pg"
+    ? `SELECT c.id, c.name, c.severity, c.enabled, c.description,
+              (SELECT count(*)::int FROM patrol_findings f WHERE f.check_id=c.id AND f.status IN ('open','ack')) AS open
+         FROM patrol_checks c ORDER BY c.name COLLATE "C", c.id COLLATE "C"`
+    : `SELECT c.id, c.name, c.severity, c.enabled, c.description,
+              (SELECT count(*) FROM patrol_findings f WHERE f.check_id=c.id AND f.status IN ('open','ack')) AS open
+         FROM patrol_checks c ORDER BY c.name, c.id`;
+  const rows = await query(sql, []);
+  return rows.map((r: any) => ({
+    id: r.id,
+    name: r.name,
+    severity: r.severity,
+    enabled: Number(r.enabled),
+    description: r.description ?? "",
+    open: Number(r.open ?? 0),
+  }));
+}
+
+/** #176 W1-PT1: read-only findings projection (PG COLLATE "C" tiebreak + LIMIT 200 parity with SQLite). */
+export async function queryPatrolFindings(
+  query: (sql: string, params?: unknown[]) => Promise<any[]>,
+  dialect: "sqlite" | "pg",
+  status?: string
+): Promise<PatrolFindingRow[]> {
+  const cleanStatus = typeof status === "string" ? status.trim() : "";
+  const order = dialect === "pg" ? 'ORDER BY f.last_seen DESC, f.id COLLATE "C" ASC LIMIT 200' : "ORDER BY f.last_seen DESC, f.id ASC LIMIT 200";
+  const sql = `SELECT f.id, c.name AS check_name, f.severity, f.status, f.row_key, f.first_seen, f.last_seen, f.note
+         FROM patrol_findings f JOIN patrol_checks c ON c.id=f.check_id
+        ${cleanStatus ? "WHERE f.status=?" : ""} ${order}`;
+  const rows = await query(sql, cleanStatus ? [cleanStatus] : []);
+  return rows.map((r: any) => ({
+    id: r.id,
+    check_name: r.check_name,
+    severity: r.severity,
+    status: r.status,
+    row_key: r.row_key,
+    first_seen: r.first_seen,
+    last_seen: r.last_seen,
+    note: r.note ?? "",
+  }));
+}
+
+async function runPgPatrol(env: Env, action: string, rest: string[], args: any): Promise<number> {
+  const { ctx, asyncStore } = env;
+  const usageProblem = patrolPgPreflight(action, rest, args.flags || {});
+  if (usageProblem) { bad(ctx, usageProblem); return 2; }
+  try {
+    if (action === "list") {
+      const checks = await queryPatrolChecks((sql, params) => asyncStore.query(sql, params), "pg");
+      if (ctx.json) { emitJson(ctx, checks, 2); return 0; }
+      table(ctx, checks, ["id", "name", "severity", "on", "open", "description"], ["id", "name", "severity", "enabled", "open", "description"]);
+      return 0;
+    }
+    if (action === "findings") {
+      const status = typeof args.flags?.status === "string" ? args.flags.status.trim() : "";
+      const findings = await queryPatrolFindings((sql, params) => asyncStore.query(sql, params), "pg", status);
+      if (ctx.json) { emitJson(ctx, findings, 2); return 0; }
+      const cols = ["id", "check_name", "severity", "status", "row_key", "last_seen", "note"];
+      table(ctx, findings, cols, cols);
+      return 0;
+    }
+    bad(ctx, "patrol action is unavailable in PG mode");
+    return 2;
+  } catch {
+    bad(ctx, pgFailure());
+    return 1;
+  }
+}
 
 /** Gate a check body: single SELECT, no statement separator, sane length. */
 function assertSelectGate(ctx: any, sql: string): boolean {
@@ -40,6 +155,7 @@ function assertSelectGate(ctx: any, sql: string): boolean {
 
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
   const { ctx, store } = env;
+  if (env.pgUrl) return runPgPatrol(env, action, rest, args);
   const sev = String(args.flags.severity || "S2");
 
   switch (action) {
@@ -91,7 +207,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const checks = store.db.all(
         `SELECT c.id, c.name, c.severity, c.enabled, c.description,
                 (SELECT count(*) FROM patrol_findings f WHERE f.check_id=c.id AND f.status IN ('open','ack')) AS open
-           FROM patrol_checks c ORDER BY c.name`
+           FROM patrol_checks c ORDER BY c.name, c.id`
       ) as any[];
       if (ctx.json) { emitJson(ctx, checks, 2); return 0; }
       table(ctx, checks, ["id", "name", "severity", "on", "open", "description"], ["id", "name", "severity", "enabled", "open", "description"]); // #239: header "on" shows the enabled column
@@ -148,7 +264,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const findings = store.db.all(
         `SELECT f.id, c.name AS check_name, f.severity, f.status, f.row_key, f.first_seen, f.last_seen, f.note
            FROM patrol_findings f JOIN patrol_checks c ON c.id=f.check_id
-          ${status ? "WHERE f.status=?" : ""} ORDER BY f.last_seen DESC LIMIT 200`,
+          ${status ? "WHERE f.status=?" : ""} ORDER BY f.last_seen DESC, f.id ASC LIMIT 200`,
         status ? [status] : []
       ) as any[];
       if (ctx.json) { emitJson(ctx, findings, 2); return 0; }

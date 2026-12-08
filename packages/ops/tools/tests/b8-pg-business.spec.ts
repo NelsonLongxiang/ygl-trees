@@ -198,4 +198,37 @@ describe.skipIf(!adminUrl)("B8 real PG CLI (isolated database)", () => {
     expect(checks.find((c:any) => c.name === "backend_binding").status).toBe("pass");
     expect(checks.find((c:any) => c.name === "verify_on_pg").status).toBe("skip");
   });
+  it("W1-PT1: patrol list and patrol findings are read-only PG projections matching SQLite shape without creating binding files", async () => {
+    await client.query(
+      "INSERT INTO patrol_checks(id,name,description,sql,severity,enabled,created,updated) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+      ["pc-b8-1", "Alpha-Check", "desc-a", "SELECT 1 WHERE 0", "S1", 1, "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"]
+    );
+    await client.query(
+      "INSERT INTO patrol_checks(id,name,description,sql,severity,enabled,created,updated) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+      ["pc-b8-2", "alpha-check", "desc-b", "SELECT 1 WHERE 0", "S2", 1, "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"]
+    );
+    await client.query(
+      "INSERT INTO patrol_findings(id,check_id,row_key,detail,severity,status,first_seen,last_seen,resolved,note) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      ["pf-b8-1", "pc-b8-1", "row-1", "{}", "S1", "open", "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z", null, "needs-triage"]
+    );
+    await client.query(
+      "INSERT INTO patrol_findings(id,check_id,row_key,detail,severity,status,first_seen,last_seen,resolved,note) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      ["pf-b8-2", "pc-b8-1", "row-2", "{}", "S1", "fixed", "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-02T00:00:00Z", "done"]
+    );
+    const roHome = join(dir, "patrol-ro-home");
+    const listRes = cli(["patrol", "list", "--json"], { YGL_HOME: roHome });
+    expect(listRes.rc, listRes.text).toBe(0);
+    const checks = JSON.parse(listRes.out);
+    expect(checks.map((c: any) => c.name)).toEqual(["Alpha-Check", "alpha-check"]);
+    expect(checks[0]).toEqual({ id: "pc-b8-1", name: "Alpha-Check", severity: "S1", enabled: 1, description: "desc-a", open: 1 });
+    const openRes = cli(["patrol", "findings", "--status", "open", "--json"], { YGL_HOME: roHome });
+    expect(openRes.rc, openRes.text).toBe(0);
+    expect(JSON.parse(openRes.out)).toEqual([
+      { id: "pf-b8-1", check_name: "Alpha-Check", severity: "S1", status: "open", row_key: "row-1", first_seen: "2026-12-02T00:00:00Z", last_seen: "2026-12-03T00:00:00Z", note: "needs-triage" },
+    ]);
+    const allRes = cli(["patrol", "findings", "--json"], { YGL_HOME: roHome });
+    expect(allRes.rc, allRes.text).toBe(0);
+    expect(JSON.parse(allRes.out).map((f: any) => f.id)).toEqual(["pf-b8-1", "pf-b8-2"]);
+    expect(existsSync(roHome)).toBe(false);
+  });
 });
