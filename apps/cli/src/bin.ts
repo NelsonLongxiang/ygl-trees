@@ -129,6 +129,7 @@ ${paint(C.bold, "db", color)}
   export <file.sql> [--lean] dump ALL data tables (+ summary); --lean skips derived
   sync pg <url>              one-way full mirror to PostgreSQL (L1, see docs/pg-compat.md)
   migrate pg <url> [--fresh] one-time full-fidelity graduation (constraints + data, atomic)
+  bind-pg [--read-only]      establish/verify PG workspace binding (YGL_DB_URL, zero business writes)
   dups                       list duplicate-content rows
   reset                      delete the database (asks nothing, be careful)
   sql "<sql>"                ad-hoc statement (can mutate — power tool, no guardrails)
@@ -570,8 +571,35 @@ export async function main(argv: string[]): Promise<number> {
     bad(ctx, `conflicting targets: YGL_DB_URL=${redactPgUrl(pgUrl)} (PG) vs --db ${dbFlagRaw} (SQLite) — pick one (plan D2 fail-closed, no silent precedence)`);
     return 2;
   }
+  if (group === "db" && action === "bind-pg") {
+    const allowed = new Set(["home", "json", "no-color", "no-colour", "quiet", "debug", "help", "version", "read-only"]);
+    if (Object.keys(args.flags).some(k => !allowed.has(k))) {
+      bad(ctx, "usage: db bind-pg [--read-only] [--json]   (target from YGL_DB_URL; unknown option)");
+      return 2;
+    }
+    if (args.flags.home === true || (Array.isArray(args.flags.home) && (args.flags.home as unknown[]).some(v => v === true))) {
+      bad(ctx, "db bind-pg --home requires a path value");
+      return 2;
+    }
+    if (args.flags["read-only"] !== undefined && args.flags["read-only"] !== true) {
+      bad(ctx, "db bind-pg --read-only is a boolean flag and takes no value");
+      return 2;
+    }
+    if (args._.length !== 2) {
+      bad(ctx, "usage: db bind-pg [--read-only]   (target from YGL_DB_URL; no positional arguments)");
+      return 2;
+    }
+    if (!pgUrl) {
+      bad(ctx, "db bind-pg requires PG mode: set YGL_DB_URL to the migrated PG target (no SQLite fallback)");
+      return 2;
+    }
+    if (require("node:fs").existsSync(dbPath(home))) {
+      bad(ctx, `conflicting targets: SQLite file ${dbPath(home)} present in the selected PG workspace; use a separate YGL_HOME (no SQLite fallback)`);
+      return 2;
+    }
+  }
   // verify self-check is corpus-driven and does not initialize a PG or SQLite business workspace.
-  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade"]);
+  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade", "bind-pg"]);
   const PG_RESEARCH = group === "research" && ((["source", "evidence", "claim"].includes(action || "") && ["add", "list", "show"].includes(args._[2] || "")) || (action === "query" && ["add", "attach", "list", "done"].includes(args._[2] || "")) || (action === "claim" && ["link", "unlink", "resolve", "unresolve", "rescope"].includes(args._[2] || "")) || (["source", "evidence"].includes(action || "") && args._[2] === "rm"));
   // #176 W1-T1: techtree on PG — tree new/list/show/use, node add/list/show (bare `node` = list).
   // #176 W1-T2: + structure — node link/unlink/rm/move/index/validate.
@@ -606,7 +634,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/link/import/rescope | project new/use/list/show | tree new/list/show/use | node add/list/show/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval, no cond --due, no search) | task add/list/doing/done/todo/reopen/cancel/assign/stale (no --node) | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | config list/get/set/reset | produce list/show | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
     }

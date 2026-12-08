@@ -92,10 +92,17 @@ describe.skipIf(!adminUrl)("B8 W1-P1 produce read-only CLI (official PG migratio
     client = new Client({ connectionString: target });
     await client.connect();
 
-    // Establish PG backend_binding once in bindHome; roHome stays untouched/unbound
-    const bindRes = cli("pg", ["project", "use", "alpha", "--json"], { YGL_HOME: bindHome });
+    // Establish PG backend_binding via explicit read-only binding entry (zero business writes); roHome stays untouched/unbound
+    const eventsBefore = Number((await client.query("SELECT COUNT(*)::int AS c FROM events")).rows[0].c);
+    const bindRes = cli("pg", ["db", "bind-pg", "--read-only", "--json"], { YGL_HOME: bindHome, YGL_SESSION: "" });
     expect(bindRes.rc, bindRes.text).toBe(0);
+    expect(JSON.parse(bindRes.out)).toMatchObject({ mode: "pg", created: true, local_created: true, read_only: true });
     expect(readdirSync(bindHome)).toEqual(["pg-binding.json"]);
+    // Re-running is idempotent and performs zero business writes
+    const bindAgain = cli("pg", ["db", "bind-pg", "--read-only", "--json"], { YGL_HOME: bindHome, YGL_SESSION: "" });
+    expect(bindAgain.rc, bindAgain.text).toBe(0);
+    expect(JSON.parse(bindAgain.out)).toMatchObject({ mode: "pg", created: false, local_created: false, read_only: true });
+    expect(Number((await client.query("SELECT COUNT(*)::int AS c FROM events")).rows[0].c)).toBe(eventsBefore);
   }, 60_000);
 
   afterAll(async () => {
