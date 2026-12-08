@@ -102,6 +102,10 @@ describe.skipIf(!adminUrl)("B8 W1-K1 task lifecycle CLI (official PG migration)"
     expect(cli("pg", ["task", "doing", pgAdded.id, "--json"]).rc).toBe(1);
     expect(json(cli("pg", ["task", "reopen", pgAdded.id, "--json"]))).toMatchObject({ id: pgAdded.id, from: "cancelled", to: "todo" });
     expect(json(cli("pg", ["task", "done", pgAdded.id, "--json"]))).toMatchObject({ id: pgAdded.id, from: "todo", to: "done" });
+    // The stale comparison below needs both workspaces in the same state: replay the rest of the lifecycle on SQLite.
+    for (const step of [["assign", sqAdded.id, "bob"], ["cancel", sqAdded.id, "--reason", "superseded"], ["reopen", sqAdded.id], ["done", sqAdded.id]]) {
+      json(cli("sqlite", ["task", ...step, "--json"]));
+    }
 
     // Cross-project refusal names owning project
     json(cli("pg", ["project", "new", "other-proj", "--json"], { YGL_SESSION: "other-s" }));

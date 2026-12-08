@@ -9,19 +9,20 @@
  *
  * 用法：
  *   node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json]
- *                                  [--root <repo>] [--manifest <pins.json>]
+ *                                  [--record <receipt.json>] [--root <repo>] [--manifest <pins.json>]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: decodes %XX / 8.3 paths
 const isWin = process.platform === "win32";
+export const RECEIPT_SCHEMA = "ygl.g5.mutation-pins.v1";
 
-/** Built-in G5 pin registry matching docs/reviews/mutation-pins.md (pins 1-3). */
+/** Built-in G5 pin registry matching docs/reviews/mutation-pins.md (pins 1-4). */
 export const DEFAULT_PINS = [
   {
     id: "pin-1-92-meta-rereg",
@@ -56,15 +57,151 @@ export const DEFAULT_PINS = [
     testName: "#91: repeated --db keeps last-wins",
     rebuild: true,
   },
+  {
+    id: "pin-4a-96-g3-bad-rc",
+    issue: "#96",
+    summary: "real-calls rejects non-numeric rc taken through a pipe (bad-rc)",
+    file: "scripts/real-calls.mjs",
+    anchor: 'if (rc && !/^\\s*[0-9]+\\b/.test(rc[1] || "")) findings.push({ section: sec.title, kind: "bad-rc", detail: `rc must start with a bare number, got: ${(rc[1] || "").trim().slice(0, 40)}` });',
+    replacement: "/* G5 pin-4a mutant: bad-rc check removed */",
+    testFile: "packages/ops/tools/tests/g3-real-calls.spec.ts",
+    testName: "rejects an rc taken through a pipe",
+    rebuild: false,
+  },
+  {
+    id: "pin-4b-96-g3-is-example",
+    issue: "#96",
+    summary: "real-calls keeps narrow isExample matcher so 反例 sections are never skipped",
+    file: "scripts/real-calls.mjs",
+    anchor: "const isExample = (t) => /^(例|示例)[:：]?/.test(t);",
+    replacement: "const isExample = (t) => /例[:：]|示例/.test(t);",
+    testFile: "packages/ops/tools/tests/g3-real-calls.spec.ts",
+    testName: "rejects a judgement that offers tools/list as its round trip",
+    rebuild: false,
+  },
 ];
 
-const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--root", "--manifest"]);
+const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--record", "--root", "--manifest"]);
 
 function usage(msg) {
   if (msg) console.error(`mutation-pins: ${msg}`);
-  console.error("usage: node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--root <dir>] [--manifest <file>]");
+  console.error("usage: node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--record <file>] [--root <dir>] [--manifest <file>]");
   process.exit(2);
 }
+
+function canonicalPath(p) {
+  const real = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+  const abs = resolve(p);
+  const tailParts = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tailParts.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(real(cur), ...tailParts);
+  } catch {
+    return abs;
+  }
+}
+
+function isSameFilePath(a, b) {
+  if (canonicalPath(a) === canonicalPath(b)) return true;
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (sa.dev && sb.dev && sa.ino && sb.ino && sa.dev === sb.dev && sa.ino === sb.ino) return true;
+  } catch {}
+  return false;
+}
+
+function readGitState(root) {
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  if (top.error || top.status !== 0) {
+    return { head_sha: null, worktree_dirty: null, worktree_dirty_files: [] };
+  }
+  try {
+    if (realpathSync(String(top.stdout || "").trim()) !== realpathSync(root)) {
+      return { head_sha: null, worktree_dirty: null, worktree_dirty_files: [] };
+    }
+  } catch {
+    return { head_sha: null, worktree_dirty: null, worktree_dirty_files: [] };
+  }
+  const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  const rawSha = !r.error && r.status === 0 ? String(r.stdout || "").trim() : "";
+  const head_sha = /^[0-9a-f]{40}$/i.test(rawSha) ? rawSha : null;
+
+  const st = spawnSync("git", ["status", "--porcelain", "--untracked-files=no", "-z"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  if (st.error || st.status !== 0) {
+    return { head_sha, worktree_dirty: true, worktree_dirty_files: ["<git status failed>"] };
+  }
+  const parts = String(st.stdout || "").split("\0");
+  const dirtySet = new Set();
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (filePath) dirtySet.add(filePath);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      i += 1;
+    }
+  }
+  const worktree_dirty_files = [...dirtySet].sort();
+  return { head_sha, worktree_dirty: worktree_dirty_files.length > 0, worktree_dirty_files };
+}
+
+function pinsDigest(pins) {
+  const canonical = pins.map((p) => ({
+    id: p.id,
+    issue: p.issue || "",
+    file: p.file,
+    anchor: p.anchor,
+    replacement: p.replacement,
+    testFile: p.testFile || null,
+    testName: p.testName || null,
+    testCmd: Array.isArray(p.testCmd) ? p.testCmd : null,
+    rebuild: Boolean(p.rebuild),
+    rebuildCmd: Array.isArray(p.rebuildCmd) ? p.rebuildCmd : null,
+  }));
+  return sha256(Buffer.from(JSON.stringify(canonical), "utf8"));
+}
+
+function writeReceiptAtomic(recordPath, report) {
+  mkdirSync(dirname(recordPath), { recursive: true });
+  const tmpFile = `${recordPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  try {
+    writeFileSync(tmpFile, JSON.stringify(report, null, 2) + "\n", "utf8");
+    renameSync(tmpFile, recordPath);
+  } catch (err) {
+    try { rmSync(tmpFile, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+function writeOrInvalidateReceipt(recordPath, report) {
+  try {
+    writeReceiptAtomic(recordPath, report);
+  } catch (err) {
+    // If atomic replace fails (e.g. unwritable parent dir), still try to invalidate
+    // any stale receipt file at recordPath so an earlier ok:true cannot survive on disk.
+    try {
+      if (existsSync(recordPath) && statSync(recordPath).isFile()) {
+        const invalidated = { ...report, ok: false, record_error: String(err?.message || err) };
+        try {
+          writeFileSync(recordPath, JSON.stringify(invalidated, null, 2) + "\n", "utf8");
+        } catch {
+          try { rmSync(recordPath, { force: true }); } catch {}
+        }
+      }
+    } catch {}
+    throw err;
+  }
+}
+
+let activeRecordContext = null;
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -216,6 +353,10 @@ function tail(text, max = 400) {
 function parseCli(argv) {
   let root = DEFAULT_ROOT;
   let manifestPath = null;
+  let recordPath = null;
+  let seenRoot = false;
+  let seenManifest = false;
+  let seenRecord = false;
   let listOnly = false;
   let checkAnchorsOnly = false;
   let asJson = false;
@@ -228,20 +369,33 @@ function parseCli(argv) {
     else if (a === "--check-anchors") checkAnchorsOnly = true;
     else if (a === "--json") asJson = true;
     else if (a === "--root") {
+      if (seenRoot) usage("duplicate --root");
+      seenRoot = true;
       const v = argv[++i];
-      if (!v || v.startsWith("--")) usage("--root requires a path");
+      if (!v || !v.trim() || v.startsWith("--")) usage("--root requires a path");
       root = resolve(v);
     } else if (a === "--manifest") {
+      if (seenManifest) usage("duplicate --manifest");
+      seenManifest = true;
       const v = argv[++i];
-      if (!v || v.startsWith("--")) usage("--manifest requires a JSON file path");
+      if (!v || !v.trim() || v.startsWith("--")) usage("--manifest requires a JSON file path");
       manifestPath = resolve(v);
+    } else if (a === "--record") {
+      if (seenRecord) usage("duplicate --record");
+      seenRecord = true;
+      const v = argv[++i];
+      if (!v || !v.trim() || v.startsWith("-")) usage("--record requires a file path");
+      recordPath = resolve(v);
     } else if (a === "--pin") {
       const v = argv[++i];
-      if (!v || v.startsWith("--")) usage("--pin requires one or more pin ids");
-      for (const id of v.split(",").map((s) => s.trim()).filter(Boolean)) selectedIds.push(id);
+      if (!v || !v.trim() || v.startsWith("--")) usage("--pin requires one or more pin ids");
+      const ids = v.split(",").map((s) => s.trim()).filter(Boolean);
+      if (ids.length === 0) usage("--pin requires at least one non-empty pin id");
+      for (const id of ids) selectedIds.push(id);
     }
   }
-  return { root, manifestPath, listOnly, checkAnchorsOnly, asJson, selectedIds };
+  if (listOnly && recordPath) usage("--record cannot be combined with --list");
+  return { root, manifestPath, recordPath, listOnly, checkAnchorsOnly, asJson, selectedIds };
 }
 
 function loadPins(manifestPath) {
@@ -283,6 +437,72 @@ async function main() {
     process.exit(0);
   }
 
+  // Guard --record against colliding with any pin target file, testFile, or manifest.
+  if (opts.recordPath) {
+    const protectedCandidates = [];
+    if (opts.manifestPath) protectedCandidates.push(opts.manifestPath);
+    for (const pin of pins) {
+      const fAbs = insideRoot(opts.root, pin.file);
+      if (fAbs) protectedCandidates.push(fAbs);
+      if (pin.testFile) {
+        const tAbs = insideRoot(opts.root, pin.testFile);
+        if (tAbs) protectedCandidates.push(tAbs);
+      }
+    }
+    if (protectedCandidates.some((cand) => isSameFilePath(opts.recordPath, cand))) {
+      usage("--record path must not collide with any pin target file, testFile, or manifest");
+    }
+  }
+
+  const gitState = readGitState(opts.root);
+  const manifestSource = opts.manifestPath ?? "builtin";
+  const digest = pinsDigest(pins);
+  const mode = opts.checkAnchorsOnly ? "check-anchors" : "run";
+
+  if (opts.recordPath) {
+    activeRecordContext = {
+      recordPath: opts.recordPath,
+      asJson: opts.asJson,
+      mode,
+      head_sha: gitState.head_sha,
+      worktree_dirty: gitState.worktree_dirty,
+      worktree_dirty_files: gitState.worktree_dirty_files,
+      manifest_source: manifestSource,
+      pins_sha256: digest,
+    };
+    // Invalidate any stale receipt at recordPath BEFORE reading targets or running checks.
+    const startAt = new Date().toISOString();
+    const inProgress = {
+      schema: RECEIPT_SCHEMA,
+      gate: "G5",
+      mode,
+      status: "in-progress",
+      recorded_at: startAt,
+      at: startAt,
+      head_sha: gitState.head_sha,
+      worktree_dirty: gitState.worktree_dirty,
+      worktree_dirty_files: gitState.worktree_dirty_files,
+      manifest_source: manifestSource,
+      pins_sha256: digest,
+      ok: false,
+      error: "G5 run in progress (not completed)",
+    };
+    try {
+      writeOrInvalidateReceipt(opts.recordPath, inProgress);
+    } catch (e) {
+      const failReport = {
+        ...inProgress,
+        status: "record-error",
+        ok: false,
+        record_error: String(e?.message || e),
+      };
+      delete failReport.error;
+      if (opts.asJson) console.log(JSON.stringify(failReport, null, 2));
+      else console.error(`mutation-pins: failed to initialize receipt ${opts.recordPath}: ${failReport.record_error}`);
+      process.exit(1);
+    }
+  }
+
   // Validate target paths & anchor uniqueness up front.
   const anchorChecks = pins.map((pin) => {
     const fileAbs = insideRoot(opts.root, pin.file);
@@ -301,11 +521,39 @@ async function main() {
   });
 
   if (opts.checkAnchorsOnly) {
-    const ok = anchorChecks.every((c) => c.ok);
-    const report = { gate: "G5", mode: "check-anchors", ok, checks: anchorChecks.map(({ fileAbs: _ignore, ...rest }) => rest), at: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const dirtyRefused = Boolean(opts.recordPath && gitState.worktree_dirty === true);
+    let ok = anchorChecks.every((c) => c.ok) && !dirtyRefused;
+    const report = {
+      schema: RECEIPT_SCHEMA,
+      gate: "G5",
+      mode: "check-anchors",
+      recorded_at: now,
+      at: now,
+      head_sha: gitState.head_sha,
+      worktree_dirty: gitState.worktree_dirty,
+      worktree_dirty_files: gitState.worktree_dirty_files,
+      manifest_source: manifestSource,
+      pins_sha256: digest,
+      ok,
+      ...(dirtyRefused ? { dirty_worktree_refused: true, reason: "dirty worktree: tracked files have uncommitted changes; refusing ok:true receipt for head_sha" } : {}),
+      checks: anchorChecks.map(({ fileAbs: _ignore, ...rest }) => rest),
+    };
+    if (opts.recordPath) {
+      try {
+        writeOrInvalidateReceipt(opts.recordPath, report);
+      } catch (e) {
+        ok = false;
+        report.ok = false;
+        report.record_error = String(e?.message || e);
+      }
+    }
     if (opts.asJson) console.log(JSON.stringify(report, null, 2));
     else {
       for (const c of report.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.id}  ${c.file}${c.ok ? "" : ` — ${c.reason}`}`);
+      if (dirtyRefused) console.error(`mutation-pins: dirty worktree (${gitState.worktree_dirty_files.join(", ")}) — refusing ok:true receipt for ${gitState.head_sha}`);
+      if (report.record_error) console.error(`mutation-pins: failed to write receipt ${opts.recordPath}: ${report.record_error}`);
+      else if (opts.recordPath) console.log(`  ~ receipt recorded: ${opts.recordPath}`);
       console.log(`mutation-pins: anchor check ${ok ? "OK" : "FAIL"} (${report.checks.length} pin(s)) (G5)`);
     }
     process.exit(ok ? 0 : 1);
@@ -412,6 +660,7 @@ async function main() {
     const originalText = originalBuf.toString("utf8");
     const mutatedText = originalText.replace(pin.anchor, () => pin.replacement);
     let rebuilt = false;
+    let wroteMutant = false;
     let restoredOk = false;
     let restoreError = null;
     let outcome = null;
@@ -420,6 +669,7 @@ async function main() {
     try {
       activeMutation = mutationState;
       writeFileSync(check.fileAbs, mutatedText, "utf8");
+      wroteMutant = true;
       if (pin.rebuild) {
         rebuilt = true;
         const b = await runPinRebuild(opts.root, pin);
@@ -443,9 +693,14 @@ async function main() {
       } else if (!outcome && interruptedSignal) {
         outcome = { status: "runner-error", ok: false, phase: "mutant", signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}` };
       }
+    } catch (e) {
+      outcome = { status: "runner-error", ok: false, phase: wroteMutant ? "mutant" : "mutate-write", error: String(e?.message || e) };
     } finally {
       try {
-        writeFileSync(check.fileAbs, originalBuf);
+        const currentSha = sha256(readFileSync(check.fileAbs));
+        if (wroteMutant || currentSha !== originalSha) {
+          writeFileSync(check.fileAbs, originalBuf);
+        }
         mutationState.restored = true;
         const afterSha = sha256(readFileSync(check.fileAbs));
         restoredOk = afterSha === originalSha;
@@ -485,18 +740,37 @@ async function main() {
   process.off("SIGTERM", onSignal);
   process.off("exit", onExitFallback);
 
-  const ok = !interruptedSignal && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
+  const now = new Date().toISOString();
+  const dirtyRefused = Boolean(opts.recordPath && gitState.worktree_dirty === true);
+  let ok = !interruptedSignal && !dirtyRefused && results.length > 0 && results.every((r) => r.ok && r.restored !== false);
   const report = {
+    schema: RECEIPT_SCHEMA,
     gate: "G5",
     mode: "run",
+    recorded_at: now,
+    at: now,
+    head_sha: gitState.head_sha,
+    worktree_dirty: gitState.worktree_dirty,
+    worktree_dirty_files: gitState.worktree_dirty_files,
+    manifest_source: manifestSource,
+    pins_sha256: digest,
     ok,
+    ...(dirtyRefused ? { dirty_worktree_refused: true, reason: "dirty worktree: tracked files have uncommitted changes; refusing ok:true receipt for head_sha" } : {}),
     killed: results.filter((r) => r.status === "killed").length,
     total: results.length,
     ...(vitestEntry ? { vitest_entry: vitestEntry } : {}),
     ...(interruptedSignal ? { interrupted_signal: interruptedSignal } : {}),
     pins: results,
-    at: new Date().toISOString(),
   };
+  if (opts.recordPath) {
+    try {
+      writeOrInvalidateReceipt(opts.recordPath, report);
+    } catch (e) {
+      ok = false;
+      report.ok = false;
+      report.record_error = String(e?.message || e);
+    }
+  }
   if (opts.asJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -504,6 +778,9 @@ async function main() {
       const mark = r.ok ? "✓" : "✗";
       console.log(`  ${mark} ${r.id} (${r.issue || "-"})  [${r.status}]  ${r.ms}ms${r.reason ? ` — ${r.reason}` : r.error ? ` — ${r.error}` : ""}`);
     }
+    if (dirtyRefused) console.error(`mutation-pins: dirty worktree (${gitState.worktree_dirty_files.join(", ")}) — refusing ok:true receipt for ${gitState.head_sha}`);
+    if (report.record_error) console.error(`mutation-pins: failed to write receipt ${opts.recordPath}: ${report.record_error}`);
+    else if (opts.recordPath) console.log(`  ~ receipt recorded: ${opts.recordPath}`);
     console.log(`mutation-pins: ${report.killed}/${report.total} KILLED — ${ok ? "PASS" : "FAIL"} (G5)`);
   }
   if (interruptedSignal) {
@@ -513,6 +790,26 @@ async function main() {
 }
 
 main().catch((err) => {
+  const errMsg = String(err?.message || err);
+  if (activeRecordContext?.recordPath) {
+    const now = new Date().toISOString();
+    const fatalReport = {
+      schema: RECEIPT_SCHEMA,
+      gate: "G5",
+      mode: activeRecordContext.mode,
+      status: "fatal-error",
+      recorded_at: now,
+      at: now,
+      head_sha: activeRecordContext.head_sha,
+      worktree_dirty: activeRecordContext.worktree_dirty,
+      worktree_dirty_files: activeRecordContext.worktree_dirty_files,
+      manifest_source: activeRecordContext.manifest_source,
+      pins_sha256: activeRecordContext.pins_sha256,
+      ok: false,
+      error: errMsg,
+    };
+    try { writeOrInvalidateReceipt(activeRecordContext.recordPath, fatalReport); } catch {}
+  }
   console.error(`mutation-pins: fatal error: ${String(err?.stack || err)}`);
   process.exit(1);
 });
