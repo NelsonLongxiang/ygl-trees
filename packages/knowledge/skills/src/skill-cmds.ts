@@ -1,4 +1,5 @@
 import { sqliteOrm } from "../../../core/database/src/orm-access";
+import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 /** skill group — the L1/L2/L3 registry agents query before acting.
  *  Writes run on the TypeORM write service (src/writes.ts). */
 import * as fs from "node:fs";
@@ -193,6 +194,20 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       if (args.flags.scope !== undefined) {
         try { scope = writes_validateScope(args.flags.scope); } catch (e: any) { bad(ctx, e.message); return 2; }
       }
+      // #176 W1-S1: PG 只读面——list 走 asyncStore（三张表已镜像），SQLite 路径逐字不变
+      if (env.pgUrl) {
+        return env.asyncStore.skillList(scope).then((rows) => {
+          table(ctx, rows, ["name", "ver", "on", "hits", "tags", "updated"], [
+            "name",
+            "version",
+            "enabled",
+            "hits",
+            "tags",
+            "updated",
+          ]);
+          return 0;
+        }).catch((e: any) => { bad(ctx, e instanceof PgCapabilityError ? e.message : pgFailure()); return 1; });
+      }
       table(ctx, store.skillList(scope), ["name", "ver", "on", "hits", "tags", "updated"], [
         "name",
         "version",
@@ -303,6 +318,26 @@ export function run(env: Env, action: string, rest: string[], args: any): number
     }
     case "show": {
       if (!need(name || "", "skill name")) return 2;
+      // #176 W1-S1: PG 只读面——get + refs 走 asyncStore（含 support_refs，与 SQLite 同形）
+      if (env.pgUrl) {
+        return env.asyncStore.skillGet(name).then(async (s) => {
+          if (!s) { bad(ctx, `skill not found: ${name}`); return 1; }
+          const refs = await env.asyncStore.skillRefs(s.id);
+          if (ctx.json) { emitJson(ctx, { ...s, refs }, 2); return 0; }
+          head(ctx, `SKILL ${s.name}  v${s.version}`);
+          show(ctx, { id: s.id, enabled: s.enabled, tags: s.tags || "-", origin: s.origin || "-", hits: s.hits, support_refs: JSON.stringify(s.support_refs || []) });
+          out(ctx, paint(C.bold, "\n  [L1] description — what + when to trigger", ctx.color));
+          out(ctx, wrap(s.description || "(empty)"));
+          out(ctx, paint(C.bold, "\n  [L2] body — loaded when activated", ctx.color));
+          out(ctx, wrap(s.body || "(empty)"));
+          if (refs.length) {
+            out(ctx, paint(C.bold, "\n  [L3] references — load on demand", ctx.color));
+            table(ctx, refs, ["path", "size"], ["path", "size"]);
+            out(ctx, paint(C.dim, `  hint: ygl-trees skill refs show ${s.name} <path>`, ctx.color));
+          }
+          return 0;
+        }).catch((e: any) => { bad(ctx, e instanceof PgCapabilityError ? e.message : pgFailure()); return 1; });
+      }
       const s = store.skillGet(name);
       if (!s) {
         bad(ctx, `skill not found: ${name}`);

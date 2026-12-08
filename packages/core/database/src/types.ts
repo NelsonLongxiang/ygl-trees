@@ -42,6 +42,7 @@ export interface Env {
     skillList(scope?: string): Promise<any[]>;
     skillGet(name: string): Promise<any | null>;
     skillMatch(q: string, limit?: number, includeRetired?: boolean): Promise<any[]>;
+    skillRefs(skillId: string): Promise<any[]>;
     tail(limit?: number): Promise<any[]>;
     queryDone(id: string): Promise<void>;
     stats(): Promise<Record<string, number>>;
