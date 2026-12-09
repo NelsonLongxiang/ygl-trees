@@ -410,7 +410,8 @@ review（agent 型）与 fact 型同样有可验收形状，不是"再问一次�
 - 语料**只增不改**：已冻结案例的文件内容是否定不得的（改了就再也证明不了旧版本行为）；要改 = 升 `corpus_version` 并在 CHANGELOG 记差异。
 - `contract_version` 钉 `1.0` 时同时钉 `corpus_version`；此后二者各自独立自增，报告里两个版本号都记。
   （2026-10-20 起二者均为 `1.1`：contract 1.1 是封包签名身份字段，corpus 1.1 是 33 份 spec 随契约升版重铸。
-  2026-10-21 起二者均为 `1.2`：contract 1.2 是「右值可引用列」两形态；corpus 1.2 是 44 例，既有 33 例逐字节不变，digest `683766f1…`（173 文件，取代 1.1 的 `ee1a0a1d…`）。）
+  2026-10-21 起二者均为 `1.2`：contract 1.2 是「右值可引用列」两形态；corpus 1.2 是 44 例，既有 33 例逐字节不变，digest `683766f1…`（173
+  2026-12-10 起二者均为 `1.3`：contract 1.3 收编版本集合闸（1.1/1.2 仍可跑）；corpus 1.3 是 46 例（+predicate-in-chinese、+predicate-leaf-where），既有 44 例逐字节不变，digest `f20d96ca…`（181 文件）。 文件，取代 1.1 的 `ee1a0a1d…`）。）
 - **blob 双检（0.108.0，fdc757f6 0.103 裁定剩下的两件）**：`freeze.mjs` 不再按「这台机器磁盘上的字节」冻结，
   而是 `git hash-object -w --path=<repo 相对>` 让 git 按 `.gitattributes` 过滤出 blob、再 `git cat-file blob`
   取回内容算 sha256——**身份锚**，同一提交在任何 `core.autocrlf` 配置下同哈希（未提交的新文件也可算）。

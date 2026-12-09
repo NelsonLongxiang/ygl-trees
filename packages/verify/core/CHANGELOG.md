@@ -1,7 +1,25 @@
 # @ygl/verify-core changelog
 
+
 本文件记录 **契约版本** 与 **语料版本** 的演进差异。ygl-trees 主仓 CHANGELOG 记产品版本；这里只记「验证器语义」的变更，
 因为报告的可重放性依赖这两个版本号，而它们与产品版本不是同一根时间轴。
+
+## contract_version 1.3 + corpus_version 1.3（2026-12-10，#1469 票面②：中文 panic 修复 + 叶子 where 规范化）
+
+- **Rust 侧对齐 JS（两处，TS 侧零改动）**：
+  1. `compare.rs` 的 `is_iso_date_only` / `is_iso_datetime_tz` 开头加 `!s.is_ascii() → false`
+     短路——合法 ISO 日期必然纯 ASCII；修复 `op:"in"` 携带中文字符串数组时的
+     `end byte index 4 is not a char boundary` panic。
+  2. `contract.rs` 给 `PredicateGroup` 加自定义 Deserialize：读到**叶子条件**
+     `{col,op,value}`（无 `{op,conditions[]}` 组）时规范化为 `{op:"and", conditions:[叶子]}`
+     ——JS prepare 可冻结出叶子形态 `where`，已冻结 spec 不能改写，故 Rust 读入面规范化。
+- **语料差异（只增不改）**：44 例 → **46 例**（+`predicate-in-chinese`：中文 in 列表，
+  中性词「甲类/乙类」；+`predicate-leaf-where`：叶子 where 形态）。digest
+  `683766f1077bb2c0…`（173 文件）→ `f20d96ca4cea7a25…`（181 文件）。
+- **双实现**：`rust-parity.spec.ts`（YGL_REQUIRE_RUST=1）与 `corpus_parity.rs` 对 46 例
+  整份报告逐字节 parity 全绿；cargo test 全套绿（含两新例）。
+- 版本闸：1.1/1.2 spec 在 1.3 引擎下行为不变（版本集合闸 `KNOWN_CONTRACT_VERSIONS`）。
+
 
 ## contract_version 1.2 + corpus_version 1.2（2026-10-21，右值可引用列）
 

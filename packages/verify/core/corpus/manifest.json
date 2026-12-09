@@ -1,6 +1,6 @@
 {
-  "corpus_version": "1.2",
-  "digest": "683766f1077bb2c0fef662f485959bcb14df2ad6100867248faef70ce3902d43",
+  "corpus_version": "1.3",
+  "digest": "f20d96ca4cea7a25642292c71abfdf2fe6c2e199c8380ae606ed4a6750041326",
   "attributes_sha256": "cf737a163075b95d8f54fc26523f72f4c69960d91e84c74af61c7c9a3c3ee6bb",
   "entries": [
     {
@@ -462,6 +462,38 @@
     {
       "path": "cases/mixed-currency-rejected/spec.json",
       "sha256": "9879ead806bd31d7ee901fbbb0c64ae475a994b37a2812e2cfbc715b0eff2cec"
+    },
+    {
+      "path": "cases/predicate-in-chinese/case.json",
+      "sha256": "18309d8a4b78397b68723b70b8b312026ed2269e07d9697e6598978116a6d73b"
+    },
+    {
+      "path": "cases/predicate-in-chinese/db.sql",
+      "sha256": "6e557eeba5edc8d063c8e4a7eab2c1b000c227c3961ce6a8a4752d9dc1254d2f"
+    },
+    {
+      "path": "cases/predicate-in-chinese/expected-report.json",
+      "sha256": "39f8142792624dafc5ff97eefc101c1590ee5ca658e8ddbac4e5ebb4ae543908"
+    },
+    {
+      "path": "cases/predicate-in-chinese/spec.json",
+      "sha256": "28638761ee66590b289b8ad2a4f2082d3cbbb4ed3d06a726fc99b771b4867bcd"
+    },
+    {
+      "path": "cases/predicate-leaf-where/case.json",
+      "sha256": "cfffc12b857aa5f7b737d9a388a06c3915d945bde41a73d12e9867870bc104e1"
+    },
+    {
+      "path": "cases/predicate-leaf-where/db.sql",
+      "sha256": "daf005e54d1623a2942813dbd86f2f60e7a034d86fadbb3c2ee23181f04d0731"
+    },
+    {
+      "path": "cases/predicate-leaf-where/expected-report.json",
+      "sha256": "665c390a69705ca64e3f97454c47fdbff1508bcda2315d67a548587088e3e167"
+    },
+    {
+      "path": "cases/predicate-leaf-where/spec.json",
+      "sha256": "8fbcec172b7cd4968ff0f7be08c067798643376146705136d6de62a62fe0d28f"
     },
     {
       "path": "cases/red-cross-table-col/case.json",
