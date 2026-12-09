@@ -48,7 +48,7 @@ import { applyVerifierRetention, persistRetentionPlan } from "./verify-lifecycle
 import { jcsCanonical } from "./jcs";
 import { strictIsoTimestamp } from "./as-of";
 
-export const USAGE_INSTANCE = "usage: verify instance create|list|show|retire|state|rebind|cutover-check|fleet|import-latest|patrol|retention (see ygl-trees verify --help)";
+export const USAGE_INSTANCE = "usage: verify instance create|list|show|runs|retire|state|rebind|cutover-check|fleet|import-latest|patrol|retention (see ygl-trees verify --help)";
 
 /** Pack names follow verifier-pack-plan §4.1: the `ygl-v-` prefix is a hard rule (scoped form allowed). */
 const PACK_RE = /^(@[a-z0-9][a-z0-9-]*\/)?ygl-v-[a-z0-9][a-z0-9-]*$/;
@@ -60,6 +60,9 @@ const STATES: readonly string[] = LIFECYCLE_STATES;
 /** #205 S5: the closed set of instance kinds a row can carry — 'pack' (registry-bound) or 'legacy-repo' (S1 bridge). */
 const INSTANCE_KINDS: readonly string[] = ["pack", "legacy-repo"];
 const SHOW_RUNS = 20;
+/** #205 runs query face: read-only filters; verdict closed set. */
+const RUNS_FLAGS = ["all", "since", "until", "spec", "verdict", "limit"];
+const RUNS_VERDICTS: readonly string[] = ["pass", "fail", "error", "needs-material", "skipped"];
 /** Flags `verify instance` accepts (verify-cmds ACTION_FLAGS reads this list — one source). */
 const PATROL_FLAGS = ["now", "draft-ttl-days", "sla-multiplier", "stale-days", "orphan-grace-days", "quota", "active-owner", "scope", "owner", "apply"];
 const RETENTION_FLAGS = ["instance", "keep-last", "release-run", "scope", "persist", "apply", "plan-sha"];
@@ -68,7 +71,7 @@ const CREATE_PACK_FLAGS = ["require-registered-pack", "allow-unregistered", "key
 const REBIND_FLAGS = ["pack", "target", "rev", "param", "owner", "schedule", "draft", "quota", "keys", "allow-unsigned", "expect-manifest", "expect-engine", "expect-spec", "retire", "reason"];
 const CUTOVER_FLAGS = ["owner", "scope", "strict"];
 const FLEET_FLAGS = ["owner", "scope", "kind", "strict"];
-export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", "retire", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS, ...CUTOVER_FLAGS, ...FLEET_FLAGS])];
+export const INSTANCE_FLAGS = [...new Set(["pack", "target", "rev", "param", "owner", "schedule", "draft", "state", "reason", "scope", "kind", "quota", "retire", ...CREATE_PACK_FLAGS, ...PATROL_FLAGS, ...RETENTION_FLAGS, ...STATE_FLAGS, ...CUTOVER_FLAGS, ...FLEET_FLAGS, ...RUNS_FLAGS])];
 
 /** #213 G2: unscoped `ygl-v-<name>` is reserved for the global packs (verifier-pack-plan §4). The list lives only
  *  here, so adding a global pack is a reviewed ygl-trees change; every other pack is `@<project>/ygl-v-<name>`. */
@@ -319,6 +322,7 @@ const SUB_FLAGS: Record<string, string[]> = {
   "import-latest": ["owner"],
   patrol: PATROL_FLAGS,
   retention: RETENTION_FLAGS,
+  runs: RUNS_FLAGS,
 };
 
 const posIntFlag = (flags: Record<string, any>, name: string): string | null => {
@@ -385,6 +389,31 @@ export function instancePreflight(rest: string[], flags: Record<string, any>): s
       // reject anything else instead of silently matching nothing.
       if (k === "kind" && !INSTANCE_KINDS.includes(v)) return `--kind must be one of ${INSTANCE_KINDS.join("|")}, got: ${v}`;
     }
+    return null;
+  }
+  if (sub === "runs") {
+    const id = rest[1];
+    if (flags.all !== undefined && flags.all !== true) return "--all takes no value";
+    if (!id && flags.all !== true) return "verify instance runs needs <id> or --all";
+    if (id && flags.all === true) return "verify instance runs takes either <id> or --all, not both";
+    if (id && id.startsWith("--")) return "verify instance runs needs <id> as the positional argument";
+    for (const k of ["since", "until"]) {
+      const v = flags[k];
+      if (v === undefined) continue;
+      if (typeof v !== "string" || !v.trim()) return `--${k} needs a value (ISO 8601)`;
+      const t = Date.parse(v.trim());
+      if (Number.isNaN(t)) return `--${k} must parse as a date (ISO 8601), got: ${v}`;
+    }
+    if (flags.since !== undefined && flags.until !== undefined && Date.parse(String(flags.since).trim()) > Date.parse(String(flags.until).trim())) return "--since is after --until";
+    for (const k of ["spec", "verdict"]) {
+      const v = flags[k];
+      if (v === undefined) continue;
+      if (typeof v !== "string" || !v.trim()) return `--${k} needs a value`;
+    }
+    if (flags.verdict !== undefined && !RUNS_VERDICTS.includes(String(flags.verdict).trim())) return `--verdict must be one of ${RUNS_VERDICTS.join("|")}, got: ${flags.verdict}`;
+    const lErr = posIntFlag(flags, "limit");
+    if (lErr) return lErr;
+    if (id && !id.startsWith("vi_")) return `instance id must start with vi_, got: ${id}`;
     return null;
   }
   if (sub === "show") return rest[1] ? null : USAGE_INSTANCE;
@@ -974,5 +1003,34 @@ export function runInstance(env: Env, rest: string[], args: any): number | Promi
     })().catch(fail);
   }
 
+  if (sub === "runs") {
+    // #205 runs query face (read-only): SQLite answers history without PG; fields mirror the show runs payload.
+    const f = args.flags ?? {};
+    const id = rest[1];
+    const where: string[] = [], params: any[] = [];
+    if (id) { where.push("r.instance_id=?"); params.push(id); }
+    else { where.push("i.kind=?"); params.push("pack"); }
+    for (const [k, col] of [["spec", "r.spec_id"], ["verdict", "r.verdict"]] as const) {
+      if (f[k] !== undefined) { where.push(`${col}=?`); params.push(String(f[k]).trim()); }
+    }
+    for (const [k, op] of [["since", ">="], ["until", "<"]] as const) {
+      if (f[k] !== undefined) { where.push(`r.judged_at ${op} ?`); params.push(new Date(String(f[k]).trim()).toISOString()); }
+    }
+    const limit = f.limit !== undefined ? Number(String(f.limit).trim()) : 100;
+    const join = id ? "" : " JOIN verifier_instances i ON i.id=r.instance_id";
+    const extra = id ? "" : ",i.pack AS instance_pack,i.pack_version AS instance_pack_version,i.owner AS instance_owner";
+    const sql = `SELECT r.id,r.instance_id,r.verdict,r.judged_at,r.target_sha,r.payload_sha256,r.archive_sha256,r.executor,r.engine_version,r.created,r.mode,CAST(r.lease_generation AS TEXT) AS lease_generation,r.attempt_id,r.op_id,r.spec_id,r.spec_version,r.spec_sha256,r.evidence_ref,r.publish_state,r.tuple_sha256${extra} FROM verifier_runs r${join} WHERE ${where.join(" AND ")} ORDER BY r.judged_at DESC, r.id DESC LIMIT ${limit}`;
+    return queryRows(env, sql, params).then((rows): number => {
+      if (ctx.json) { emitJson(ctx, { runs: rows, count: rows.length, limit }, 2); return 0; }
+      head(ctx, `Verifier runs${id ? ` of ${id}` : " (all pack instances)"} — ${rows.length} row${rows.length === 1 ? "" : "s"} (limit ${limit})`);
+      for (const r of rows as Array<Record<string, any>>) {
+        const who = id ? "" : `  ${r.instance_pack}@${r.instance_pack_version} ${r.instance_owner}`;
+        out(ctx, `  ${r.judged_at}  ${String(r.verdict).padEnd(14)} ${r.id}  ${String(r.target_sha).slice(0, 12)}${r.archive_sha256 ? "" : "  (no archive)"}${who}`);
+      }
+      return 0;
+    }).catch(fail);
+  }
+
   return 2; // unreachable: instancePreflight rejects unknown subcommands
+
 }
