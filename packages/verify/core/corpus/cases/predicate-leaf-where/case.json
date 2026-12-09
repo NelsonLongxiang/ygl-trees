@@ -1,0 +1,13 @@
+{
+  "checker": "count",
+  "domain": "contract-1.2",
+  "tags": [
+    "pass",
+    "predicate",
+    "leaf-where"
+  ],
+  "expects": "PASS：叶子 where kind=甲类 命中 1 行，与 expected_hits 计数 1 相等",
+  "expect_verdicts": {
+    "V1": "PASS"
+  }
+}

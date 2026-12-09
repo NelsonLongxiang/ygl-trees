@@ -107,6 +107,10 @@ fn is_digits(s: &str, n: usize) -> bool {
 
 /// 仅日期 `YYYY-MM-DD`（整天锚点）。
 pub fn is_iso_date_only(s: &str) -> bool {
+    // 非 ASCII（如中文字面量）不可能是合法 ISO 日期；且按字节切片会越界 panic，先短路。
+    if !s.is_ascii() {
+        return false;
+    }
     let b = s.as_bytes();
     b.len() == 10
         && is_digits(&s[0..4], 4)
@@ -118,6 +122,10 @@ pub fn is_iso_date_only(s: &str) -> bool {
 
 /// 带时区的 ISO 8601 datetime：`YYYY-MM-DD[T ]HH:MM[:SS[.fff]][Z|±HH[:MM]|±HHMM|±HH]`。
 pub fn is_iso_datetime_tz(s: &str) -> bool {
+    // 非 ASCII（如中文字面量）不可能是合法 ISO 日期；且按字节切片会越界 panic，先短路。
+    if !s.is_ascii() {
+        return false;
+    }
     let b = s.as_bytes();
     if b.len() < 16 {
         return false;

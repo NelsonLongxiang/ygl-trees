@@ -103,7 +103,40 @@ pub struct PredicateCondition {
     pub value: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl<'de> serde::Deserialize<'de> for PredicateGroup {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = serde_json::Value::deserialize(deserializer)?;
+        // 合约差异（#1469 票 / 统筹裁定）：JS prepare 冻结的 spec 里 predicate.where/scan
+        // 可能是「叶子条件」形态 {col,op,value}（无 {op,conditions[]} 组）。已冻结 spec 不能改，
+        // 故 Rust 侧读入时把叶子规范化为 {op:"and", conditions:[叶子]} 再跑（只影响读入面，不改任何已冻结字节）。
+        let has_conditions = v.get("conditions").is_some();
+        if !has_conditions && v.get("col").is_some() && v.get("op").is_some() {
+            let leaf = serde_json::from_value::<PredicateCondition>(v.clone())
+                .map_err(serde::de::Error::custom)?;
+            return Ok(PredicateGroup {
+                op: "and".to_string(),
+                conditions: vec![PredicateNode::Condition(leaf)],
+            });
+        }
+        serde_json::from_value::<PredicateGroupRaw>(v)
+            .map(|raw| PredicateGroup {
+                op: raw.op,
+                conditions: raw.conditions,
+            })
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct PredicateGroupRaw {
+    pub op: String,
+    pub conditions: Vec<PredicateNode>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct PredicateGroup {
     pub op: String,
     pub conditions: Vec<PredicateNode>,
