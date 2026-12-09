@@ -4,6 +4,15 @@
 本文件记录 **契约版本** 与 **语料版本** 的演进差异。ygl-trees 主仓 CHANGELOG 记产品版本；这里只记「验证器语义」的变更，
 因为报告的可重放性依赖这两个版本号，而它们与产品版本不是同一根时间轴。
 
+## contract_version 1.3 + corpus_version 1.4（2026-12-10，#460 评审追补：as_of 字符串形态规范化）
+
+- **Rust 侧对齐 JS（TS 侧零改动）**：`contract.rs` 给 `AsOfRef` 加自定义 Deserialize——
+  `as_of` 为**纯字符串**（快照时刻）时规范化成 `{kind:"snapshot", value}`（kind 照 JS
+  `contract.ts` 的唯一合法取值）；对象形态原样。JS prepare 可冻结出字符串形态 `as_of`，
+  已冻结 spec 不能改写，故 Rust 读入面规范化。
+- **语料差异（只增不改）**：46 例 → **47 例**（+`asof-string-form`：`as_of` 纯字符串形态）。
+  digest `f20d96ca4cea7a25…`（181 文件）→ `5647e288b0e8c142…`（185 文件）。
+
 ## contract_version 1.3 + corpus_version 1.3（2026-12-10，#1469 票面②：中文 panic 修复 + 叶子 where 规范化）
 
 - **Rust 侧对齐 JS（两处，TS 侧零改动）**：

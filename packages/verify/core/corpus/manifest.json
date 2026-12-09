@@ -1,6 +1,6 @@
 {
-  "corpus_version": "1.3",
-  "digest": "f20d96ca4cea7a25642292c71abfdf2fe6c2e199c8380ae606ed4a6750041326",
+  "corpus_version": "1.4",
+  "digest": "5647e288b0e8c142ab62e7c7e47350dacf29d6ab7157806ad2b597a329b1e536",
   "attributes_sha256": "cf737a163075b95d8f54fc26523f72f4c69960d91e84c74af61c7c9a3c3ee6bb",
   "entries": [
     {
@@ -70,6 +70,22 @@
     {
       "path": "cases/agg-variants/spec.json",
       "sha256": "94de2c61a3b6154e637e2d521974e12e292ee8990eac42e5d7b4dfbf9e9c9110"
+    },
+    {
+      "path": "cases/asof-string-form/case.json",
+      "sha256": "f3c3df0697d92f844d70568be5419d0510d60b3981b600bdac495b25b531673b"
+    },
+    {
+      "path": "cases/asof-string-form/db.sql",
+      "sha256": "3781b37bac8a5421dd95c6af6cea68e76b036dbe30ca28d6411c18fed09aa551"
+    },
+    {
+      "path": "cases/asof-string-form/expected-report.json",
+      "sha256": "665c390a69705ca64e3f97454c47fdbff1508bcda2315d67a548587088e3e167"
+    },
+    {
+      "path": "cases/asof-string-form/spec.json",
+      "sha256": "badbb1cdeaf846213c713ca54555f0918242242ae0caa421e6478de5a9614a99"
     },
     {
       "path": "cases/boundary-tolerance-inclusive/case.json",
