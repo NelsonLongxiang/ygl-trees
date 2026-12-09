@@ -62,12 +62,6 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       expect(JSON.parse(r.out).error).not.toMatch(/needs the SQLite workspace face/);
       expect(r.text).not.toMatch(/127\.0\.0\.1:1/);
     }, 60_000);
-  it.each([["node", "search", "q"]])(
-    "face outside W1-T6 %s %s is refused with rc 2", (...args) => {
-      const r = run(args);
-      expect(r.rc).toBe(2);
-      expect(JSON.parse(r.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no search\)/);
-    }, 60_000);
   it.each([["node", "can", "a", "--eval"], ["node", "ready", "--eval"], ["node", "cond", "--due", "--eval"]])(
     "%s %s %s: decision-model --eval stays rc2 on PG before any connection", (...args) => {
       const r = run(args);

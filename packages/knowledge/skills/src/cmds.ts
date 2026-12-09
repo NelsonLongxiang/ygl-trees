@@ -10,10 +10,10 @@ import { emitEvent } from "../../../core/text/src/eventbus";
 
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { type KbImportItem as writes_KbImportItem, kbAdd as writes_kbAdd, kbImportBulk as writes_kbImportBulk, kbIngestArtifact as writes_kbIngestArtifact, kbLinkPg as writes_kbLinkPg, kbPromote as writes_kbPromote, kbRemove as writes_kbRemove, kbSupersede as writes_kbSupersede, kbUnsupersede as writes_kbUnsupersede, kbDeprecate as writes_kbDeprecate, kbUndeprecate as writes_kbUndeprecate, kbRescope as writes_kbRescope, validateScope as writes_validateScope } from "../../../research/pipeline/src/writes";
-import { configGet, configGetNumber } from "../../../core/database/src/config";
+import { configGet, configGetNumber, specOf } from "../../../core/database/src/config";
 import { rejectBare } from "../../../core/text/src/flagcheck";
 
-export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
+export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
   const { ctx, store } = env;
 
   const readBody = (): string => {
@@ -92,7 +92,9 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       }
       // #321: superseded / deprecated notes are hidden unless --all
       const includeRetired = args.flags.all === true || args.flags.all === "true";
-      const raw = store.kbSearch(q, Number(args.flags.limit || configGetNumber(env.db, "search.limit")), scope, includeRetired);
+      // #176 W4: PG 走 asyncStore.kbSearch（tsvector），SQLite 走同步 FTS5 面；limit 缺省两侧同口径（注册表默认 20）。
+      const searchLimit = Number(args.flags.limit || (env.pgUrl ? Number(await env.asyncStore.configValue("search.limit", specOf("search.limit")?.def ?? "20")) : configGetNumber(env.db, "search.limit")));
+      const raw = env.pgUrl ? await env.asyncStore.kbSearch(q, searchLimit, scope, includeRetired) : store.kbSearch(q, searchLimit, scope, includeRetired);
       // R15.1: semantic re-ranking via decision model (--eval)
       // 0.86 M7-1: re-rank goes through ctx.ops.semanticRank (Cordis service);
       // service missing (crash-safety boot) → fall back to raw FTS order.
