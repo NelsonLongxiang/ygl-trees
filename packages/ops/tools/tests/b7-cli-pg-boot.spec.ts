@@ -38,16 +38,17 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(existsSync(join(HOME, "ygl-trees.db"))).toBe(false); // 不静默建库
   });
 
-  it.each([
-    { action: "search", args: ["fixture"] },
-  ])("W1: node $action is refused before workspace setup on PG", ({ action, args }) => {
-    const home = join(HOME, "refused-" + action);
-    const r = run(["node", action, ...args, "--json"], {
-      YGL_HOME: home, YGL_DB_URL: PG, YGL_SESSION: "w1-refusal", YGL_NO_UPDATE_CHECK: "1",
+  // #176 W4: node search moved to the PG read face — it now enters the PG business
+  // path (session gate + PG failure), not the rc2 refusal. Kept as a companion
+  // assertion to the R1/T5/K1 pattern below.
+  it("W1 (W4 update): node search enters the PG business path (no SQLite fallback)", () => {
+    const home = join(HOME, "w4-search");
+    const r = run(["node", "search", "fixture", "--json"], {
+      YGL_HOME: home, YGL_DB_URL: PG, YGL_SESSION: "w4-search", YGL_NO_UPDATE_CHECK: "1",
     });
-    expect(r.rc, r.raw).toBe(2);
-    expect(JSON.parse(r.out)).toEqual({ error: expect.stringContaining("this command needs the SQLite workspace face") });
-    expect(existsSync(home)).toBe(false);
+    expect(r.rc, r.raw).toBe(1); // connects, then connection failure (dead PG) — not the rc2 refusal
+    expect(r.raw).not.toMatch(/this command needs the SQLite workspace face/);
+    expect(existsSync(join(home, "ygl-trees.db"))).toBe(false);
   });
 
   it("W1-R1: research query done enters PG business path (session gate + PG failure, no SQLite fallback)", () => {
