@@ -617,7 +617,7 @@ export async function main(argv: string[]): Promise<number> {
   const PG_TECHTREE = (group === "tree" && ["new", "list", "show", "use"].includes(action || "")) || (group === "node" && (action === undefined || [...PG_TECHTREE_READS, ...PG_TECHTREE_WRITES].includes(action)));
   // #205 S2/S4: central PG verifier registry, pack registry, and lease fencing (S1 import-latest stays SQLite-only).
   const PACK_READONLY_SUBS = ["lint", "inspect", "discover"];
-  const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "retire", "state", "rebind", "cutover-check", "fleet", "patrol", "retention"].includes(args._[2] || "");
+  const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && ["create", "list", "show", "runs", "retire", "state", "rebind", "cutover-check", "fleet", "patrol", "retention"].includes(args._[2] || "");
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && ["claim", "renew", "release", "receipt", "accept", "publish"].includes(args._[2] || "");
   const PG_VERIFY_PACK = group === "verify" && action === "pack" && ["register", "list", "show", "resolve", "retire"].includes(args._[2] || "");
   const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK || PG_VERIFY_RUN;
@@ -1332,6 +1332,7 @@ export function generateLlmsManifest(): string {
       ["verify instance create --pack <@project/ygl-v-name>@<semver> --target <kind>:<ref> --owner <who> [--allow-unregistered | --require-registered-pack (--keys <file> | --allow-unsigned) [--expect-manifest <sha>] [--expect-engine <semver>] [--expect-spec <name=sha>]…]", "register a verifier instance as a registry row; id is content-addressed, same binding → rc0 duplicate:true (#206); unscoped names only for global packs (#213); --require-registered-pack enforces registered pack, live key trust, spec pins & owner active quota atomically (#205 S4)"],
       ["verify instance list [--scope <project|global>] | show <id> | retire <id> --reason <r>", "registry reads with last run and scope; retire keeps the row readable"],
       ["verify instance state <id> --to <state> --reason <r> [--owner <who>] | patrol [--apply] | retention [--persist|--apply --plan-sha <sha>]", "S3 lifecycle transitions, owner active quota enforcement, and persisted keep-set reclamation (#205 S3)"],
+      ["verify instance runs <id> | runs --all [--since <iso>] [--until <iso>] [--spec <id>] [--verdict <v>] [--limit <n>]", "read-only run history from verifier_runs; fields mirror the show runs payload; works on SQLite without PG (lease verbs stay PG-only, #205 D1) (#205 runs query face)"],
       ["verify instance rebind <legacy-id> --pack <@project/ygl-v-name>@<semver> [--keys <file> | --allow-unsigned] [--retire --reason <r>]", "atomically rebind a legacy-repo instance to a registered pack with optional quota-neutral legacy retirement (#205 S5)"],
       ["verify instance cutover-check [--owner <who>] [--scope <project|global>] [--strict]", "read-only S5 dual-run parity and cutover readiness check (--strict exits 1 while open legacy-repo > 0) (#205 S5)"],
       ["verify instance fleet [--owner <who>] [--scope <project|global>] [--kind <pack|legacy-repo>] [--strict]", "read-only S5 registry fleet M-criteria aggregation (--strict exits 1 unless verdict is PASS) (#205 S5)"],
