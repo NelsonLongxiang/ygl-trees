@@ -11,7 +11,7 @@ import { rejectBare } from "../../../core/text/src/flagcheck";
 
 import { skillDel as writes_skillDel, skillEnabled as writes_skillEnabled, skillRefAdd as writes_skillRefAdd, skillUpsert as writes_skillUpsert, validateScope as writes_validateScope } from "../../../research/pipeline/src/writes";
 
-export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
+export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
   const { ctx, store } = env;
   const name = rest[0];
 
@@ -365,7 +365,10 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const q = rest.join(" ");
       if (!need(q, "query")) return 2;
       // #321: skills promoted from a superseded / deprecated note are hidden unless --all
-      const hits = store.skillMatch(q, Number(args.flags.limit || 5), args.flags.all === true || args.flags.all === "true");
+      // #176 W4: PG 走 asyncStore.skillMatch（skills.ngram_tsv tsvector），SQLite 走同步 FTS5 面；retired/--all 语义两侧一致。
+      const hits = env.pgUrl
+        ? await env.asyncStore.skillMatch(q, Number(args.flags.limit || 5), args.flags.all === true || args.flags.all === "true")
+        : store.skillMatch(q, Number(args.flags.limit || 5), args.flags.all === true || args.flags.all === "true");
       if (ctx.json) {
         emitJson(ctx, hits, 2);
         return 0;

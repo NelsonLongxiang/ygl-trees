@@ -143,7 +143,7 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | `node cond add/rm/list`、`node cond --due [--days N]`、`unlock/lock/can/ready/path/parents/children/ancestors/descendants` | 已接入；含 `ready --all` 与只读跨树 `node cond --due [--days N]`（W1-T6，按 `t.name COLLATE "C", n.key COLLATE "C", nc.id` 排序，不落 `pg-binding.json`）。`node --eval`（含 `node cond --due --eval`）仍依赖 SQLite 模型配置，返回 rc2。 |
 | `node export` | 已接入（[W1-T4a](https://github.com/NelsonLongxiang/ygl-trees/pull/337)）；PG 在单个 `REPEATABLE READ READ ONLY` 事务快照内只读解析选择并导出，不写库；导出数组按契约显式排序，`--out` 原子落盘；真 PG 对照用例见 [B8 node export 测试](../packages/ops/tools/tests/b8-pg-node-export.spec.ts)（离线单测不代替真 PG 验收）。 |
 | `node import` | 已接入（W1-T4b）；单事务锁树、写 `ngram`、环检与原子选择。 |
-| `node search` | 仍返回 rc2；SQLite FTS 查询尚未接入 PG 搜索，待 W4。 |
+| `node search` | 已接入（W4）：`nodes.ngram_tsv`（官方迁移生成列）逐 token `ts_rank_cd` 查询，命中聚合与排序（hits → boost → rank）及 `{key,name,tier,matched,title_matched}` 投影与 SQLite 一致；只读，不写派生计数。 |
 | `node timeline` | 已接入（W1-T5）；按 `ts DESC, seq DESC NULLS LAST, id DESC` 只读投影当前树节点事件，不写库。 |
 
 拒绝不会回落到 SQLite。`node search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。

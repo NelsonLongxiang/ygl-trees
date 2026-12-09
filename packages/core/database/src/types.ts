@@ -48,6 +48,8 @@ export interface Env {
     stats(): Promise<Record<string, number>>;
     kbGet(id: string): Promise<any | null>;
     kbList(scope?: string): Promise<any[]>;
+    /** #176 W4: PG tsvector search over kb_notes.ngram_tsv (SQLite delegates to the sync FTS5 face). */
+    kbSearch(q: string, limit?: number, scope?: string, includeRetired?: boolean): Promise<any[]>;
     configValue(key: string, fallback: string): Promise<string>;
     metaGet(key: string): Promise<string>;
     query(sql: string, params?: unknown[]): Promise<any[]>;

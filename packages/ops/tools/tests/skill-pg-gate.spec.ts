@@ -10,22 +10,22 @@ const ROOT = resolve(__dirname, "../../../..");
 const bin = () => readFileSync(resolve(ROOT, "apps/cli/src/bin.ts"), "utf8");
 
 describe("#176 W1-S1 PG gate contract", () => {
-  it("PG_SKILL allows exactly list and show", () => {
+  it("PG_SKILL allows exactly list, show and match (W4)", () => {
     const s = bin();
     const m = s.match(/const PG_SKILL = group === "skill" && \[([^\]]*)\]/);
     expect(m, "PG_SKILL predicate missing").toBeTruthy();
     const allowed = m![1].split(",").map((x) => x.trim().replace(/"/g, "")).filter(Boolean).sort();
-    expect(allowed).toEqual(["list", "show"]);
+    expect(allowed).toEqual(["list", "match", "show"]);
   });
 
   it("PG_SKILL is wired into PG_BUSINESS", () => {
     expect(bin()).toMatch(/PG_BUSINESS = [^;]*PG_SKILL/);
   });
 
-  it("the refusal text names skill list/show and keeps match and writes out", () => {
+  it("the refusal text names skill list/show/match and keeps writes out", () => {
     const s = bin();
     const line = s.split("\n").find((l) => l.includes("PG mode (YGL_DB_URL=")) || "";
-    expect(line).toContain("no add/import/rm/enable/disable/link/match");
+    expect(line).toContain("skill list/show/match (no add/import/rm/enable/disable/link)");
   });
 
   it("skill list/show take the PG branch through asyncStore, not the SQLite store", () => {
@@ -41,8 +41,9 @@ describe("#176 W1-S1 PG gate contract", () => {
     expect(s).toContain('SELECT * FROM skills WHERE name=? OR id=?');
     expect(s).toContain('FROM skill_refs WHERE skill_id=?');
     expect(s).toContain('FROM relations WHERE src_type=\'skill\' AND src_id=? AND rel=\'promoted-with\'');
-    // match 仍是纯委托（W4 才做 tsvector）
-    expect(s).toMatch(/async skillMatch\(q: string, limit\?: number, includeRetired\?: boolean\): Promise<Row\[]> \{ this\.guard\(\); return this\.sync!\.skillMatch/);
+    // W4: match 走 PG tsvector 面（pgSkillMatch）；SQLite 仍委托同步 FTS5。
+    expect(s).toContain("pgSkillMatch");
+    expect(s).toMatch(/async skillMatch\(q: string, limit\?: number, includeRetired = false\): Promise<Row\[]> \{[\s\S]*?if \(this\.adb\.dialect === "pg"\) return this\.pgSkillMatch/);
   });
 });
 
@@ -141,6 +142,6 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
       expect(seen.length).toBeGreaterThan(0);
       expect(seen.some((q) => q.includes("$1"))).toBe(true);
       expect(seen.some((q) => q.includes("?"))).toBe(false);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } catch (e) { throw e; } finally { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows AV/lock races: leave the tmp dir, do not mask the assertions */ } }
   });
 });
