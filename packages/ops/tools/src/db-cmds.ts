@@ -830,6 +830,45 @@ const DB_USAGE =
  * schema (the b8/T4a materialize precedent), then rebuilds the dump with the
  * same builder the SQLite path uses — one dump shape, one replay contract.
  */
+export interface PgDumpGap { table: string; reason: string }
+
+/**
+ * #176 W2-S1: materialize the PG mirror into the in-memory SQLite that carries
+ * the authoritative schema. Exported so the mirror-gap path is testable without
+ * a live PG (a fake `q` that throws for one table must still produce a dump with
+ * that table recorded as absent and every other table written).
+ */
+export async function materializePgMirror(
+  q: { all: (sql: string, params?: unknown[]) => Promise<any[]> },
+  mem: any,
+  dataTables: string[],
+  skip: Set<string>,
+): Promise<{ counts: string[]; absent: string[]; gaps: PgDumpGap[] }> {
+  const counts: string[] = [];
+  const absent: string[] = [];
+  const gaps: PgDumpGap[] = [];
+  for (const t of dataTables) {
+    if (skip.has(t)) { counts.push(`${t}:skipped`); continue; }
+    const cols = (mem.all(`PRAGMA table_info(${t})`) as any[]).map((c) => String(c.name));
+    let rows: any[];
+    try {
+      rows = await q.all(`SELECT ${cols.map((c) => `"${c}"`).join(", ")} FROM ${t}`);
+    } catch (e: any) {
+      // The mirror may not carry every table/column a schema version has —
+      // say so per table instead of failing the whole dump.
+      gaps.push({ table: t, reason: String(e?.message || e).slice(0, 120) });
+      absent.push(t);
+      counts.push(`${t}:absent`);
+      continue;
+    }
+    if (!rows.length) { counts.push(`${t}:0`); continue; }
+    const st = mem.db.prepare(`INSERT OR REPLACE INTO ${t}(${cols.map((c) => `"${c}"`).join(",")}) VALUES(${cols.map(() => "?").join(",")})`);
+    for (const r of rows) st.run(cols.map((c) => (r[c] === undefined ? null : r[c])));
+    counts.push(`${t}:${rows.length}`);
+  }
+  return { counts, absent, gaps };
+}
+
 async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, skip: Set<string>): Promise<number> {
   const { PgAsyncDb } = await import("../../../core/database/src/asyncdb");
   const { DB } = await import("../../../core/database/src/db");
@@ -845,30 +884,8 @@ async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, ski
       "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings", "command_receipts",
       "verifier_packs", "verifier_instances", "verifier_runs", "verifier_leases", "verifier_op_receipts",
     ];
-    const FTS_TABLES = ["skills_fts", "sources_fts", "evidence_fts", "kb_fts", "nodes_fts"];
-    const counts: string[] = [];
-    const warnings: string[] = [];
-    await pg.readSnapshot(async (q) => {
-      for (const t of dataTables) {
-        if (skip.has(t)) { counts.push(`${t}:skipped`); continue; }
-        const cols = (mem.all(`PRAGMA table_info(${t})`) as any[]).map((c) => String(c.name));
-        let rows: any[];
-        try {
-          rows = await q.all(`SELECT ${cols.map((c) => `"${c}"`).join(", ")} FROM ${t}`);
-        } catch (e: any) {
-          // The mirror may not carry every table/column a schema version has —
-          // say so per table instead of failing the whole dump.
-          warnings.push(`${t}: ${String(e?.message || e).slice(0, 80)}`);
-          counts.push(`${t}:absent`);
-          continue;
-        }
-        if (!rows.length) { counts.push(`${t}:0`); continue; }
-        const st = mem.db.prepare(`INSERT OR REPLACE INTO ${t}(${cols.map((c) => `"${c}"`).join(",")}) VALUES(${cols.map(() => "?").join(",")})`);
-        for (const r of rows) st.run(cols.map((c) => (r[c] === undefined ? null : r[c])));
-        counts.push(`${t}:${rows.length}`);
-      }
-    });
-    for (const w of warnings) warn(ctx, `export: PG mirror gap — ${w}`);
+    const result = await pg.readSnapshot((q) => materializePgMirror(q, mem, dataTables, skip));
+    for (const g of result.gaps) warn(ctx, `export: PG mirror gap — ${g.table}: ${g.reason}`);
     const lines = buildDumpLines(mem, lean, [
       "-- ygl-trees full dump (materialized from the PG mirror)",
       "-- source: " + redactPgUrl(pgTarget),
@@ -877,8 +894,15 @@ async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, ski
     ]);
     const { writeFileAtomic } = require("@deepseek-ai/dsh-atomic-write");
     return writeFileAtomic(dest, lines.join("\n") + "\n", {} as any).then((): number => {
-      ack(ctx, { path: dest, bytes: fs.statSync(dest).size, tables: dataTables.length - skip.size, source: "pg-mirror" }, `dumped to ${dest}`);
-      if (!ctx.json) out(ctx, paint(C.dim, `  ${counts.join("  ")}`, ctx.color));
+      ack(ctx, {
+        path: dest,
+        bytes: fs.statSync(dest).size,
+        tables: dataTables.length - skip.size,
+        source: "pg-mirror",
+        absent: result.absent,
+        gaps: result.gaps,
+      }, `dumped to ${dest}`);
+      if (!ctx.json) out(ctx, paint(C.dim, `  ${result.counts.join("  ")}`, ctx.color));
       return 0;
     });
   } finally {
