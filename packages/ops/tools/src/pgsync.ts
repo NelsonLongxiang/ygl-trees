@@ -266,6 +266,13 @@ export interface MigrateResult {
   fulltext: "tsvector+GIN" | "ngram-only(pg<12)";
 }
 
+/** #464 review 7585447496: stats are diagnostic-only. A post-commit stats
+ *  failure degrades to this note on constraints.diag — the import already
+ *  committed and the CLI must still report success. */
+export interface MigrateDiag {
+  error: string;
+}
+
 /** Post-commit catalog statistics for a finished migration. Computed in a
  *  follow-up query batch: a failure here cannot roll back the committed
  *  import, so callers report the error without claiming data loss (review
@@ -410,10 +417,16 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
         [uvM, new Date().toISOString(), `one-time full-fidelity graduation from sqlite v${uvM}`]
       );
       await client.query("COMMIT");
-      // #464 review: catalog statistics are diagnostic-only and run AFTER the
-      // commit — inside the transaction they could abort a fully applied
-      // import; outside it they can no longer claim data loss.
-      const constraints = await constraintCounts(client);
+      // #464 review 7584641713: catalog statistics are diagnostic-only and run
+      // AFTER the commit; #464 review 7585447496: a stats failure after COMMIT
+      // must NOT turn a committed import into a reported failure — degrade to
+      // a diagnostics note and keep the success receipt.
+      let constraints: MigrateResult["constraints"];
+      try {
+        constraints = await constraintCounts(client);
+      } catch (e: any) {
+        constraints = { fk: -1, unique: -1, diag: `catalog stats unavailable after commit: ${String(e?.message || e)}` } as any;
+      }
       return { tables: result, server_version: ver, constraints, fulltext };
     } catch (e) {
       await client.query("ROLLBACK").catch(() => undefined);

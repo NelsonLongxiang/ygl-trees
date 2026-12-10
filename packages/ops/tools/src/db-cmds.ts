@@ -635,7 +635,11 @@ ${cl.text}
         }
         // Migrate an empty target using the existing non-destructive path.
         const result = await migrateToPg(replay, env.pgUrl!);
-        ack(ctx, { path: src, tables: result.tables, server_version: result.server_version, fulltext: result.fulltext }, `restored ${src} to PG`);
+        // #464 review 7585447496: post-commit diagnostics travel with the
+        // success receipt — the import itself has committed.
+        const diag = (result.constraints as { diag?: string }).diag;
+        const extra = diag ? { diagnostics: diag } : {};
+        ack(ctx, { path: src, tables: result.tables, server_version: result.server_version, fulltext: result.fulltext, ...extra }, `restored ${src} to PG`);
         return 0;
       } finally {
         replay.close();

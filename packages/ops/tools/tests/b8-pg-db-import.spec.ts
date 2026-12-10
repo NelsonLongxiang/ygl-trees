@@ -67,6 +67,35 @@ describe.skipIf(!adminUrl)("B8 real PG db import (W2-S2, isolated database)", ()
     try { await admin.end(); } catch { /* */ }
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* */ }
   });
+  it("#464 review 7585447496: a post-commit stats failure keeps rc0 and reports diagnostics instead of failing the import", async () => {
+    expect(cli(["db", "init"]).rc).toBe(0);
+    expect(cli(["project", "new", "p-diag"]).rc).toBe(0);
+    const dumpSq = join(dir, "diag.sql");
+    expect(cli(["db", "export", dumpSq]).rc).toBe(0);
+    const target2 = new URL(target);
+    const dbName2 = "w2_db_import_diag_" + Math.random().toString(36).slice(2, 8);
+    await admin.query("CREATE DATABASE " + dbName2);
+    target2.pathname = "/" + dbName2;
+    try {
+      // Fault injection: break the information_schema stats reads after COMMIT.
+      await admin.query("REVOKE SELECT ON information_schema.table_constraints FROM PUBLIC");
+      const imp = cli(["db", "import", dumpSq], { YGL_DB_URL: target2.toString() });
+      await admin.query("GRANT SELECT ON information_schema.table_constraints TO PUBLIC");
+      const body = JSON.parse(imp.out) as { diagnostics?: string; tables: Array<{ table: string; rows: number }> };
+      expect(imp.rc, imp.text).toBe(0); // committed import must keep its success receipt
+      expect(body.tables.some((t) => t.table === "projects" && t.rows === 1)).toBe(true);
+      expect(body.diagnostics).toMatch(/catalog stats unavailable after commit/);
+      // Fresh connection still sees the imported data — nothing was lost.
+      const c = new Client({ connectionString: target2.toString() });
+      await c.connect();
+      const n = (await c.query("SELECT count(*)::int n FROM projects")).rows[0].n;
+      await c.end();
+      expect(n).toBe(1);
+    } finally {
+      await admin.query("DROP DATABASE IF EXISTS " + dbName2).catch(() => undefined);
+    }
+  });
+
   it("db import on PG-direct: rc0, restores the dump, and export→import→export round-trips the row sets", async () => {
     expect(cli(["db", "init"]).rc).toBe(0);
     expect(cli(["project", "new", "p-s2"]).rc).toBe(0);
