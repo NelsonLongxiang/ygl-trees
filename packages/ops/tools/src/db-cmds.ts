@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { Env, lastFlagOf } from "../../../core/database/src/types";
 import { redactPgUrl } from "../../../core/database/src/asyncdb";
 import { emitJson, ok, bad, warn, out, head, table, paint, C, show, ack } from "../../../core/text/src/fmt";
-import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION } from "../../../core/database/src/db";
+import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION, DB } from "../../../core/database/src/db";
 import { syncToPg, migrateToPg, upgradePgSchema, PgUpgradeError } from "./pgsync";
 import { ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure } from "../../../core/database/src/pg-workspace";
 import { exportableRows } from "./config";
@@ -614,6 +614,33 @@ ${cl.text}
         return 0;
       });
     }
+    case "import": {
+      if (!pgMode) {
+        bad(ctx, `unknown db action: ${action}`);
+        if (!ctx.json) out(ctx, paint(C.dim, DB_USAGE, ctx.color));
+        return 2;
+      }
+      const src = rest[0];
+      if (rest.length !== 1 || args.flags.fresh !== undefined) {
+        bad(ctx, "usage: db import <file.sql> (PG-direct, empty target)");
+        return 2;
+      }
+      const replay = new DB(":memory:");
+      try {
+        try {
+          replayDumpInto(new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(src)), replay);
+        } catch {
+          bad(ctx, "db import requires a complete, readable ygl-trees SQL dump matching this version's schema");
+          return 2;
+        }
+        // Migrate an empty target using the existing non-destructive path.
+        const result = await migrateToPg(replay, env.pgUrl!);
+        ack(ctx, { path: src, tables: result.tables, server_version: result.server_version, fulltext: result.fulltext }, `restored ${src} to PG`);
+        return 0;
+      } finally {
+        replay.close();
+      }
+    }
     case "reset": {
       db.close();
       for (const suffix of ["", "-wal", "-shm"]) {
@@ -819,7 +846,7 @@ ${cl.text}
 }
 
 const DB_USAGE =
-  "  db: init | stats | path | unlock | snapshot | export <file.sql> [--lean] | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | bind-pg [--read-only] (PG: YGL_DB_URL) | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
+  "  db: init | stats | path | unlock | snapshot | export <file.sql> [--lean] | import <file.sql> (PG) | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | bind-pg [--read-only] (PG: YGL_DB_URL) | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
 
 
 /**
@@ -910,6 +937,72 @@ async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, ski
     try { await pg.close(); } catch { /* a failed PG close must not mask the dump */ }
   }
 }
+
+// Only the data statements emitted by db export can reach SQLite's parser.
+// The surrounding schema comes from this executable, including on PG restores.
+const DUMP_INSERT = /^INSERT OR REPLACE INTO (\w+)\((\w+(?:,\w+)*)\) VALUES\((.*)\)$/s;
+const DUMP_VALUE = /NULL|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[^']*'')*[^']*'/y;
+
+function dumpValues(text: string): Array<string | null> {
+  const values: Array<string | null> = [];
+  let offset = 0;
+  for (;;) {
+    DUMP_VALUE.lastIndex = offset;
+    const match = DUMP_VALUE.exec(text);
+    if (!match) throw new Error("expected a dump literal");
+    const value = match[0];
+    values.push(value === "NULL" ? null : value.startsWith("'") ? value.slice(1, -1).replace(/''/g, "'") : value);
+    if (DUMP_VALUE.lastIndex === text.length) return values;
+    if (text[DUMP_VALUE.lastIndex] !== ",") throw new Error("expected a dump separator");
+    offset = DUMP_VALUE.lastIndex + 1;
+  }
+}
+
+export function replayDumpInto(sql: string, db: DB): void {
+  const body = /^-- ygl-trees full dump[^\r\n]*\r?\n(?:-- [^\r\n]*\r?\n)*PRAGMA foreign_keys=OFF;/.exec(sql);
+  if (!body || sql.includes("\0")) throw new Error("invalid dump header");
+  const schema = new Map<string, { name: string; type: string }>();
+  const shadows = new Set(db.all("PRAGMA table_list").filter(r => r.type === "shadow").map(r => r.name));
+  for (const r of db.all("SELECT name, type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")) {
+    if (!shadows.has(r.name)) schema.set(r.sql, { name: r.name, type: r.type });
+  }
+  const expectedTables = new Set([...schema.values()].filter(r => r.type === "table").map(r => r.name));
+  const declaredTables = new Set<string>();
+  // Separate statements on unquoted semicolons. Doubled quotes escape literal quotes.
+  const token = /'(?:[^']|'')*'|"(?:[^"]|"")*"|[^'";]+|;/gy;
+  let start = body[0].length;
+  let ended = false;
+  token.lastIndex = start;
+  db.run("PRAGMA foreign_keys=OFF");
+  for (let match = token.exec(sql); match; match = token.exec(sql)) {
+    if (match[0] !== ";") continue;
+    const statement = sql.slice(start, match.index).trim();
+    start = token.lastIndex;
+    if (statement === "PRAGMA foreign_keys=ON") {
+      ended = true;
+      break;
+    }
+    const entry = schema.get(statement.replace(/\r\n/g, "\n"));
+    if (entry) {
+      if (entry.type === "table") declaredTables.add(entry.name);
+      continue;
+    }
+    const row = DUMP_INSERT.exec(statement);
+    if (!row || !declaredTables.has(row[1])) throw new Error("unsupported dump statement");
+    const columns = row[2].split(",");
+    const values = dumpValues(row[3]);
+    if (columns.length !== values.length) throw new Error("invalid dump row width");
+    db.run(`INSERT OR REPLACE INTO "${row[1]}" (${columns.map(c => `"${c}"`).join(",")}) VALUES (${values.map(() => "?").join(",")})`, values);
+  }
+  if (!ended || sql.slice(start).trim() || declaredTables.size !== expectedTables.size) {
+    throw new Error("incomplete dump");
+  }
+  if (db.all("PRAGMA foreign_key_check").length) throw new Error("invalid dump references");
+  db.run("PRAGMA foreign_keys=ON");
+  // A restore creates its own target binding and verifier registry identity.
+  db.run("DELETE FROM meta WHERE key IN ('backend_binding', 'verifier.registry_id', 'verifier.registry_incarnation')");
+}
+
 
 /** Shared dump builder: DDL from sqlite_master (FTS5 shadow rules apply),
  *  then the data tables in FK order, then the FTS data backfill. Reads the

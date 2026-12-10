@@ -29,7 +29,7 @@ describe("W2-S1: db export passes the PG-direct entry gate", () => {
     expect(r.text).toMatch(/connect|ECONNREFUSED|export/i);
   });
   it("a genuinely-SQLite-only db face still refuses with the gate line (the gate itself is intact)", () => {
-    const r = run(["db", "import", join(ROOT, "tmp", "nope.sql")], { YGL_DB_URL: "postgresql://gate:test@127.0.0.1:1/none" });
+    const r = run(["db", "snapshot"], { YGL_DB_URL: "postgresql://gate:test@127.0.0.1:1/none" });
     expect(r.text).toContain(GATE);
     expect(r.rc).toBe(2);
   });
