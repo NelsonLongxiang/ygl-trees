@@ -148,6 +148,30 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 
 拒绝不会回落到 SQLite。`node search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。
 
+
+## B-verifier：验证器实例的 PG 边界（2026-12-10 成文，#205 S4 后）
+
+`verify instance`/`verify pack`/`verify run` 的单机（SQLite）与中央 PG 能力边界，此前只散在错误文案里，这里写成正式约束：
+
+### 绑定登记约束（单机与 PG 同规则）
+
+- **默认必须已登记**：`verify instance create` 默认要求包已在 `verify pack register` 登记且未退役（#440，[#441](https://github.com/NelsonLongxiang/ygl-trees/pull/441)）；未登记即拒（rc=1，错误文案指路 register 或逃生门）。
+- **显式逃生门**：`--allow-unregistered` 只放行「未登记」这一种情形（已退役仍拒），且创建成功后人类输出带黄字警告、行内记 `unregistered_allowed: true`——可审计，不是静默放行。
+- **签名强化面仍显式**：`--require-registered-pack` 是在默认登记校验之上再加活钥验签的强化路径（需 `--keys` 或 `--allow-unsigned`）；与 `--allow-unregistered` 互斥。
+- **巡检点名**：`verify instance patrol` 会列出「活跃但包未登记或已退役」的实例（#440）；未登记不再是不可见状态。
+- 登记表本身（`verifier_packs`，schema v19）：不可变 `name@version`、Ed25519、spec-pin；`resolve --expect-manifest/--expect-engine/--expect-spec` fail-closed。SQLite 与 PG 双面同规则。
+
+### 租约：单机不提供
+
+- **`verify lease claim|renew|release|receipt|accept|publish` 需要中央 PG（`YGL_DB_URL`）；SQLite 明确拒绝发放 S2 租约**（`apps/cli/src/bin.ts`：`verify lease requires central PG (YGL_DB_URL) — SQLite does not grant S2 leases (#205 D1)`）。「谁在跑、租约归谁」在单机 SQLite 上没有权威面；运行登记（`verifier_runs`）单机可写可查，但租约围栏（`lease_generation`/`attempt_id` 防陈旧回交）只在 PG 上成立。
+- 这不是能力缺口待补，是**成文的单机边界**（#205 D1）；需要租约语义就接中央 PG。
+
+### 运行历史查询（单机可答）
+
+- `verify instance runs <id>|--all`（[#459](https://github.com/NelsonLongxiang/ygl-trees/pull/459)，只读 SELECT，`--since/--until/--spec/--verdict/--limit`）在 SQLite 与 PG 上同形状可答，不必开 PG、不必手写 SQL。
+
+对应真 PG 对照用例：[B8 verifier packs](../packages/ops/tools/tests/b8-pg-verifier-packs.spec.ts) / [leases](../packages/ops/tools/tests/b8-pg-verifier-leases.spec.ts)（离线单测不代替真 PG 验收）。
+
 ## B4 并发语义（2026-10-25 成文）
 
 | 面 | 规则 |
