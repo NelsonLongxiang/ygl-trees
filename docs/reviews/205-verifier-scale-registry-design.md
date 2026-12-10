@@ -31,7 +31,7 @@ kind: 设计
 | S1 桥接 | **已合** | issue #207；legacy-repo 适配器（现有 `latest.json` → 运行记录）、舰队聚合双读 |
 | S2 执行者 | **部分落地（两片已合）** | #349（S2 第一刀：schema v17、中央 PG 租约围栏与操作回执）、#365（S2 Slice 2：证据暂存、原子 PG 回交）；**缺**：`verify run --instance` 端到端封装（#365 正文「left for S2 Slice 3」、#367 列为 out of scope，后续无对应 PR；#205 该项仍未勾选） |
 | S3 生命周期 | **已合（两片）** | #366（S3 Slice 1：只读巡检、配额审计、保留集规划）、#367（S3 Slice 2：7 态状态机迁移、负责人配额强制、保留集回收） |
-| S4 包接入 | **已合（五片）；拒收需显式开启** | #368（Slice 1：包 linter 与签名校验）、#376（Slice 2：schema v19 `verifier_packs`）、#379（Slice 3：包登记表 CLI 与绑定实例创建）、#390（Slice 4：`verify pack resolve` 与 `--expect-spec`）、#392（Slice 5：回交时的 pack-pin 强制）。**注意**：`create` 与 `lease accept` 的「未登记/未签名包拒收」走 `--require-registered-pack`，默认不开启——不带开关时仍接受未登记的包（#379 正文「Preserves backward compatibility when omitted」；源码 `verify-instance.ts:549` 仅在该开关下走登记校验路径） |
+| S4 包接入 | **已合（五片 + #440 默认收口）** | #368（Slice 1：包 linter 与签名校验）、#376（Slice 2：schema v19 `verifier_packs`）、#379（Slice 3：包登记表 CLI 与绑定实例创建）、#390（Slice 4：`verify pack resolve` 与 `--expect-spec`）、#392（Slice 5：回交时的 pack-pin 强制）；**#440（[#441](https://github.com/NelsonLongxiang/ygl-trees/pull/441)，2026-12-08 合入）把默认翻转为「必须已登记且未退役」**：`create` 不带开关即拒未登记包（指路 register 或 `--allow-unregistered` 逃生门，放行时黄字警告 + 行记 `unregistered_allowed`），`patrol` 点名「活跃但未登记/已退役」实例；`--require-registered-pack` 退化为加验活钥签名的强化路径（与逃生门互斥）。历史注：本行旧文写「拒收需显式开启/默认不开启」，系 #379 时的向后兼容，已不成立 |
 | S5 收仓 | **进行中（四切片已合）** | Slice 1 #402 `list --kind`（legacy 清点）→ Slice 2 #409 `rebind` → Slice 3 #413 `cutover-check` → Slice 4 #416 `fleet`（只读 M-criteria 聚合，`--strict` 判 PASS/FAIL） |
 
 schema 版本随各期推进：S0 起于 v13，S2 第一刀（#349）升到 v17，S4 Slice 2（#376）升到 v19；`SCHEMA_VERSION` 现为 19——不是 S0 交付了 v19。
