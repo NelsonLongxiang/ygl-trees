@@ -1,0 +1,48 @@
+{
+  "contract_version": "1.2",
+  "spec_version": 1,
+  "verifier": {
+    "engine_version": "0.1.0",
+    "corpus_version": "1.2"
+  },
+  "as_of": "2026-10-19T00:00:00.000Z",
+  "attachments": [],
+  "sealed": {
+    "review": false
+  },
+  "units": [],
+  "spec_id": "spec_asof_string_form",
+  "vu": [
+    {
+      "id": "V1",
+      "role": "assert",
+      "severity": "S1",
+      "title": "纯字符串 as_of 被规范化成 snapshot ref 后执行",
+      "source_clause": "冻结 spec 允许 as_of 为纯字符串",
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "rows",
+          "select": [
+            "id"
+          ],
+          "where": {
+            "col": "kind",
+            "op": "=",
+            "value": "甲类"
+          }
+        },
+        "against": {
+          "from": "expected_hits",
+          "col": "n",
+          "agg": "count"
+        },
+        "op": "=="
+      },
+      "expected_from": {
+        "quote": "冻结 spec 允许 as_of 为纯字符串",
+        "locator": "corpus/asof-string-form"
+      }
+    }
+  ]
+}
