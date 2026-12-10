@@ -603,7 +603,8 @@ export async function main(argv: string[]): Promise<number> {
     }
   }
   // verify self-check is corpus-driven and does not initialize a PG or SQLite business workspace.
-  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade", "bind-pg"]);
+  // #176 W2-S1: db export reads the PG mirror read-only and replays into sqlite3.
+  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade", "bind-pg", "export"]);
   const PG_RESEARCH = group === "research" && ((["source", "evidence", "claim"].includes(action || "") && ["add", "list", "show"].includes(args._[2] || "")) || (action === "query" && ["add", "attach", "list", "done"].includes(args._[2] || "")) || (action === "claim" && ["link", "unlink", "resolve", "unresolve", "rescope"].includes(args._[2] || "")) || (["source", "evidence"].includes(action || "") && args._[2] === "rm"));
   // #176 W1-T1: techtree on PG — tree new/list/show/use, node add/list/show (bare `node` = list).
   // #176 W1-T2: + structure — node link/unlink/rm/move/index/validate.

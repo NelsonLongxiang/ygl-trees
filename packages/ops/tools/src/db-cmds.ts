@@ -545,6 +545,11 @@ ${cl.text}
       // rebuilt by `node index`; their DDL still ships).
       const lean = args.flags.lean === true || args.flags.lean === "true";
       const skip = lean ? new Set(["node_closure", "node_index"]) : new Set<string>();
+      // #176 W2-S1: PG-direct export — materialize the PG mirror into an
+      // in-memory SQLite with the authoritative schema, then reuse the same
+      // dump builder, so the artifact replays into sqlite3 exactly like a
+      // SQLite-side dump (b8/T4a materialize precedent).
+      if (pgMode) return exportPgDump(env, ctx, dest, lean, skip);
       // Order respects FK dependencies so the dump replays into a fresh db.
       const dataTables = [
         "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
@@ -815,6 +820,143 @@ ${cl.text}
 
 const DB_USAGE =
   "  db: init | stats | path | unlock | snapshot | export <file.sql> [--lean] | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | bind-pg [--read-only] (PG: YGL_DB_URL) | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
+
+
+/**
+ * #176 W2-S1: PG-direct `db export`. The PG face of this repo is a one-way
+ * mirror of the SQLite library, so an export from PG is honest only if the
+ * artifact replays into sqlite3 exactly like a SQLite-side dump. This
+ * materializes the mirror into an in-memory SQLite carrying the authoritative
+ * schema (the b8/T4a materialize precedent), then rebuilds the dump with the
+ * same builder the SQLite path uses — one dump shape, one replay contract.
+ */
+export interface PgDumpGap { table: string; reason: string }
+
+/**
+ * #176 W2-S1: materialize the PG mirror into the in-memory SQLite that carries
+ * the authoritative schema. Exported so the mirror-gap path is testable without
+ * a live PG (a fake `q` that throws for one table must still produce a dump with
+ * that table recorded as absent and every other table written).
+ */
+export async function materializePgMirror(
+  q: { all: (sql: string, params?: unknown[]) => Promise<any[]> },
+  mem: any,
+  dataTables: string[],
+  skip: Set<string>,
+): Promise<{ counts: string[]; absent: string[]; gaps: PgDumpGap[] }> {
+  const counts: string[] = [];
+  const absent: string[] = [];
+  const gaps: PgDumpGap[] = [];
+  for (const t of dataTables) {
+    if (skip.has(t)) { counts.push(`${t}:skipped`); continue; }
+    const cols = (mem.all(`PRAGMA table_info(${t})`) as any[]).map((c) => String(c.name));
+    let rows: any[];
+    try {
+      rows = await q.all(`SELECT ${cols.map((c) => `"${c}"`).join(", ")} FROM ${t}`);
+    } catch (e: any) {
+      // The mirror may not carry every table/column a schema version has —
+      // say so per table instead of failing the whole dump.
+      gaps.push({ table: t, reason: String(e?.message || e).slice(0, 120) });
+      absent.push(t);
+      counts.push(`${t}:absent`);
+      continue;
+    }
+    if (!rows.length) { counts.push(`${t}:0`); continue; }
+    const st = mem.db.prepare(`INSERT OR REPLACE INTO ${t}(${cols.map((c) => `"${c}"`).join(",")}) VALUES(${cols.map(() => "?").join(",")})`);
+    for (const r of rows) st.run(cols.map((c) => (r[c] === undefined ? null : r[c])));
+    counts.push(`${t}:${rows.length}`);
+  }
+  return { counts, absent, gaps };
+}
+
+async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, skip: Set<string>): Promise<number> {
+  const { PgAsyncDb } = await import("../../../core/database/src/asyncdb");
+  const { DB } = await import("../../../core/database/src/db");
+  const pgTarget = String(process.env.YGL_DB_URL || "");
+  const pg = new PgAsyncDb(pgTarget);
+  const mem = new DB(":memory:"); // authoritative schema via the same migrate path as db init
+  try {
+    mem.run("PRAGMA foreign_keys=OFF");
+    const dataTables = [
+      "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
+      "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
+      "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
+      "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings", "command_receipts",
+      "verifier_packs", "verifier_instances", "verifier_runs", "verifier_leases", "verifier_op_receipts",
+    ];
+    const result = await pg.readSnapshot((q) => materializePgMirror(q, mem, dataTables, skip));
+    for (const g of result.gaps) warn(ctx, `export: PG mirror gap — ${g.table}: ${g.reason}`);
+    const lines = buildDumpLines(mem, lean, [
+      "-- ygl-trees full dump (materialized from the PG mirror)",
+      "-- source: " + redactPgUrl(pgTarget),
+      "-- replay: sqlite3 new.db < dump.sql   (foreign_keys toggled below)",
+      "PRAGMA foreign_keys=OFF;",
+    ]);
+    const { writeFileAtomic } = require("@deepseek-ai/dsh-atomic-write");
+    return writeFileAtomic(dest, lines.join("\n") + "\n", {} as any).then((): number => {
+      ack(ctx, {
+        path: dest,
+        bytes: fs.statSync(dest).size,
+        tables: dataTables.length - skip.size,
+        source: "pg-mirror",
+        absent: result.absent,
+        gaps: result.gaps,
+      }, `dumped to ${dest}`);
+      if (!ctx.json) out(ctx, paint(C.dim, `  ${result.counts.join("  ")}`, ctx.color));
+      return 0;
+    });
+  } finally {
+    try { mem.close(); } catch { /* the dump is already written; mem is scratch */ }
+    try { await pg.close(); } catch { /* a failed PG close must not mask the dump */ }
+  }
+}
+
+/** Shared dump builder: DDL from sqlite_master (FTS5 shadow rules apply),
+ *  then the data tables in FK order, then the FTS data backfill. Reads the
+ *  database it is given — SQLite path passes the open workspace, PG path the
+ *  materialized in-memory copy. */
+function buildDumpLines(db: any, lean: boolean, header: string[]): string[] {
+  const skip = lean ? new Set(["node_closure", "node_index"]) : new Set<string>();
+  const dataTables = [
+    "meta", "config", "skills", "skill_refs", "projects", "queries", "sources", "query_sources", "evidence",
+    "claims", "claim_evidence", "artifacts", "kb_notes", "kb_links",
+    "trees", "nodes", "node_edges", "node_closure", "node_conditions", "node_state", "node_index",
+    "relations", "jobs", "runs", "events", "schema_migrations", "patrol_checks", "patrol_findings", "command_receipts",
+    "verifier_packs", "verifier_instances", "verifier_runs", "verifier_leases", "verifier_op_receipts",
+  ];
+  const lines = [...header];
+  const FTS_TABLES = ["skills_fts", "sources_fts", "evidence_fts", "kb_fts", "nodes_fts"];
+  const isShadow = (n: string) => FTS_TABLES.some((f) => n !== f && n.startsWith(f + "_"));
+  const ftsDdl: string[] = [];
+  for (const r of db.all("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")) {
+    if (isShadow(r.name)) continue;
+    if ((FTS_TABLES as string[]).includes(r.name)) { ftsDdl.push(r.sql + ";"); continue; }
+    lines.push(r.sql + ";");
+  }
+  const counts: string[] = [];
+  for (const t of dataTables) {
+    if (skip.has(t)) { counts.push(`${t}:skipped`); continue; }
+    const rows = exportableRows(db, t);
+    for (const r of rows) {
+      const cols = Object.keys(r);
+      const vals = cols.map((c) => sqlLit(r[c])).join(",");
+      lines.push(`INSERT OR REPLACE INTO ${t}(${cols.join(",")}) VALUES(${vals});`);
+    }
+    counts.push(`${t}:${rows.length}`);
+  }
+  lines.push(...ftsDdl);
+  for (const t of FTS_TABLES) {
+    const rows = db.all(`SELECT * FROM ${t}`);
+    for (const r of rows) {
+      const cols = Object.keys(r);
+      const vals = cols.map((c) => sqlLit(r[c])).join(",");
+      lines.push(`INSERT OR REPLACE INTO ${t}(${cols.join(",")}) VALUES(${vals});`);
+    }
+    counts.push(`${t}:${rows.length}`);
+  }
+  lines.push("PRAGMA foreign_keys=ON;");
+  return lines;
+}
 
 function sqlLit(v: any): string {
   if (v === null || v === undefined) return "NULL";

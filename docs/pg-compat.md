@@ -181,3 +181,14 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | job tick 单执行 | PG：`pg_try_advisory_lock(hashtext('ygl:job-tick'))` 会话级非阻塞锁（`advisory-lock.ts`）；SQLite：单机文件写锁串行化，无跨机面 |
 | 会话选择 | PG 业务命令必须带 `YGL_SESSION` 或 `DSH_SESSION_ID`；缺失即 rc2，不落全局键。`project use` 仅更新 `current_project@<session>` 并返回 prior；`--global` 明确拒绝 |
 | 并发验收 | N 进程同内容并发写 → 恰好一行 + 其余 duplicate:true rc0（`b4-upsert.spec` 8 进程实证）；双机 tick → 只有一个执行（advisory lock，B6 真库矩阵验证） |
+
+## W2：运维面放行进度（2026-12-10 起，最小片制）
+
+按 [#176](https://github.com/NelsonLongxiang/ygl-trees/issues/176) 自定顺序（W5→W1→W4→**W2**→W3→W6），W2 面按「最小可验收片」逐片放行：
+
+| 片 | 命令 | 状态 | 语义与验收 |
+|---|---|---|---|
+| W2-S1 | `db export <file>` | **已接入（本片）** | PG-direct 下把镜像物化进携带权威 schema 的内存 SQLite（同 [B8/T4a materialize 先例](https://github.com/NelsonLongxiang/ygl-trees/issues/176)），再用与 SQLite 路同一组装形状出 .sql——产物可 `sqlite3 new.db < dump.sql` 回放，逐表行集与 SQLite 侧导出等价（**仅后端溯源行豁免**：`schema_migrations` 整表、`meta.verifier.registry_*` 的登记身份、`events` 中 export 自身那条 `cmd.run`）。只读；`--lean` 同义。真 PG 验收：[B8 db export](../packages/ops/tools/tests/b8-pg-db-export.spec.ts)（缺 `B8_TEST_PG_ADMIN_URL` 即 skip）。 |
+| W2-S2 | `db import <file>` | 未放行 | 写面：回放进 PG 需写路径与事务边界，独立片。 |
+| W2-S3 | `db init` | 未放行 | PG 工作区的引导语义（bind-pg/migrate pg 已覆盖现役路径）。 |
+| W2-S4 | `webui serve/export` | 未放行 | 面大（仪表盘/SSE/快照绑 SQLite Store），收尾片。 |
