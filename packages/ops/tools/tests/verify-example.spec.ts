@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { EXAMPLES_DERIVED_FROM } from "../../../verify/core/src/examples.generated.js";
 
 const REPO = resolve(__dirname, "../../../.."); // tests → tools → ops → packages → repo
 const BIN = resolve(REPO, "dist/bundle/bin.cjs");
@@ -42,7 +43,8 @@ describe.skipIf(!HAS_BIN)("verify example (corpus-derived, 0.110.0)", () => {
   it("projects all seven checker types with a self-declared derivation source", () => {
     const r = jrun(["verify", "example", "--json"]);
     expect(r.rc).toBe(0);
-    expect(r.j._derived_from).toMatch(/^corpus 1\.2 \(173 files, digest 683766f1077bb2c0/);
+    // 语料升版随 freeze 走（1.2→1.3→1.4），钉版改为与生成文件自声明一致，避免每次 bump 都改测试
+    expect(r.j._derived_from).toBe(EXAMPLES_DERIVED_FROM);
     // #79: the payload declares the two faces (spec vu vs prepare candidates).
     expect(String(r.j._shape_note)).toMatch(/SPEC face/);
     expect(String(r.j._shape_note)).toMatch(/PREPARE shape/);
