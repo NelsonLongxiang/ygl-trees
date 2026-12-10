@@ -81,7 +81,10 @@ describe.skipIf(!adminUrl)("B8 real PG db import (W2-S2, isolated database)", ()
     // Import that dump into the empty PG database (W2-S2 itself).
     const imp = cli(["db", "import", dumpSq], { YGL_DB_URL: target });
     expect(imp.rc, imp.text).toBe(0);
-    expect(imp.text).toContain("restored");
+    expect(JSON.parse(imp.out)).toMatchObject({
+      path: dumpSq,
+      tables: expect.arrayContaining([{ table: "projects", rows: 1 }]),
+    });
     // Export back from PG (W2-S1) — the two slices must bite together.
     const dumpPg = join(dir, "pg.sql");
     const re = cli(["db", "export", dumpPg], { YGL_DB_URL: target });
