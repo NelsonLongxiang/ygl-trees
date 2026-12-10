@@ -572,7 +572,7 @@ export async function main(argv: string[]): Promise<number> {
   // SQLite snapshot (the postgres:// refusal above still applies to --db).
   const PG_VERIFY_RUN = group === "verify" && action === "run" && (args.flags as Record<string, unknown>).instance !== undefined;
   if (pgUrl && dbFlagRaw && !PG_VERIFY_RUN) {
-    bad(ctx, `conflicting targets: YGL_DB_URL=${redactPgUrl(pgUrl)} (PG) vs --db ${dbFlagRaw} (SQLite) — pick one (plan D2 fail-closed, no silent precedence)`);
+    bad(ctx, `conflicting targets: YGL_DB_URL is set (PG, ${pgUrl.length} chars) vs --db ${dbFlagRaw} (SQLite) — pick one (plan D2 fail-closed, no silent precedence)`);
     return 2;
   }
   if (group === "db" && action === "bind-pg") {

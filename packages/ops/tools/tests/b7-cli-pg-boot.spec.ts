@@ -396,10 +396,19 @@ describe.skipIf(!HAS_BIN)("#93 B7 PG boot hardening", () => {
   });
 
   it("#93-③(b) env PG + explicit --db sqlite → fail-closed naming both", () => {
-    const r = run(["db", "stats", "--db", "x.db", "--json"], { YGL_DB_URL: "postgres://127.0.0.1:1/ygl" });
+    const secret = "s3cretPW";
+    const r = run(["db", "stats", "--db", "x.db", "--json"], { YGL_DB_URL: `postgres://bob:${secret}@127.0.0.1:1/ygl?passfile=pf` });
     expect(r.rc).toBe(2);
     expect(r.raw).toMatch(/conflicting targets/);
     expect(r.raw).toContain("x.db");
+    // #464 review: the conflict diagnostic reports only whether the URL is
+    // set and its length — no host, credentials, query params, or redacted URL.
+    expect(r.raw).toMatch(/\(PG, \d+ chars\)/);
+    expect(r.raw).not.toMatch(/postgres/);
+    expect(r.raw).not.toContain(secret);
+    expect(r.raw).not.toContain("bob");
+    expect(r.raw).not.toContain("127.0.0.1");
+    expect(r.raw).not.toContain("passfile");
   });
 
   it("#115 db init under PG env refuses before creating SQLite files", () => {

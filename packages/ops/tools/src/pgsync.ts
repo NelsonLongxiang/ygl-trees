@@ -266,6 +266,24 @@ export interface MigrateResult {
   fulltext: "tsvector+GIN" | "ngram-only(pg<12)";
 }
 
+/** Post-commit catalog statistics for a finished migration. Computed in a
+ *  follow-up query batch: a failure here cannot roll back the committed
+ *  import, so callers report the error without claiming data loss (review
+ *  7584641713). */
+async function constraintCounts(client: PgQuery): Promise<{ fk: number; unique: number }> {
+  const fk = (
+    await client.query(
+      `SELECT count(*)::int n FROM information_schema.table_constraints WHERE constraint_type='FOREIGN KEY'`
+    )
+  ).rows[0].n;
+  const unique = (
+    await client.query(
+      `SELECT count(*)::int n FROM information_schema.table_constraints WHERE constraint_type='UNIQUE'`
+    )
+  ).rows[0].n;
+  return { fk, unique };
+}
+
 /**
  * One-time migration of the whole library into a standalone PG database.
  * Atomic (single transaction: DDL + data + verification), refuses a non-
@@ -392,20 +410,13 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
         [uvM, new Date().toISOString(), `one-time full-fidelity graduation from sqlite v${uvM}`]
       );
       await client.query("COMMIT");
-
-      const fk = (
-        await client.query(
-          `SELECT count(*)::int n FROM information_schema.table_constraints WHERE constraint_type='FOREIGN KEY'`
-        )
-      ).rows[0].n;
-      const unique = (
-        await client.query(
-          `SELECT count(*)::int n FROM information_schema.table_constraints WHERE constraint_type='UNIQUE'`
-        )
-      ).rows[0].n;
-      return { tables: result, server_version: ver, constraints: { fk, unique }, fulltext };
+      // #464 review: catalog statistics are diagnostic-only and run AFTER the
+      // commit — inside the transaction they could abort a fully applied
+      // import; outside it they can no longer claim data loss.
+      const constraints = await constraintCounts(client);
+      return { tables: result, server_version: ver, constraints, fulltext };
     } catch (e) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => undefined);
       throw e;
     }
   } finally {
