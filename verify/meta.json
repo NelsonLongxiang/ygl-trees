@@ -95,7 +95,7 @@
     },
     {
       "path": "scripts/contract-audit.sh",
-      "sha256": "ca70d576905546cc770e89ee5c6d8178e1e59356dfd0501cb25656a389116531",
+      "sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
       "role": "gate"
     },
     {
@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "5e7a9b71ed2e6dd6c8c592750e133988180e97d94d1ec532d8403cd9ddaefdc9",
+      "sha256": "35178c559096ff7656002c2174c9596aa30e288d6afe94626e8df3e751b922b8",
       "role": "gate"
     },
     {
@@ -1923,6 +1923,22 @@
       "reason": "#446: README unit count is written at release time; between releases the gate only refuses an over-count",
       "actor": "workbench-local",
       "at": "2026-12-08T05:16:27.457Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "5e7a9b71ed2e6dd6c8c592750e133988180e97d94d1ec532d8403cd9ddaefdc9",
+      "new_sha256": "35178c559096ff7656002c2174c9596aa30e288d6afe94626e8df3e751b922b8",
+      "reason": "#176 W2-S3: init-pg-refused expects masked rc1 after PG db init landed",
+      "actor": "446ce672",
+      "at": "2026-12-11T15:21:27.700Z"
+    },
+    {
+      "path": "scripts/contract-audit.sh",
+      "old_sha256": "ca70d576905546cc770e89ee5c6d8178e1e59356dfd0501cb25656a389116531",
+      "new_sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "reason": "#176 W2-S3: PG init refusal check now asserts masked rc1 contract",
+      "actor": "446ce672",
+      "at": "2026-12-11T16:06:34.457Z"
     }
   ],
   "kind": "engine",

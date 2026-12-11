@@ -30,7 +30,7 @@ describe("#124 B8 release gate wiring",()=>{
    'fs.mkdirSync=function(p,...args){if(String(p).startsWith(path.join(root,"tmp","dual-backend-matrix-"))){logs=String(p);return mkdir.call(this,path.join(dir,"logs"),...args);}return mkdir.call(this,p,...args);};',
    'fs.writeFileSync=function(p,...args){if(logs&&path.dirname(String(p))===logs)p=path.join(dir,"logs",path.basename(String(p)));return write.call(this,p,...args);};',
    'fs.mkdtempSync=function(prefix,...args){assert.equal(path.basename(String(prefix)),"ygl-b6-");return mkdtemp.call(this,path.join(dir,"home-"),...args);};',
-   'cp.spawnSync=function(cmd,argv,options){const env=options.env;fs.appendFileSync(path.join(dir,"children.jsonl"),JSON.stringify({cmd,argv,db:env.YGL_DB_URL,pg:env.YGL_PG_URL,sentinel:env.G7_ENV_SENTINEL})+"\\n");return {status:argv[1]==="db"&&argv[2]==="init"&&env.YGL_DB_URL?2:0,signal:null,stdout:"",stderr:""};};',
+   'cp.spawnSync=function(cmd,argv,options){const env=options.env;fs.appendFileSync(path.join(dir,"children.jsonl"),JSON.stringify({cmd,argv,db:env.YGL_DB_URL,pg:env.YGL_PG_URL,sentinel:env.G7_ENV_SENTINEL})+"\\n");return {status:argv[1]==="db"&&argv[2]==="init"&&env.YGL_DB_URL?1:0,signal:null,stdout:"",stderr:""};};',
    'require("node:module").syncBuiltinESMExports();',
   ].join("\n");
   writeFileSync(preload,capture);
