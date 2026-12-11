@@ -155,6 +155,22 @@ export async function ensurePgBinding(
     throw e;
   }
 
+  const localCreated = publishPgBinding(home, url, binding, opts?.sqliteFile);
+  return {
+    mode: "pg",
+    url_hash: hash,
+    created: dbCreated,
+    local_created: localCreated,
+    read_only: opts?.readOnly !== false,
+    binding_file: path,
+    schema_version: expectedSchemaVersion,
+    engine_version: version,
+  };
+}
+
+/** Publish a committed binding atomically. Existing bindings are verified and never overwritten. */
+export function publishPgBinding(home: string, url: string, binding: { mode: "pg"; url_hash: string; bound_at: string; engine_version: string }, sqliteFile?: string): boolean {
+  const path = join(home, "pg-binding.json");
   mkdirSync(home, { recursive: true });
   const temp = path + "." + process.pid + "." + Math.random().toString(36).slice(2);
   writeFileSync(temp, JSON.stringify(binding, null, 2) + String.fromCharCode(10), { flag: "wx" });
@@ -167,17 +183,8 @@ export async function ensurePgBinding(
   } finally {
     try { unlinkSync(temp); } catch {}
   }
-  checkPgWorkspace(home, url, opts?.sqliteFile);
-  return {
-    mode: "pg",
-    url_hash: hash,
-    created: dbCreated,
-    local_created: localCreated,
-    read_only: opts?.readOnly !== false,
-    binding_file: path,
-    schema_version: expectedSchemaVersion,
-    engine_version: version,
-  };
+  checkPgWorkspace(home, url, sqliteFile);
+  return localCreated;
 }
 
 export function pgFailure(): string {

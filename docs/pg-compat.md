@@ -98,7 +98,9 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 ## B8 单一 PG 业务后端
 
-业务入口使用 `YGL_DB_URL`，目标须已用官方 `db migrate pg` 显式迁移；`YGL_PG_URL` 是 `db sync pg` / `db migrate pg` 的出口 URL，不会启用 PG 业务模式，也不自动作为 `YGL_DB_URL` 别名。凭证由用户配置环境变量，不放 `--db` 或命令历史。使用独立 `YGL_HOME`；存在 SQLite 文件或已有 PG 绑定目标不一致时拒绝并点名本地冲突文件，不回落、不双写。`db init` 仅用于 SQLite；设置 PG `YGL_DB_URL` 时在工作区写入前 rc2 拒绝，不支持 `--backend pg`（或任何 `--backend`），未知 init 参数也拒绝。PG 需从独立 SQLite 源工作区执行显式 `db migrate pg`，再选中迁移后的 PG 目标；本修复不实现 PG init，不改写或删除已有文件。
+业务入口使用 `YGL_DB_URL`，可连接通过 `db init`、`db migrate pg` 或 `db import` 准备的目标。`YGL_PG_URL` 只供 `db sync pg` 和 `db migrate pg` 使用。凭证由用户配置环境变量，PG 用独立 `YGL_HOME`。SQLite 文件、显式 `--db` 或不同目标的已有绑定与 PG 选择冲突时，在连库前返回 rc2。
+
+**PG 初始化（#176 W2-S3）**：先准备 PostgreSQL 12+ 的数据库和可写空 schema，设置 `YGL_DB_URL`，再运行 `ygl-trees db init --json`。命令使用当前 schema，将表、索引、版本台账、工作区与验证器身份和初始化事件放在同一事务中。提交后发布本地 `pg-binding.json`。新建时 `created: true`，对已由本命令初始化且绑定一致的库重跑时返回 `created: false`，并补写缺失的本地绑定。若提交后本地绑定发布失败，回执明确指出已提交，可修正 `YGL_HOME` 后重跑。其他已有表的目标会被拒绝。此入口创建空业务库，内置技能自动导入仍是 SQLite 初始化的行为。
 
 **PG 升级轨（#176 W5b）**：SQLite 开库时自动升级 `PRAGMA user_version`；PG 改为显式 `ygl-trees db upgrade`（目标取自 `YGL_DB_URL`，不收参数）。
 - **版本门**：PG 业务命令先读 `schema_migrations` 里 postgres 的最高版本，必须**恰好等于**本引擎的 `SCHEMA_VERSION`。旧于它：rc1，提示跑 `db upgrade`；新于它：rc1，提示升级 ygl-trees。两种情况都不写库、不写绑定，业务命令从不自动升级。
@@ -190,5 +192,5 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 |---|---|---|---|
 | W2-S1 | `db export <file>` | **已接入（本片）** | PG-direct 下把镜像物化进携带权威 schema 的内存 SQLite（同 [B8/T4a materialize 先例](https://github.com/NelsonLongxiang/ygl-trees/issues/176)），再用与 SQLite 路同一组装形状出 .sql——产物可 `sqlite3 new.db < dump.sql` 回放，逐表行集与 SQLite 侧导出等价（**仅后端溯源行豁免**：`schema_migrations` 整表、`meta.verifier.registry_*` 的登记身份、`events` 中 export 自身那条 `cmd.run`）。只读；`--lean` 同义。真 PG 验收：[B8 db export](../packages/ops/tools/tests/b8-pg-db-export.spec.ts)（缺 `B8_TEST_PG_ADMIN_URL` 即 skip）。 |
 | W2-S2 | `db import <file.sql>` | **已接入（本片）** | 将当前版本 `db export` 产物的数据载入权威 schema 的内存 SQLite，经 `db migrate pg` 的迁移事务写入空 PG。仅接受导出格式中的字面量行，输入文件中的 DDL 不执行。目标自行生成绑定和验证器登记身份。往返验收见 [B8 db import](../packages/ops/tools/tests/b8-pg-db-import.spec.ts)。 |
-| W2-S3 | `db init` | 未放行 | PG 工作区的引导语义（bind-pg/migrate pg 已覆盖现役路径）。 |
+| W2-S3 | `db init` | **已接入（本片）** | 在 PostgreSQL 12+ 的空 schema 原子引导工作区，提交后发布本地绑定。隔离验收见 [B8 db init](../packages/ops/tools/tests/b8-pg-db-init.spec.ts)。 |
 | W2-S4 | `webui serve/export` | 未放行 | 面大（仪表盘/SSE/快照绑 SQLite Store），收尾片。 |
