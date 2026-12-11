@@ -189,6 +189,6 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | 片 | 命令 | 状态 | 语义与验收 |
 |---|---|---|---|
 | W2-S1 | `db export <file>` | **已接入（本片）** | PG-direct 下把镜像物化进携带权威 schema 的内存 SQLite（同 [B8/T4a materialize 先例](https://github.com/NelsonLongxiang/ygl-trees/issues/176)），再用与 SQLite 路同一组装形状出 .sql——产物可 `sqlite3 new.db < dump.sql` 回放，逐表行集与 SQLite 侧导出等价（**仅后端溯源行豁免**：`schema_migrations` 整表、`meta.verifier.registry_*` 的登记身份、`events` 中 export 自身那条 `cmd.run`）。只读；`--lean` 同义。真 PG 验收：[B8 db export](../packages/ops/tools/tests/b8-pg-db-export.spec.ts)（缺 `B8_TEST_PG_ADMIN_URL` 即 skip）。 |
-| W2-S2 | `db import <file>` | 未放行 | 写面：回放进 PG 需写路径与事务边界，独立片。 |
+| W2-S2 | `db import <file.sql>` | **已接入（本片）** | 将当前版本 `db export` 产物的数据载入权威 schema 的内存 SQLite，经 `db migrate pg` 的迁移事务写入空 PG。仅接受导出格式中的字面量行，输入文件中的 DDL 不执行。目标自行生成绑定和验证器登记身份。往返验收见 [B8 db import](../packages/ops/tools/tests/b8-pg-db-import.spec.ts)。 |
 | W2-S3 | `db init` | 未放行 | PG 工作区的引导语义（bind-pg/migrate pg 已覆盖现役路径）。 |
 | W2-S4 | `webui serve/export` | 未放行 | 面大（仪表盘/SSE/快照绑 SQLite Store），收尾片。 |
