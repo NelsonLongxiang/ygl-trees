@@ -248,8 +248,7 @@ ygl-trees project sync <name> --home <source-home> --to <target-home> --verify -
 
 **PostgreSQL 直连（B8，详见 `docs/pg-compat.md`）要点：**
 
-- `db init` 只建 SQLite 工作区；设了 PG `YGL_DB_URL` 时 init 在写 home 前 rc2 拒绝；`--backend` 未实现，未知 init 参数拒绝。
-- 路径：从独立 SQLite 源显式 `db migrate pg` 后再直连；不在 PG home 里跑 init。禁止双后端同写，SQLite 默认。
+- `db init` 默认建 SQLite 工作区。设 `YGL_DB_URL` 与独立 `YGL_HOME` 可在 PostgreSQL 12+ 的空 schema 初始化。已有 SQLite 数据可从源工作区用 `db migrate pg` 搬迁后直连。
 - 凭证只经 `YGL_DB_URL` 环境变量（用户自己配，不放 argv）；必须有 `YGL_SESSION` 或 `DSH_SESSION_ID`；用独立 `YGL_HOME`，业务写不建 SQLite 文件。`YGL_PG_URL` 只给 sync/migrate 出口，不是业务入口别名。
 - 首次连接校验/记录 PG `meta.backend_binding` 并写本地无凭证绑定指针；目标冲突、PG 不可达、会话缺失一律拒绝，不回退 SQLite。
 - 升级 ygl-trees 后若 PG 业务命令 rc1 报 `PG schema is vN, this engine expects vM`：在同一个 `YGL_DB_URL` 下跑 `ygl-trees db upgrade`（事务化、幂等，重跑回 `duplicate: true`；不收参数）。报「newer than this engine」则是引擎太旧，升级 ygl-trees，别动库。`doctor` 的 `pg_indexes` 点名缺失索引时同样跑 `db upgrade`。
