@@ -411,11 +411,24 @@ describe.skipIf(!HAS_BIN)("#93 B7 PG boot hardening", () => {
     expect(r.raw).not.toContain("passfile");
   });
 
-  it("#115 db init under PG env refuses before creating SQLite files", () => {
-    const r = run(["db", "init", "--json"], { YGL_DB_URL: "postgres://127.0.0.1:1/ygl" });
-    expect(r.rc).toBe(2);
-    expect(JSON.parse(r.out).error).toContain("PG db init is not implemented");
-    expect(existsSync(join(HOME, "ygl-trees.db"))).toBe(false);
+  it("PG db init connection failure is redacted and leaves a fresh home untouched", () => {
+    const home = join(HOME, "pg-init-unreachable");
+    const r = run(["db", "init", "--json"], { YGL_HOME: home, YGL_DB_URL: PG });
+    expect(r.rc).toBe(1);
+    expect(JSON.parse(r.out).error).toContain("PG operation failed");
+    expect(r.raw).not.toContain("secret");
+    expect(r.raw).not.toContain("postgres://");
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it("PG db init rejects an explicit SQLite path or a SQLite home before connecting", () => {
+    expect(run(["db", "init", "--db", "x.db", "--json"], { YGL_DB_URL: PG }).rc).toBe(2);
+    const home = join(HOME, "pg-init-conflict");
+    expect(run(["db", "init", "--json"], { YGL_HOME: home, YGL_DB_URL: "" }).rc).toBe(0);
+    const binding = run(["db", "init", "--json"], { YGL_HOME: home, YGL_DB_URL: PG });
+    expect(binding.rc).toBe(2);
+    expect(JSON.parse(binding.out).error).toMatch(/existing|SQLite file/);
+    expect(existsSync(join(home, "pg-binding.json"))).toBe(false);
   });
 
   it("#93-① verify self-check under PG env not refused by allowlist", () => {

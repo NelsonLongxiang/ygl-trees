@@ -16,7 +16,8 @@
  *    declaration order derived from the source schema
  */
 import { randomBytes } from "node:crypto";
-import type { DB } from "../../../core/database/src/db";
+import { type DB, SCHEMA_VERSION } from "../../../core/database/src/db";
+import { checkPgWorkspace, pgTargetHash, PgCapabilityError, publishPgBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
 import { ngram } from "../../../core/text/src/text";
 import { exportableRows } from "./config";
 
@@ -291,6 +292,79 @@ async function constraintCounts(client: PgQuery): Promise<{ fk: number; unique: 
   return { fk, unique };
 }
 
+async function createPgSchema(client: { query(sql: string): Promise<any> }, generated: boolean): Promise<void> {
+  await client.query(MIGRATE_DDL);
+  await client.query(MIGRATE_INDEXES);
+  for (const t of Object.keys(NGRAM_INPUT)) {
+    await client.query(`ALTER TABLE "${t}" ADD COLUMN IF NOT EXISTS ngram text NOT NULL DEFAULT ''`);
+    if (generated) {
+      await client.query(
+        `ALTER TABLE "${t}" ADD COLUMN IF NOT EXISTS ngram_tsv tsvector
+           GENERATED ALWAYS AS (to_tsvector('simple', regexp_replace(coalesce(ngram,''), '[/\\._:,&+()]+', ' ', 'g'))) STORED`
+      );
+      await client.query(`CREATE INDEX IF NOT EXISTS "${t}_tsv" ON "${t}" USING GIN (ngram_tsv)`);
+    }
+  }
+}
+
+const PG_INIT_NOTE = "initialized by ygl-trees db init";
+
+/** Bootstrap an empty PG schema and persist its identity in the same transaction. */
+export async function initializePgWorkspace(home: string, url: string, version: string, sqliteFile: string) {
+  checkPgWorkspace(home, url, sqliteFile);
+  const hash = pgTargetHash(url);
+  const now = new Date().toISOString();
+  const binding = { mode: "pg" as const, url_hash: hash, bound_at: now, engine_version: version };
+  const { Client } = require("pg");
+  const client = new Client({ connectionString: url });
+  let created = false;
+  try {
+    await client.connect();
+    const verNum = Number((await client.query("SHOW server_version_num")).rows[0].server_version_num);
+    if (verNum < 120000) throw new PgCapabilityError("PG db init requires PostgreSQL 12 or later");
+    await client.query("BEGIN");
+    try {
+      await client.query("SELECT pg_advisory_xact_lock(1798101811, hashtext(current_schema()))");
+      const relations = (await client.query(
+        "SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema()",
+      )).rows.map((r: { relname: string }) => r.relname);
+      if (relations.length) {
+        const refusal = new PgCapabilityError("PG db init requires an empty target schema or a workspace already created by db init");
+        if (!relations.includes("meta") || !relations.includes("schema_migrations")) throw refusal;
+        const previous = await client.query("SELECT 1 FROM schema_migrations WHERE backend='postgres' AND note=$1", [PG_INIT_NOTE]);
+        if (!previous.rows.length) throw refusal;
+        const rows = { query: async (sql: string, params?: unknown[]) => (await client.query(sql, params)).rows };
+        await requirePgSchemaVersion(rows, SCHEMA_VERSION);
+        try { await verifyPgBinding(rows, url, true); }
+        catch { throw new PgCapabilityError("PG database backend_binding belongs to a different target"); }
+      } else {
+        await createPgSchema(client, true);
+        await client.query(
+          "INSERT INTO schema_migrations(backend,version,applied_at,note) VALUES('postgres',$1,$2,$3)",
+          [SCHEMA_VERSION, now, PG_INIT_NOTE],
+        );
+        await client.query(
+          "INSERT INTO meta(key,value) VALUES('created',$1),('schema_version',$2),('backend_binding',$3),('verifier.registry_id',$4),('verifier.registry_incarnation',$5)",
+          [now, String(SCHEMA_VERSION), JSON.stringify(binding), `reg_${randomBytes(12).toString("hex")}`, `rinc_${randomBytes(12).toString("hex")}`],
+        );
+        await client.query("INSERT INTO events(id,ts,kind,entity,payload) VALUES($1,$2,'db.init','db',$3)",
+          [randomBytes(5).toString("hex"), now, JSON.stringify({ dialect: "pg", schema_version: SCHEMA_VERSION })]);
+        created = true;
+      }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    }
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+  let localCreated: boolean;
+  try { localCreated = publishPgBinding(home, url, binding, sqliteFile); }
+  catch { throw new PgCapabilityError("PG schema is committed, but the local workspace binding could not be published. Check YGL_HOME and retry db init."); }
+  return { dialect: "pg", created, local_created: localCreated, schema_version: SCHEMA_VERSION, url_hash: hash };
+}
+
 /**
  * One-time migration of the whole library into a standalone PG database.
  * Atomic (single transaction: DDL + data + verification), refuses a non-
@@ -345,19 +419,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
 
     await client.query("BEGIN");
     try {
-      await client.query(MIGRATE_DDL);
-      await client.query(MIGRATE_INDEXES);
-      for (const t of Object.keys(NGRAM_INPUT)) {
-        await client.query(`ALTER TABLE "${t}" ADD COLUMN IF NOT EXISTS ngram text NOT NULL DEFAULT ''`);
-        if (verNum >= 120000) {
-          await client.query(
-            `ALTER TABLE "${t}" ADD COLUMN IF NOT EXISTS ngram_tsv tsvector
-               GENERATED ALWAYS AS (to_tsvector('simple', regexp_replace(coalesce(ngram,''), '[/\\._:,&+()]+', ' ', 'g'))) STORED`
-          );
-          await client.query(`CREATE INDEX IF NOT EXISTS "${t}_tsv" ON "${t}" USING GIN (ngram_tsv)`);
-        }
-      }
-
+      await createPgSchema(client, verNum >= 120000);
       // drift guard: hand-written DDL must match the live SQLite columns
       for (const t of MIGRATE_TABLES) {
         const src = (db.all(`PRAGMA table_info(${t})`) as any[]).map((c) => c.name).sort();

@@ -223,7 +223,7 @@ if (!pgUrl) {
 } else {
   const pgHome = join(home, "pg-home");
   const steps = [
-    ["init-pg-refused", ["node", "dist/bundle/bin.cjs", "db", "init", "--json"], { expectedRc: 2, noFilesUnder: pgHome, env: { YGL_HOME: pgHome, YGL_DB_URL: pgUrl } }],
+    ["init-pg-refused", ["node", "dist/bundle/bin.cjs", "db", "init", "--json"], { expectedRc: 1, noFilesUnder: pgHome, env: { YGL_HOME: pgHome, YGL_DB_URL: pgUrl } }],
     // #93-①（评审席 6431183774 重述标准 a）：PG 腿必须含一步**真正需要 PG** 的面——
     // db stats 在 PG env 下直连 PG（不可达 → rc1 → 腿红 → --strict rc≠0）。
     // 死 PG 下全绿的「名存实亡」从这里断根。
