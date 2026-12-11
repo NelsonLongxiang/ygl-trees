@@ -4,9 +4,10 @@
  *  PG and requires the round-tripped row sets to match the original dump
  *  (backend provenance rows exempt — same rule as the S1 spec). Skips without
  *  the URL, like the other B8 suites. */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "pg";
 
@@ -14,7 +15,8 @@ const ROOT = resolve(__dirname, "../../../..");
 const BIN = join(ROOT, "dist/bundle/bin.cjs");
 const adminUrl = process.env.B8_TEST_PG_ADMIN_URL || "";
 let dir = "", home = "", dbName = "", target = "";
-let admin: any;
+let admin: Client | undefined;
+const POST_COMMIT_FAULT = "B8 synthetic post-commit catalog fault";
 
 const provenanceAllowed = (table: string, row: any): boolean => {
   if (table === "meta") return ["verifier.registry_id", "verifier.registry_incarnation"].includes(row.key);
@@ -27,8 +29,9 @@ const cleanEnv = () => {
   for (const k of ["YGL_DB_URL", "YGL_PG_URL", "YGL_PROJECT", "YGL_SESSION", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[k];
   return env;
 };
-function cli(args: string[], backend: Record<string, string> = {}) {
-  const r = spawnSync(process.execPath, [BIN, ...args, "--json"], {
+function cli(args: string[], backend: Record<string, string> = {}, preload?: string) {
+  const nodeArgs = preload ? ["--require", preload] : [];
+  const r = spawnSync(process.execPath, [...nodeArgs, BIN, ...args, "--json"], {
     cwd: ROOT, encoding: "utf8", timeout: 180000,
     env: { ...cleanEnv(), YGL_HOME: home, YGL_SESSION: "w2s2", YGL_NO_UPDATE_CHECK: "1", ...backend },
   });
@@ -51,48 +54,71 @@ function replayTableRows(dumpPath: string): Record<string, any[]> {
 }
 
 describe.skipIf(!adminUrl)("B8 real PG db import (W2-S2, isolated database)", () => {
-  beforeAll(async () => {
-    dir = mkdtempSync(join(require("node:os").tmpdir(), "w2-db-import-"));
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "w2-db-import-"));
     home = join(dir, "home"); mkdirSync(home, { recursive: true });
     admin = new Client({ connectionString: adminUrl });
     await admin.connect();
-    dbName = "w2_db_import_" + Math.random().toString(36).slice(2, 8);
-    await admin.query("CREATE DATABASE " + dbName);
+    const newDbName = "w2_db_import_" + Math.random().toString(36).slice(2, 8);
+    await admin.query("CREATE DATABASE " + newDbName);
+    dbName = newDbName;
     const u = new URL(adminUrl);
     u.pathname = "/" + dbName;
     target = u.toString();
   });
-  afterAll(async () => {
-    try { if (dbName) await admin.query("DROP DATABASE IF EXISTS " + dbName); } catch { /* best effort */ }
-    try { await admin.end(); } catch { /* */ }
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* */ }
+  afterEach(async () => {
+    try {
+      if (dbName) await admin?.query("DROP DATABASE IF EXISTS " + dbName);
+    } finally {
+      try { await admin?.end(); } finally {
+        if (dir) rmSync(dir, { recursive: true, force: true });
+        dir = home = dbName = target = "";
+        admin = undefined;
+      }
+    }
   });
   it("#464 review 7585447496: a post-commit stats failure keeps rc0 and reports diagnostics instead of failing the import", async () => {
     expect(cli(["db", "init"]).rc).toBe(0);
     expect(cli(["project", "new", "p-diag"]).rc).toBe(0);
     const dumpSq = join(dir, "diag.sql");
     expect(cli(["db", "export", dumpSq]).rc).toBe(0);
-    const target2 = new URL(target);
-    const dbName2 = "w2_db_import_diag_" + Math.random().toString(36).slice(2, 8);
-    await admin.query("CREATE DATABASE " + dbName2);
-    target2.pathname = "/" + dbName2;
+    const preload = join(dir, "post-commit-fault.cjs");
+    // Resolve the same pg instance as the CLI bundle. Record COMMIT only after
+    // the real server acknowledges it, and only on that connection.
+    writeFileSync(preload, `
+const { createRequire } = require("node:module");
+const { Client } = createRequire(${JSON.stringify(BIN)})("pg");
+const query = Client.prototype.query;
+const committed = new WeakSet();
+Client.prototype.query = function (sql, ...args) {
+  if (sql === "COMMIT" && args.length === 0) {
+    return query.call(this, sql).then((result) => {
+      if (result.command === "COMMIT") committed.add(this);
+      return result;
+    });
+  }
+  if (committed.has(this) && typeof sql === "string" &&
+      sql.includes("FROM information_schema.table_constraints") &&
+      sql.includes("constraint_type='FOREIGN KEY'")) {
+    committed.delete(this);
+    return Promise.reject(new Error(${JSON.stringify(POST_COMMIT_FAULT)}));
+  }
+  return query.call(this, sql, ...args);
+};
+`);
+    const imp = cli(["db", "import", dumpSq], { YGL_DB_URL: target }, preload);
+    expect(imp.rc, imp.text).toBe(0);
+    expect(JSON.parse(imp.out)).toMatchObject({
+      diagnostics: "catalog stats unavailable after commit: " + POST_COMMIT_FAULT,
+      tables: expect.arrayContaining([{ table: "projects", rows: 1 }]),
+    });
+    const reader = new Client({ connectionString: target });
+    await reader.connect();
     try {
-      // Fault injection: break the information_schema stats reads after COMMIT.
-      await admin.query("REVOKE SELECT ON information_schema.table_constraints FROM PUBLIC");
-      const imp = cli(["db", "import", dumpSq], { YGL_DB_URL: target2.toString() });
-      await admin.query("GRANT SELECT ON information_schema.table_constraints TO PUBLIC");
-      const body = JSON.parse(imp.out) as { diagnostics?: string; tables: Array<{ table: string; rows: number }> };
-      expect(imp.rc, imp.text).toBe(0); // committed import must keep its success receipt
-      expect(body.tables.some((t) => t.table === "projects" && t.rows === 1)).toBe(true);
-      expect(body.diagnostics).toMatch(/catalog stats unavailable after commit/);
-      // Fresh connection still sees the imported data — nothing was lost.
-      const c = new Client({ connectionString: target2.toString() });
-      await c.connect();
-      const n = (await c.query("SELECT count(*)::int n FROM projects")).rows[0].n;
-      await c.end();
-      expect(n).toBe(1);
+      const { rows } = await reader.query("SELECT name FROM projects ORDER BY name");
+      expect(rows).toEqual([{ name: "p-diag" }]);
     } finally {
-      await admin.query("DROP DATABASE IF EXISTS " + dbName2).catch(() => undefined);
+      await reader.end();
     }
   });
 
