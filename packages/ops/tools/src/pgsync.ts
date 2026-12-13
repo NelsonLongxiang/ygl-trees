@@ -17,7 +17,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { type DB, SCHEMA_VERSION } from "../../../core/database/src/db";
-import { checkPgWorkspace, pgTargetHash, PgCapabilityError, publishPgBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
+import { checkPgWorkspace, currentPgSchema, pgTargetHash, PgCapabilityError, publishPgBinding, requirePgSchemaBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
 import { ngram } from "../../../core/text/src/text";
 import { exportableRows } from "./config";
 
@@ -314,17 +314,28 @@ export async function initializePgWorkspace(home: string, url: string, version: 
   checkPgWorkspace(home, url, sqliteFile);
   const hash = pgTargetHash(url);
   const now = new Date().toISOString();
-  const binding = { mode: "pg" as const, url_hash: hash, bound_at: now, engine_version: version };
   const { Client } = require("pg");
   const client = new Client({ connectionString: url });
   let created = false;
+  let localCreated: boolean;
   try {
     await client.connect();
     const verNum = Number((await client.query("SHOW server_version_num")).rows[0].server_version_num);
     if (verNum < 120000) throw new PgCapabilityError("PG db init requires PostgreSQL 12 or later");
+    // Serialize initialization across schemas in this database until the local binding is published.
+    // Closing the connection releases this session lock even after a transaction failure.
+    await client.query("SELECT pg_catalog.pg_advisory_lock(1798101811, 0)");
+    const local = checkPgWorkspace(home, url, sqliteFile);
+    if (local && local.schema === undefined) {
+      throw new PgCapabilityError("PG workspace binding has no schema identity. Use a separate YGL_HOME for db init.");
+    }
+    const rows = { query: async (sql: string, params?: unknown[]) => (await client.query(sql, params)).rows };
+    const schema = await currentPgSchema(rows);
+    requirePgSchemaBinding(local, schema);
+    let binding = { mode: "pg" as const, url_hash: hash, bound_at: now, engine_version: version, schema };
     await client.query("BEGIN");
     try {
-      await client.query("SELECT pg_advisory_xact_lock(1798101811, hashtext(current_schema()))");
+      await client.query("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), true)", [schema]);
       const relations = (await client.query(
         "SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema()",
       )).rows.map((r: { relname: string }) => r.relname);
@@ -333,11 +344,12 @@ export async function initializePgWorkspace(home: string, url: string, version: 
         if (!relations.includes("meta") || !relations.includes("schema_migrations")) throw refusal;
         const previous = await client.query("SELECT 1 FROM schema_migrations WHERE backend='postgres' AND note=$1", [PG_INIT_NOTE]);
         if (!previous.rows.length) throw refusal;
-        const rows = { query: async (sql: string, params?: unknown[]) => (await client.query(sql, params)).rows };
         await requirePgSchemaVersion(rows, SCHEMA_VERSION);
-        try { await verifyPgBinding(rows, url, true); }
-        catch { throw new PgCapabilityError("PG database backend_binding belongs to a different target"); }
+        const existing = await verifyPgBinding(rows, url, true);
+        if (existing.schema !== schema) throw new PgCapabilityError("PG database binding has no matching schema identity. No changes made.");
+        binding = { ...existing, schema };
       } else {
+        if (local) throw new PgCapabilityError("The PG schema in the workspace binding is empty. Restore the bound workspace before retrying.");
         await createPgSchema(client, true);
         await client.query(
           "INSERT INTO schema_migrations(backend,version,applied_at,note) VALUES('postgres',$1,$2,$3)",
@@ -356,12 +368,11 @@ export async function initializePgWorkspace(home: string, url: string, version: 
       await client.query("ROLLBACK").catch(() => undefined);
       throw e;
     }
+    try { localCreated = publishPgBinding(home, url, binding, sqliteFile); }
+    catch { throw new PgCapabilityError("PG schema is committed, but the local workspace binding could not be published. Check YGL_HOME and retry db init."); }
   } finally {
     await client.end().catch(() => undefined);
   }
-  let localCreated: boolean;
-  try { localCreated = publishPgBinding(home, url, binding, sqliteFile); }
-  catch { throw new PgCapabilityError("PG schema is committed, but the local workspace binding could not be published. Check YGL_HOME and retry db init."); }
   return { dialect: "pg", created, local_created: localCreated, schema_version: SCHEMA_VERSION, url_hash: hash };
 }
 

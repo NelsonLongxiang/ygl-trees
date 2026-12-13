@@ -100,7 +100,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 业务入口使用 `YGL_DB_URL`，可连接通过 `db init`、`db migrate pg` 或 `db import` 准备的目标。`YGL_PG_URL` 只供 `db sync pg` 和 `db migrate pg` 使用。凭证由用户配置环境变量，PG 用独立 `YGL_HOME`。SQLite 文件、显式 `--db` 或不同目标的已有绑定与 PG 选择冲突时，在连库前返回 rc2。
 
-**PG 初始化（#176 W2-S3）**：先准备 PostgreSQL 12+ 的数据库和可写空 schema，设置 `YGL_DB_URL`，再运行 `ygl-trees db init --json`。命令使用当前 schema，将表、索引、版本台账、工作区与验证器身份和初始化事件放在同一事务中。提交后发布本地 `pg-binding.json`。新建时 `created: true`，对已由本命令初始化且绑定一致的库重跑时返回 `created: false`，并补写缺失的本地绑定。若提交后本地绑定发布失败，回执明确指出已提交，可修正 `YGL_HOME` 后重跑。其他已有表的目标会被拒绝。此入口创建空业务库，内置技能自动导入仍是 SQLite 初始化的行为。
+**PG 初始化（#176 W2-S3）**：先准备 PostgreSQL 12+ 的数据库和可写空 schema，设置 `YGL_DB_URL`，再运行 `ygl-trees db init --json`。命令使用新连接的 `current_schema()`，并把该 schema 记入库内及本地绑定。切换 `search_path` 后，原工作区会拒绝初始化、绑定和业务命令，请恢复原值。旧格式的本地绑定缺少 schema 时，使用独立 `YGL_HOME` 初始化新工作区。命令将表、索引、版本台账、工作区与验证器身份和初始化事件放在同一事务中。提交后发布本地 `pg-binding.json`。新建时 `created: true`，对已由本命令初始化且绑定一致的库重跑时返回 `created: false`，并补写缺失的本地绑定。若提交后本地绑定发布失败，回执明确指出已提交，可修正 `YGL_HOME` 后重跑。其他已有表的目标会被拒绝。此入口创建空业务库，内置技能自动导入仍是 SQLite 初始化的行为。
 
 **PG 升级轨（#176 W5b）**：SQLite 开库时自动升级 `PRAGMA user_version`；PG 改为显式 `ygl-trees db upgrade`（目标取自 `YGL_DB_URL`，不收参数）。
 - **版本门**：PG 业务命令先读 `schema_migrations` 里 postgres 的最高版本，必须**恰好等于**本引擎的 `SCHEMA_VERSION`。旧于它：rc1，提示跑 `db upgrade`；新于它：rc1，提示升级 ygl-trees。两种情况都不写库、不写绑定，业务命令从不自动升级。

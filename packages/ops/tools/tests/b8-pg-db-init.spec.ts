@@ -15,8 +15,8 @@ describe.skipIf(!adminUrl)("W2-S3 PostgreSQL db init", () => {
   let scratch: string, home: string, database: string, target: string;
   let admin: Client | undefined, client: Client | undefined;
 
-  function cli(args: string[], preload?: string) {
-    const env = { ...process.env, YGL_HOME: home, YGL_DB_URL: target, YGL_SESSION: "b8-pg-init", YGL_NO_UPDATE_CHECK: "1" };
+  function cli(args: string[], preload?: string, workspace = home) {
+    const env = { ...process.env, YGL_HOME: workspace, YGL_DB_URL: target, YGL_SESSION: "b8-pg-init", YGL_NO_UPDATE_CHECK: "1" };
     for (const key of ["YGL_PG_URL", "YGL_PROJECT", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[key];
     const nodeArgs = preload ? ["--require", preload] : [];
     const result = spawnSync(process.execPath, [...nodeArgs, bin, ...args, "--json"], { cwd: root, env, encoding: "utf8", timeout: 30_000 });
@@ -72,6 +72,35 @@ describe.skipIf(!adminUrl)("W2-S3 PostgreSQL db init", () => {
     expect((await client!.query("SELECT count(*)::int AS n FROM events WHERE kind='db.init'")).rows).toEqual([{ n: 1 }]);
     unlinkSync(join(home, "pg-binding.json"));
     expect(cli(["db", "init"]).result).toMatchObject({ created: false, local_created: true });
+  });
+
+  it("refuses search_path drift before DDL or work against a different schema", async () => {
+    await client!.query("CREATE SCHEMA first_schema; CREATE SCHEMA second_schema");
+    await client!.query(`ALTER DATABASE "${database}" SET search_path TO first_schema`);
+    expect(cli(["db", "init"]).rc).toBe(0);
+    expect(cli(["project", "new", "first-schema-project"]).rc).toBe(0);
+    const path = join(home, "pg-binding.json");
+    const original = readFileSync(path, "utf8");
+    expect(JSON.parse(original).schema).toBe("first_schema");
+    const rebound = join(scratch, "rebound-home");
+    expect(cli(["db", "bind-pg"], undefined, rebound).rc).toBe(0);
+    expect(readFileSync(join(rebound, "pg-binding.json"), "utf8")).toBe(original);
+
+    await client!.query(`ALTER DATABASE "${database}" SET search_path TO second_schema`);
+    const refused = cli(["db", "init"]);
+    expect(refused.rc).toBe(1);
+    expect(refused.result.error).toMatch(/schema.*binding/i);
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect((await client!.query("SELECT tablename FROM pg_tables WHERE schemaname='second_schema'")).rows).toEqual([]);
+
+    // An independently initialized schema must not let this home read or write a different workspace.
+    expect(cli(["db", "init"], undefined, join(scratch, "other-home")).rc).toBe(0);
+    expect(cli(["project", "list"]).rc).toBe(1);
+    expect(cli(["project", "list"], undefined, rebound).rc).toBe(1);
+    expect(cli(["db", "bind-pg"]).rc).toBe(1);
+    expect(cli(["project", "new", "wrong-schema"]).rc).toBe(1);
+    expect((await client!.query("SELECT name FROM first_schema.projects")).rows).toEqual([{ name: "first-schema-project" }]);
+    expect((await client!.query("SELECT name FROM second_schema.projects")).rows).toEqual([]);
   });
 
   it("preserves a nonempty target and publishes no local binding", async () => {

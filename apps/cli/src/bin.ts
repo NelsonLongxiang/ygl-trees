@@ -2,7 +2,7 @@
 import { validateScope } from "../../../packages/core/text/src/scope";
 import { LIBRARY_LIST_USAGE, LIBRARY_PROJECT_HELP, validateLibraryProject } from "../../../packages/ops/tools/src/library-usage";
 import { redactPgUrl } from "../../../packages/core/database/src/asyncdb";
-import { checkPgWorkspace, bindPgWorkspace, verifyPgBinding, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion } from "../../../packages/core/database/src/pg-workspace";
+import { checkPgWorkspace, checkBoundPgSchema, bindPgWorkspace, verifyPgBinding, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion } from "../../../packages/core/database/src/pg-workspace";
 import { formatNativeAbiError, runDbFreeDoctor } from "../../../packages/core/database/src/native-abi";
 /**
  * Command-line entry for ygl-trees (DSH bin.ts shape: shebang + self-execute;
@@ -720,6 +720,7 @@ export async function main(argv: string[]): Promise<number> {
     try {
       {
         const ds = await orm.getPgOrm(pgUrl);
+        await checkBoundPgSchema(ds, home, pgUrl);
         const eventColumns = ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"];
         // #176 W5b: schema version first, before any capability probe or binding write.
         await requirePgSchemaVersion(ds, SCHEMA_VERSION);
