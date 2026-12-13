@@ -23,6 +23,7 @@ tags: ygl-trees,verify,spec-validator,sealed,archive,corpus,signature
 | `verify submit --title t --text f` | `{"domain":"verify","action":"submit","params":{"a":"t","b":"<material-file>"}}` |
 | `verify prepare <mat-id> --candidates c --reviews r --db d --as-of <ISO-8601>` | `{"domain":"verify","action":"prepare","params":{"a":"<mat-id>","b":"<cand>","c":"<rev>","db":"<db>","as_of":"2026-11-26T00:00:00Z"}}` |
 | `verify run <spec-id> --db d` | `{"domain":"verify","action":"run","params":{"a":"<spec-id>","b":"<db>"}}` |
+| `verify run <spec-id> --db d --no-archive` | `{"domain":"verify","action":"run","params":{"a":"<spec-id>","b":"<db>","no_archive":true}}` |
 | `verify trace <spec-id> --spec-version 1` | `{"domain":"verify","action":"trace","params":{"a":"<spec-id>","spec_version":1}}` |
 | `verify report <run-id>` | `{"domain":"verify","action":"report","params":{"a":"<run-id>"}}` |
 | `verify archive verify <file>` | `{"domain":"verify","action":"archive","params":{"a":"<file>"}}` |
