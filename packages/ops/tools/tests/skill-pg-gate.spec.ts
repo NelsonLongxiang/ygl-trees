@@ -24,7 +24,7 @@ describe("#176 W1-S1 PG gate contract", () => {
 
   it("the refusal text names skill list/show/match and keeps writes out", () => {
     const s = bin();
-    const line = s.split("\n").find((l) => l.includes("PG mode (YGL_DB_URL=")) || "";
+    const line = s.split("\n").find((l) => l.includes("this command needs the SQLite workspace face;")) || "";
     expect(line).toContain("skill list/show/match (no add/import/rm/enable/disable/link)");
   });
 

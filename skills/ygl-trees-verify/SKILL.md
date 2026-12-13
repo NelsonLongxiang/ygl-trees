@@ -111,7 +111,7 @@ ygl-trees verify tree prepare <material-id> [--pinned leaf1=sha256:…]   # 环/
 ygl-trees verify tree run <tree-spec-id> --db snap.sqlite [--db node2=…] [--no-archive]
 ygl-trees verify tree report <tree-run-id>     # 五值报告（nodes[] 带 per-node verdict）
 ygl-trees verify tree trace <tree-spec-id>     # 构造追溯
-ygl-trees db snapshot                          # 快照产物（sha256+脱敏来源；B5）
+ygl-trees db snapshot                          # SQLite 验证快照（SHA-256 + 脱敏来源，支持 PG 工作区）
 ```
 
 **五值全序**（`report.overall` 叶仍是四值 + `report_verdict`；树面是五值）：

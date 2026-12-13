@@ -2,12 +2,13 @@ import { requireOrm } from "../../../core/database/src/orm-access";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { Env, lastFlagOf } from "../../../core/database/src/types";
-import { redactPgUrl } from "../../../core/database/src/asyncdb";
+import { PgAsyncDb, redactPgUrl } from "../../../core/database/src/asyncdb";
+import { createHash, randomUUID } from "node:crypto";
 import { emitJson, ok, bad, warn, out, head, table, paint, C, show, ack } from "../../../core/text/src/fmt";
 import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION, DB } from "../../../core/database/src/db";
 import { syncToPg, migrateToPg, initializePgWorkspace, upgradePgSchema, PgUpgradeError } from "./pgsync";
-import { ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure } from "../../../core/database/src/pg-workspace";
-import { exportableRows } from "./config";
+import { checkPgWorkspace, currentPgSchema, ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure, requirePgColumns, requirePgSchemaBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
+import { exportableRows, isSecretKey, redactSecretEvents } from "./config";
 import { skillUpsertIn, logEvent } from "../../../research/pipeline/src/writes";
 import { parseFrontmatter } from "../../../core/text/src/text";
 
@@ -221,6 +222,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       }
     }
     case "snapshot": {
+      if (pgMode) return snapshotPgWorkspace(env, file, rest, args.flags.out);
       // B5（PG §5 / 护栏④）：快照产物 = 文件 + sha256 + **脱敏来源**。
       // 来源字段只含 kind/host_db_basename/captured_at —— 绝不带 YGL_SESSION
       // （会话 id 是隐私面；快照会在归档/报告间流转）。
@@ -884,6 +886,7 @@ export async function materializePgMirror(
   mem: any,
   dataTables: string[],
   skip: Set<string>,
+  strict = false,
 ): Promise<{ counts: string[]; absent: string[]; gaps: PgDumpGap[] }> {
   const counts: string[] = [];
   const absent: string[] = [];
@@ -895,6 +898,7 @@ export async function materializePgMirror(
     try {
       rows = await q.all(`SELECT ${cols.map((c) => `"${c}"`).join(", ")} FROM ${t}`);
     } catch (e: any) {
+      if (strict) throw new PgCapabilityError(`PG snapshot could not read required table ${t}`);
       // The mirror may not carry every table/column a schema version has —
       // say so per table instead of failing the whole dump.
       gaps.push({ table: t, reason: String(e?.message || e).slice(0, 120) });
@@ -949,6 +953,127 @@ async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, ski
   } finally {
     try { mem.close(); } catch { /* the dump is already written; mem is scratch */ }
     try { await pg.close(); } catch { /* a failed PG close must not mask the dump */ }
+  }
+}
+
+/** Capture a PG workspace into a standalone SQLite file for the verifier. */
+async function snapshotPgWorkspace(env: Env, file: string, rest: string[], outFlag: unknown): Promise<number> {
+  const { ctx, home } = env;
+  if (rest.length || (outFlag !== undefined && (typeof outFlag !== "string" || !outFlag.trim()))) {
+    bad(ctx, "usage: db snapshot [--out <file>]");
+    return 2;
+  }
+  const dest = typeof outFlag === "string" ? outFlag : undefined;
+  if (dest && (/session-[0-9a-f]{8,}|(?:password|passwd|secret|token)\s*[:=]|postgres(?:ql)?:\/\//i.test(dest))) {
+    bad(ctx, "snapshot payload tripped the desensitization guard");
+    return 2;
+  }
+  if (dest && /^(pg-binding\.json|ygl-trees\.db(?:-wal|-shm|-journal)?)$/i.test(path.basename(dest))) {
+    bad(ctx, "snapshot output conflicts with a workspace control file; choose a separate filename");
+    return 2;
+  }
+
+  const staged: string[] = [];
+  const discard = () => {
+    for (const candidate of staged) fs.rmSync(candidate, { force: true });
+  };
+  try {
+    const mem = new DB(":memory:", { managed: true });
+    let bytes: Buffer;
+    try {
+      const url = env.pgUrl!;
+      const local = checkPgWorkspace(home, url, file);
+      const pg = new PgAsyncDb(url);
+      try {
+        await pg.readSnapshot(async q => {
+          const db = { query: q.all };
+          const schema = await currentPgSchema(db);
+          requirePgSchemaBinding(local, schema);
+          // Resolve all unqualified table references inside this same transaction.
+          await q.get("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(?) || ', pg_temp', true)", [schema]);
+          await requirePgSchemaVersion(db, SCHEMA_VERSION);
+          const tables = mem.all("PRAGMA table_list").filter(r => r.schema === "main" && r.type === "table" && !r.name.startsWith("sqlite_")).map(r => String(r.name)).sort();
+          const columns = Object.fromEntries(tables.map(t => [t, mem.all(`PRAGMA table_info(${t})`).map(c => String(c.name))]));
+          await requirePgColumns(db, columns);
+          if (local || await q.get("SELECT 1 FROM meta WHERE key='backend_binding'")) {
+            const bound = await verifyPgBinding(db, url);
+            // Schema-bound workspaces require the same identity on both sides. Older
+            // bind-pg workspaces record only the target hash and remain readable.
+            if (local?.schema !== undefined && bound.schema !== schema) {
+              throw new PgCapabilityError("PG database binding has no matching schema identity. No changes made.");
+            }
+          }
+          mem.exec("PRAGMA foreign_keys=OFF; BEGIN; DELETE FROM schema_migrations");
+          await materializePgMirror(q, mem, tables, new Set(), true);
+          // The PG ngram inputs are already normalized by the same write paths as SQLite FTS.
+          const fts = [
+            ["skills", "skills_fts", "id,name,description,tags,ngram"],
+            ["sources", "sources_fts", "id,title,abstract,content,ngram"],
+            ["evidence", "evidence_fts", "id,quote,ngram"],
+            ["kb_notes", "kb_fts", "id,title,tags,ngram"],
+            ["nodes", "nodes_fts", "id,key,name,tags,ngram"],
+          ];
+          for (const [table, shadow, fields] of fts) {
+            const cols = fields.split(",");
+            const insert = mem.db.prepare(`INSERT INTO ${shadow}(${fields}) VALUES(${cols.map(() => "?").join(",")})`);
+            for (const row of await q.all(`SELECT ${fields} FROM ${table}`)) insert.run(cols.map(c => row[c]));
+          }
+          for (const { key } of mem.all("SELECT key FROM config")) if (isSecretKey(key)) mem.run("DELETE FROM config WHERE key=?", [key]);
+          redactSecretEvents(mem);
+          mem.exec("DELETE FROM meta WHERE key='backend_binding' OR key GLOB 'current_project@*' OR key GLOB 'current_tree@*'");
+          if (mem.all("PRAGMA foreign_key_check").length) throw new PgCapabilityError("PG snapshot contains invalid references");
+          mem.exec("COMMIT");
+        });
+      } finally {
+        await pg.closeStrict();
+      }
+
+      const dir = path.join(home, "verify", "snapshots");
+      fs.mkdirSync(dir, { recursive: true });
+      const candidate = path.join(dir, `.ygl-snapshot-${randomUUID()}.tmp`);
+      fs.closeSync(fs.openSync(candidate, "wx", 0o600));
+      staged.push(candidate);
+      mem.run("VACUUM INTO ?", [candidate]);
+      bytes = fs.readFileSync(candidate);
+    } finally {
+      mem.closeStrict();
+    }
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const canonical = path.join(home, "verify", "snapshots", hash + ".sqlite");
+    const outPath = dest ?? canonical;
+    const payload = {
+      path: outPath, sha256: "sha256:" + hash, bytes: bytes.length,
+      source: { kind: "pg-workspace", db_basename: path.basename(file), captured_at: new Date().toISOString() },
+    };
+    if (/session-[0-9a-f]{8,}|(?:password|passwd|secret|token)\s*[:=]/i.test(JSON.stringify(payload))) {
+      bad(ctx, "snapshot payload tripped the desensitization guard");
+      discard();
+      return 2;
+    }
+    let explicit: string | undefined;
+    if (dest && path.resolve(dest) !== path.resolve(canonical)) {
+      explicit = path.join(path.dirname(path.resolve(dest)), `.ygl-snapshot-${randomUUID()}.tmp`);
+      const fd = fs.openSync(explicit, "wx", 0o600);
+      staged.push(explicit);
+      try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
+    }
+    const publish = () => {
+      try { fs.linkSync(staged[0], canonical); }
+      catch (e: any) {
+        if (e.code !== "EEXIST" || !fs.lstatSync(canonical).isFile() || !fs.readFileSync(canonical).equals(bytes)) throw e;
+      }
+      if (explicit) fs.renameSync(explicit, outPath);
+      discard();
+      if (!ctx.json) ack(ctx, payload, `snapshot ${payload.sha256.slice(0, 19)}… (${(bytes.length / 1024).toFixed(1)} KB) at ${outPath}`);
+    };
+    if (env.stagePublication) env.stagePublication({ publish, discard });
+    else publish();
+    if (ctx.json) emitJson(ctx, payload, 2);
+    return 0;
+  } catch (e) {
+    try { discard(); } catch { console.error("could not remove staged db snapshot"); }
+    bad(ctx, e instanceof PgCapabilityError ? e.message : "PG snapshot failed; check the selected workspace and output path");
+    return 1;
   }
 }
 

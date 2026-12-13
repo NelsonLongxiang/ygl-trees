@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { validateScope } from "../../../packages/core/text/src/scope";
 import { LIBRARY_LIST_USAGE, LIBRARY_PROJECT_HELP, validateLibraryProject } from "../../../packages/ops/tools/src/library-usage";
-import { redactPgUrl } from "../../../packages/core/database/src/asyncdb";
 import { checkPgWorkspace, checkBoundPgSchema, bindPgWorkspace, verifyPgBinding, pgFailure, PgCapabilityError, requirePgColumns, requirePgSchemaVersion } from "../../../packages/core/database/src/pg-workspace";
 import { formatNativeAbiError, runDbFreeDoctor } from "../../../packages/core/database/src/native-abi";
 /**
@@ -126,6 +125,7 @@ ${paint(C.bold, "db", color)}
   init                       create workspace + schema (SQLite, or empty PG via YGL_DB_URL)
   stats                      row counts per table
   path                       print the database file path
+  snapshot [--out <file>]    capture a SQLite verification snapshot (SQLite or PG)
   export <file.sql> [--lean] dump ALL data tables (+ summary); --lean skips derived
   sync pg <url>              one-way full mirror to PostgreSQL (L1, see docs/pg-compat.md)
   migrate pg <url> [--fresh] one-time full-fidelity graduation (constraints + data, atomic)
@@ -603,7 +603,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   // verify self-check is corpus-driven and does not initialize a PG or SQLite business workspace.
   // #176 W2-S1: db export reads the PG mirror read-only and replays into sqlite3.
-  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade", "bind-pg", "export", "import", "init"]);
+  const PG_DB_ACTIONS = new Set(["stats", "path", "upgrade", "bind-pg", "export", "import", "init", "snapshot"]);
   const PG_RESEARCH = group === "research" && ((["source", "evidence", "claim"].includes(action || "") && ["add", "list", "show"].includes(args._[2] || "")) || (action === "query" && ["add", "attach", "list", "done"].includes(args._[2] || "")) || (action === "claim" && ["link", "unlink", "resolve", "unresolve", "rescope"].includes(args._[2] || "")) || (["source", "evidence"].includes(action || "") && args._[2] === "rm"));
   // #176 W1-T1: techtree on PG — tree new/list/show/use, node add/list/show (bare `node` = list).
   // #176 W1-T2: + structure — node link/unlink/rm/move/index/validate.
@@ -648,7 +648,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL=${redactPgUrl(pgUrl)}): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
 
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
@@ -668,7 +668,7 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
   }
-  const rejectSqliteWorkspace = PG_BUSINESS || (group === "db" && action === "init");
+  const rejectSqliteWorkspace = PG_BUSINESS || (group === "db" && (action === "init" || action === "snapshot"));
   if (pgUrl && rejectSqliteWorkspace && require("node:fs").existsSync(dbPath(home))) { bad(ctx, `conflicting targets: SQLite file ${dbPath(home)} present in the selected PG workspace; use a separate YGL_HOME (no SQLite fallback)`); return 2; }
   try {
     if (pgUrl || require("node:fs").existsSync(require("node:path").join(home, "pg-binding.json"))) {
