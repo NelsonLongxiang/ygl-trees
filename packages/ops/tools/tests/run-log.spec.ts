@@ -91,9 +91,11 @@ describe("G8 log handle (#178)", () => {
     writeFileSync(join(metaRepo, "verify", "meta.json"), JSON.stringify({ meta_index_version: 2, kind: "engine", orchestration: [], tooling: [] }));
     const poisoned = { ...process.env, YGL_DB_URL: "postgres://u:p@127.0.0.1:1/db", YGL_HOME: isolatedHome };
 
-    // Before sanitization: leaking YGL_DB_URL fails both db init and verify meta with rc=2.
+    // An inherited PG target redirects db init to the unreachable test database.
     const badInit = spawnSync(process.execPath, [BIN, "db", "init", "--json"], { env: poisoned, encoding: "utf8", timeout: 30_000 });
-    expect(badInit.status).toBe(2);
+    expect(badInit.status).toBe(1);
+    expect(JSON.parse(badInit.stdout).error).toContain("PG operation failed");
+    expect(existsSync(join(isolatedHome, "ygl-trees.db"))).toBe(false);
     const badMeta = spawnSync(process.execPath, [BIN, "verify", "meta", metaRepo, "--json"], { cwd: metaRepo, env: poisoned, encoding: "utf8", timeout: 30_000 });
     expect(badMeta.status).toBe(2);
 

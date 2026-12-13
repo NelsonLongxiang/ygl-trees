@@ -5,7 +5,7 @@ import { Env, lastFlagOf } from "../../../core/database/src/types";
 import { redactPgUrl } from "../../../core/database/src/asyncdb";
 import { emitJson, ok, bad, warn, out, head, table, paint, C, show, ack } from "../../../core/text/src/fmt";
 import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION, DB } from "../../../core/database/src/db";
-import { syncToPg, migrateToPg, upgradePgSchema, PgUpgradeError } from "./pgsync";
+import { syncToPg, migrateToPg, initializePgWorkspace, upgradePgSchema, PgUpgradeError } from "./pgsync";
 import { ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure } from "../../../core/database/src/pg-workspace";
 import { exportableRows } from "./config";
 import { skillUpsertIn, logEvent } from "../../../research/pipeline/src/writes";
@@ -117,6 +117,16 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
 
   switch (action) {
     case "init": {
+      if (pgMode) {
+        try {
+          const result = await initializePgWorkspace(home, env.pgUrl!, env.version || "0.0.0", file);
+          ack(ctx, result, result.created ? "PostgreSQL workspace initialized" : "PostgreSQL workspace already initialized");
+          return 0;
+        } catch (e) {
+          bad(ctx, e instanceof PgCapabilityError ? e.message : pgFailure());
+          return 1;
+        }
+      }
       fs.mkdirSync(home, { recursive: true });
       const d = env.db;
       d.metaSet("created", new Date().toISOString());

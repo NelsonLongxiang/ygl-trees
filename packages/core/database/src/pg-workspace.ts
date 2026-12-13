@@ -18,45 +18,64 @@ export function pgTargetHash(raw: string): string {
   return "sha256:" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
-export function checkPgWorkspace(home: string, url: string, sqliteFile?: string): void {
+type PgBinding = { mode: "pg"; url_hash: string; bound_at: string; engine_version: string; schema?: string };
+type PgRows = { query(sql: string, params?: any[]): Promise<any[]> };
+
+export async function currentPgSchema(db: PgRows): Promise<string> {
+  const [row] = await db.query("SELECT pg_catalog.current_schema() AS schema");
+  if (typeof row?.schema !== "string" || !row.schema) throw new PgCapabilityError("PG connection has no current schema");
+  return row.schema;
+}
+
+export function requirePgSchemaBinding(binding: PgBinding | undefined, schema: string): void {
+  if (binding?.schema !== undefined && binding.schema !== schema) {
+    throw new PgCapabilityError("PG schema conflicts with workspace binding. Restore the original search_path. No changes made.");
+  }
+}
+
+export async function checkBoundPgSchema(db: PgRows, home: string, url: string): Promise<void> {
+  const binding = checkPgWorkspace(home, url);
+  if (binding?.schema !== undefined) requirePgSchemaBinding(binding, await currentPgSchema(db));
+}
+
+export function checkPgWorkspace(home: string, url: string, sqliteFile?: string): PgBinding | undefined {
   const path = join(home, "pg-binding.json");
   if (url) pgTargetHash(url); // Reject destination overrides before any connection or binding write.
+  let binding: PgBinding | undefined;
   if (existsSync(path)) {
     const b = JSON.parse(readFileSync(path, "utf8"));
     if (!url || b.mode !== "pg" || b.url_hash !== pgTargetHash(url)) {
       throw new Error("workspace PG binding conflicts with YGL_DB_URL; select the bound PG target (no SQLite fallback)");
     }
+    binding = b;
   }
   if (url && sqliteFile && existsSync(sqliteFile)) {
     throw new Error("conflicting targets: YGL_DB_URL (PG) vs existing SQLite workspace; use a separate YGL_HOME");
   }
+  return binding;
 }
 
 /** Explicitly attach to an already migrated PG schema; never synchronize/auto-create tables. */
 export async function bindPgWorkspace(ds: DataSource, home: string, url: string, version: string): Promise<void> {
   const hash = pgTargetHash(url);
-  const path = join(home, "pg-binding.json");
-  const binding = { mode: "pg", url_hash: hash, bound_at: new Date().toISOString(), engine_version: version };
+  let binding: PgBinding = { mode: "pg", url_hash: hash, bound_at: new Date().toISOString(), engine_version: version };
   await ds.transaction(async (mgr) => {
+    await checkBoundPgSchema(mgr, home, url);
     const columns = await mgr.query("SELECT is_generated FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kb_notes' AND column_name='ngram_tsv'");
     if (columns[0]?.is_generated !== "ALWAYS") throw new Error("PG business schema requires generated kb_notes.ngram_tsv (run the explicit migration)");
     await mgr.query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING", ["backend_binding", JSON.stringify(binding)]);
-    await verifyPgBinding(mgr, url);
+    const existing = await verifyPgBinding(mgr, url);
+    if (existing.schema !== undefined) binding = existing;
   });
-  mkdirSync(home, { recursive: true });
-  // Publish an entire record atomically: concurrent CLI readers never observe a partial JSON write.
-  const temp = path + "." + process.pid + "." + Math.random().toString(36).slice(2);
-  writeFileSync(temp, JSON.stringify(binding, null, 2) + String.fromCharCode(10), { flag: "wx" });
-  try { linkSync(temp, path); }
-  catch (e: any) { if (e.code !== "EEXIST") throw e; }
-  finally { unlinkSync(temp); }
-  checkPgWorkspace(home, url);
+  publishPgBinding(home, url, binding);
 }
 
-export async function verifyPgBinding(db: { query(sql: string, params?: any[]): Promise<any[]> }, url: string, lock = false): Promise<void> {
+export async function verifyPgBinding(db: PgRows, url: string, lock = false): Promise<PgBinding> {
   const rows = await db.query(`SELECT value FROM meta WHERE key=$1${lock ? " FOR SHARE" : ""}`, ["backend_binding"]);
   const b = JSON.parse(rows[0]?.value || "null");
   if (b?.mode !== "pg" || b.url_hash !== pgTargetHash(url)) throw new Error("PG binding mismatch");
+  if (b.schema !== undefined) requirePgSchemaBinding(b, await currentPgSchema(db));
+  return b;
 }
 
 /** Only identifier metadata may enter this error; driver SQL and values stay masked. */
@@ -111,7 +130,7 @@ export async function ensurePgBinding(
   const hash = pgTargetHash(url);
   checkPgWorkspace(home, url, opts?.sqliteFile);
   const path = join(home, "pg-binding.json");
-  const binding = { mode: "pg" as const, url_hash: hash, bound_at: new Date().toISOString(), engine_version: version };
+  let binding: PgBinding = { mode: "pg", url_hash: hash, bound_at: new Date().toISOString(), engine_version: version };
   const rowsOf = async (sql: string, params?: any[]): Promise<any[]> => {
     const r = await client.query(sql, params);
     return Array.isArray(r) ? r : (r?.rows ?? []);
@@ -123,6 +142,7 @@ export async function ensurePgBinding(
   try {
     await client.query("BEGIN");
     inTx = true;
+    await checkBoundPgSchema(db, home, url);
     await requirePgSchemaVersion(db, expectedSchemaVersion);
     const columns = await rowsOf(
       "SELECT is_generated FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kb_notes' AND column_name='ngram_tsv'",
@@ -142,7 +162,8 @@ export async function ensurePgBinding(
     );
     dbCreated = inserted.length > 0;
     try {
-      await verifyPgBinding(db, url, true);
+      const existing = await verifyPgBinding(db, url, true);
+      if (existing.schema !== undefined) binding = existing;
     } catch {
       throw new PgCapabilityError("PG database backend_binding belongs to a different target; no changes made");
     }
@@ -155,6 +176,22 @@ export async function ensurePgBinding(
     throw e;
   }
 
+  const localCreated = publishPgBinding(home, url, binding, opts?.sqliteFile);
+  return {
+    mode: "pg",
+    url_hash: hash,
+    created: dbCreated,
+    local_created: localCreated,
+    read_only: opts?.readOnly !== false,
+    binding_file: path,
+    schema_version: expectedSchemaVersion,
+    engine_version: version,
+  };
+}
+
+/** Publish a committed binding atomically. Existing bindings are verified and never overwritten. */
+export function publishPgBinding(home: string, url: string, binding: PgBinding, sqliteFile?: string): boolean {
+  const path = join(home, "pg-binding.json");
   mkdirSync(home, { recursive: true });
   const temp = path + "." + process.pid + "." + Math.random().toString(36).slice(2);
   writeFileSync(temp, JSON.stringify(binding, null, 2) + String.fromCharCode(10), { flag: "wx" });
@@ -167,17 +204,9 @@ export async function ensurePgBinding(
   } finally {
     try { unlinkSync(temp); } catch {}
   }
-  checkPgWorkspace(home, url, opts?.sqliteFile);
-  return {
-    mode: "pg",
-    url_hash: hash,
-    created: dbCreated,
-    local_created: localCreated,
-    read_only: opts?.readOnly !== false,
-    binding_file: path,
-    schema_version: expectedSchemaVersion,
-    engine_version: version,
-  };
+  const local = checkPgWorkspace(home, url, sqliteFile);
+  if (local?.schema !== binding.schema) throw new PgCapabilityError("PG schema conflicts with local binding");
+  return localCreated;
 }
 
 export function pgFailure(): string {
