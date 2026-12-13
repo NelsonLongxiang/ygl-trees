@@ -6,7 +6,7 @@ import { PgAsyncDb, redactPgUrl } from "../../../core/database/src/asyncdb";
 import { createHash, randomUUID } from "node:crypto";
 import { emitJson, ok, bad, warn, out, head, table, paint, C, show, ack } from "../../../core/text/src/fmt";
 import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION, DB } from "../../../core/database/src/db";
-import { syncToPg, migrateToPg, initializePgWorkspace, upgradePgSchema, PgUpgradeError } from "./pgsync";
+import { syncToPg, migrateToPg, migrateAndArchiveSqlite, initializePgWorkspace, upgradePgSchema, PgUpgradeError } from "./pgsync";
 import { checkPgWorkspace, currentPgSchema, ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure, requirePgColumns, requirePgSchemaBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
 import { exportableRows, isSecretKey, redactSecretEvents } from "./config";
 import { skillUpsertIn, logEvent } from "../../../research/pipeline/src/writes";
@@ -834,13 +834,13 @@ ${cl.text}
         return 2;
       }
       const fresh = args.flags.fresh === true || args.flags.fresh === "true";
-      return migrateToPg(db, url, fresh)
+      return migrateAndArchiveSqlite(db, url, fresh)
         .then((r): number => {
           if (ctx.json) {
             emitJson(ctx, r, 2);
             return 0;
           }
-          ok(ctx, `migrated ${r.tables.length} table(s) into PostgreSQL — one-time, full fidelity`);
+          ok(ctx, `migrated ${r.tables.length} table(s) into PostgreSQL and archived the SQLite source read-only`);
           out(ctx, paint(C.dim, `  ${r.server_version.split(" (")[0]} · FK ${r.constraints.fk} · UNIQUE ${r.constraints.unique} · ${r.fulltext}`, ctx.color));
           out(ctx, paint(C.dim, `  ${r.tables.map((t) => `${t.table}:${t.rows}`).join("  ")}`, ctx.color));
           return 0;

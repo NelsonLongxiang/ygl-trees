@@ -63,9 +63,10 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 ## 4. L1.5：`db migrate pg <url>`（已交付，0.7.0）
 
-**与 sync 的分工**：sync 是可刷新的 PK-only 镜像（SQLite 始终是事实源）；migrate 是**一次性完整保真毕业**——目标库自带全部 FK / UNIQUE / 索引约束，是自描述、可独立持有的 PG 数据库，迁移完成后 ygl-trees 不再写它（无双后端同写）。
+**与 sync 的分工**：sync 是可刷新的 PK-only 镜像（SQLite 始终是事实源）；migrate 是**一次性完整保真毕业**——目标库自带全部 FK / UNIQUE / 索引约束。迁移后，在独立 `YGL_HOME` 中使用 `YGL_DB_URL` 和 `db bind-pg` 接入 PG。
 
-- **原子性**：DDL + 数据 + 逐表计数校验在**单事务**内，任何一步失败整体回滚
+- `db migrate pg` 使用 `YGL_PG_URL` 选择目标。迁移期间在源 SQLite 保持写事务，等 PG 确认提交后才落盘只读标记。JSON 成功回执包含 `source_archived: true`。新 CLI 工作区连接拒绝打开归档，已有连接的常规表写入也会失败。可用 SQLite 客户端只读查阅原文件，标记随文件复制保留。
+- PG 的 DDL、数据与计数校验在同一事务。PG 失败时回滚暂存的源库归档操作。两个数据库各自提交。若 PG 已提交但源归档未确认，先停止源库写入并检查两库，再决定如何继续。
 - **安全门**：目标非空（我们的表里有数据）默认拒绝并提示 `--fresh`（drop 重建）或改用 `db sync pg`
 - **防漂移守卫**：手写全量 DDL 与源库 `PRAGMA table_info` 列集逐一比对，不一致即中止——手写 DDL 腐化在迁移期暴露而不是静默错库
 - **检索就绪**：5 张可检索基表同样带 ngram + tsvector('simple') + GIN

@@ -108,8 +108,9 @@ Client.prototype.query = function (sql, ...args) {
 `);
     const imp = cli(["db", "import", dumpSq], { YGL_DB_URL: target }, preload);
     expect(imp.rc, imp.text).toBe(0);
+    expect(imp.text).not.toContain(POST_COMMIT_FAULT);
     expect(JSON.parse(imp.out)).toMatchObject({
-      diagnostics: "catalog stats unavailable after commit: " + POST_COMMIT_FAULT,
+      diagnostics: "catalog stats unavailable after commit",
       tables: expect.arrayContaining([{ table: "projects", rows: 1 }]),
     });
     const reader = new Client({ connectionString: target });
