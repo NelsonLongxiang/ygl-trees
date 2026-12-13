@@ -6,7 +6,7 @@ import { PgAsyncDb, redactPgUrl } from "../../../core/database/src/asyncdb";
 import { createHash, randomUUID } from "node:crypto";
 import { emitJson, ok, bad, warn, out, head, table, paint, C, show, ack } from "../../../core/text/src/fmt";
 import { admissionGate, clearDeadAdmission, clearLockDir, dbPath, pidAlive, takeoverLockDir, SCHEMA_VERSION, DB } from "../../../core/database/src/db";
-import { syncToPg, migrateToPg, migrateAndArchiveSqlite, initializePgWorkspace, upgradePgSchema, PgUpgradeError } from "./pgsync";
+import { syncToPg, migrateToPg, migrateAndArchiveSqlite, unarchiveSqlite, initializePgWorkspace, upgradePgSchema, PgUpgradeError } from "./pgsync";
 import { checkPgWorkspace, currentPgSchema, ensurePgBinding, PgCapabilityError, pgTargetHash, pgFailure, requirePgColumns, requirePgSchemaBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
 import { exportableRows, isSecretKey, redactSecretEvents } from "./config";
 import { skillUpsertIn, logEvent } from "../../../research/pipeline/src/writes";
@@ -823,6 +823,18 @@ ${cl.text}
         }
       })();
     }
+    case "unarchive": {
+      if (rest.length) { bad(ctx, "usage: db unarchive"); return 2; }
+      const archive = new DB(file, { lock: true, managed: false, reopenArchive: true });
+      try {
+        const result = unarchiveSqlite(archive);
+        ack(ctx, result, result.archive_removed ? "SQLite archive reopened; this copy is writable again" : "SQLite source is not archived; nothing to remove");
+        return 0;
+      } catch (error) {
+        bad(ctx, error instanceof PgCapabilityError ? error.message : "SQLite unarchive failed; no changes made");
+        return 1;
+      } finally { archive.close(); }
+    }
     case "migrate": {
       if (rest[0] !== "pg") {
         bad(ctx, "usage: db migrate pg <url> [--fresh]   (url or env YGL_PG_URL)");
@@ -862,7 +874,7 @@ ${cl.text}
 }
 
 const DB_USAGE =
-  "  db: init | stats | path | unlock | snapshot | export <file.sql> [--lean] | import <file.sql> (PG) | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | bind-pg [--read-only] (PG: YGL_DB_URL) | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
+  "  db: init | unarchive | stats | path | unlock | snapshot | export <file.sql> [--lean] | import <file.sql> (PG) | export-markdown | obsidian [dir] | time-travel <date> | timeline | workspace list | sync pg <url> | migrate pg <url> [--fresh] | bind-pg [--read-only] (PG: YGL_DB_URL) | upgrade (PG: YGL_DB_URL) | dups | reset | sql \"<sql>\"";
 
 
 /**

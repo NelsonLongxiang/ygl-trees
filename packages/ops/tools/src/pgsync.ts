@@ -16,6 +16,7 @@
  *    declaration order derived from the source schema
  */
 import { randomBytes } from "node:crypto";
+import { unlinkSync } from "node:fs";
 import { type DB, SCHEMA_VERSION, SQLITE_ARCHIVE_KEY, SQLITE_ARCHIVE_MESSAGE } from "../../../core/database/src/db";
 import { checkPgWorkspace, currentPgSchema, pgTargetHash, PgCapabilityError, publishPgBinding, requirePgSchemaBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
 import { ngram } from "../../../core/text/src/text";
@@ -416,6 +417,29 @@ export async function migrateAndArchiveSqlite(db: DB, url: string, fresh: boolea
   }
 }
 
+/** Remove archive guards and the marker only on an explicitly reopened source. */
+export function unarchiveSqlite(db: DB): { archive_removed: boolean } {
+  let archiveRemoved = false;
+  // The marker is written only after PG has committed; this operation never touches PG.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const present = db.get("SELECT 1 FROM meta WHERE key=?", [SQLITE_ARCHIVE_KEY]);
+    if (!present) { db.exec("COMMIT"); return { archive_removed: false }; }
+    {
+      for (const trigger of db.all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'ygl_pg_archive_*'")) {
+        db.exec('DROP TRIGGER IF EXISTS "' + trigger.name.replaceAll('"', '""') + '"');
+      }
+      db.run("DELETE FROM meta WHERE key=?", [SQLITE_ARCHIVE_KEY]);
+      archiveRemoved = true;
+    }
+    db.exec("COMMIT");
+    return { archive_removed: archiveRemoved };
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* the transaction may already have ended */ }
+    throw error;
+  }
+}
+
 /**
  * One-time migration of the whole library into a standalone PG database.
  * Atomic (single transaction: DDL + data + verification), refuses a non-
@@ -497,9 +521,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       const result: Array<{ table: string; rows: number }> = [];
       for (const t of MIGRATE_TABLES) {
         const rows = await copyTable(client, db, t, true);
-        // verify per-table count inside the same transaction
-        const n = (await client.query(`SELECT count(*)::int n FROM "${t}"`)).rows[0].n;
-        if (n !== rows) throw new Error(`count mismatch on ${t}: copied ${rows}, found ${n}`);
+        await verifyCopiedRows(client, db, t, exactSourceRows(db, t));
         result.push({ table: t, rows });
       }
       // #205 S2 C9 migration boundary: SQLite history never carries live PG leases,
@@ -550,6 +572,26 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
   } finally {
     // Cleanup must not hide a committed migration or the primary refusal.
     await client.end().catch(() => undefined);
+  }
+}
+
+/** SQLite INTEGER values above 2^53 keep their exact text only through CAST, not through a JS number. */
+function exactSourceRows(db: DB, table: string): any[] {
+  const columns = db.all(`PRAGMA table_info(${table})`) as any[];
+  const select = columns.map((c) => /INT/i.test(c.type) ? `CAST("${c.name}" AS TEXT) AS "${c.name}"` : `"${c.name}"`).join(",");
+  return db.all(`SELECT ${select} FROM "${table}"`);
+}
+
+/** Compare copied rows with the SQLite text before an archive is published.
+ * Both sides stay text: an int8 or INTEGER value above 2^53 must not pass through a JS number. */
+async function verifyCopiedRows(client: any, db: DB, table: string, expectedRows: any[]): Promise<void> {
+  const columns = Object.keys(expectedRows[0] ?? {});
+  const actual = (await client.query(`SELECT ${columns.map((c) => `CAST("${c}" AS TEXT) AS "${c}"`).join(",")} FROM "${table}"`)).rows;
+  const sort = (rows: string[]) => rows.sort();
+  const expected = sort(expectedRows.map((row) => JSON.stringify(columns.map((column) => row[column] === null || row[column] === undefined ? null : Buffer.isBuffer(row[column]) ? row[column].toString("hex") : String(row[column])))));
+  const found = sort(actual.map((row: any) => JSON.stringify(columns.map((column) => row[column] === null || row[column] === undefined ? null : String(row[column])))));
+  if (expected.length !== found.length || expected.some((row, index) => row !== found[index])) {
+    throw new PgCapabilityError(`Migration row values differ from the SQLite source (table ${table}); PG transaction rolled back, SQLite archive not published`);
   }
 }
 

@@ -50,10 +50,10 @@ class StmtAdapter {
 
 class SqliteDatabase {
   private readonly db: any;
-  constructor(file: string) {
+  constructor(file: string, opts?: { readonly?: boolean; reopenArchive?: boolean }) {
     const NativeDatabase = loadNativeDatabase();
     try {
-      this.db = new NativeDatabase(file);
+      this.db = new NativeDatabase(file, opts?.reopenArchive === true ? { fileMustExist: true } : opts?.readonly ? { readonly: true } : undefined);
     } catch (e) {
       throw wrapNativeAbiError(e);
     }
@@ -208,7 +208,7 @@ export class DB {
   /** Requested mode could NOT be applied (another connection keeps WAL open). */
   journalBlocked: { want: string; actual: string } | null = null;
 
-  constructor(file: string, opts?: { lock?: boolean; managed?: boolean }) {
+  constructor(file: string, opts?: { lock?: boolean; managed?: boolean; reopenArchive?: boolean }) {
     this.managed = opts?.managed === true;
     const existed = fs.existsSync(file) && (() => { try { return fs.statSync(file).size > 0; } catch { return false; } })();
     // #18: DB-free surfaces (verify example / lint-candidates / probe) must not
@@ -369,8 +369,10 @@ export class DB {
     } finally { admission?.release(); }
     let opened: SqliteDatabase | undefined;
     try {
-      this.db = opened = new SqliteDatabase(file);
-      if (existed && this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()
+      if (opts?.reopenArchive === true && !existed) throw new Error("SQLite archive file does not exist; no database created");
+      if (opts?.reopenArchive === true && !existed) throw new Error("SQLite archive file does not exist; no database created");
+      this.db = opened = new SqliteDatabase(file, opts);
+      if (existed && !opts?.reopenArchive && this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()
           && this.db.prepare("SELECT 1 FROM meta WHERE key=?").get([SQLITE_ARCHIVE_KEY])) {
         throw new Error(SQLITE_ARCHIVE_MESSAGE);
       }
@@ -403,7 +405,7 @@ export class DB {
       // loss may roll back the last transactions; the database cannot corrupt.
       this.db.exec("PRAGMA synchronous=NORMAL");
       this.db.exec("PRAGMA foreign_keys=ON");
-      this.migrate();
+      if (opts?.reopenArchive !== true) this.migrate();
     } catch (primary) {
       this.removeExitCleanup();
       const cleanupErrors: unknown[] = [];

@@ -100,6 +100,53 @@ describe.skipIf(!adminUrl)("real PG migration and source archive", () => {
     const readonly = new NativeDatabase(moved, { readonly: true });
     try { expect(readonly.prepare("SELECT name FROM projects").pluck().all()).toEqual(["source-project"]); }
     finally { readonly.close(); }
+    // Moving the file cannot clear the archive. Reopen this copy explicitly.
+    const reopenedHome = mkdtempSync(join(home, "reopened-home-"));
+    const adopted = join(reopenedHome, "ygl-trees.db");
+    copyFileSync(file, adopted);
+    const reopened = ((): { rc: number; data: any; output: string } => {
+      const env = { ...process.env, YGL_HOME: reopenedHome, YGL_SESSION: "w2s5", YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+      const r = spawnSync(process.execPath, [bin, "db", "unarchive", "--json"], { cwd: root, env, encoding: "utf8", timeout: 90_000 });
+      return { rc: r.status, data: JSON.parse(r.stdout), output: r.stdout + r.stderr };
+    })();
+    expect(reopened.rc, reopened.output).toBe(0);
+    expect(reopened.data.archive_removed).toBe(true);
+    const writeEnv = { ...process.env, YGL_HOME: reopenedHome, YGL_SESSION: "w2s5", YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+    const writable = spawnSync(process.execPath, [bin, "project", "new", "reopened-project", "--json"], { cwd: root, env: writeEnv, encoding: "utf8", timeout: 90_000 });
+    expect(writable.status, writable.stdout + writable.stderr).toBe(0);
+    const reopenedAgain = spawnSync(process.execPath, [bin, "db", "unarchive", "--json"], { cwd: root, env: writeEnv, encoding: "utf8", timeout: 90_000 });
+    expect(JSON.parse(reopenedAgain.stdout).archive_removed).toBe(false);
+    const untouched = new NativeDatabase(moved, { readonly: true });
+    try { expect(archiveState(untouched).marker).toEqual(expect.any(String)); }
+    finally { untouched.close(); }
+  });
+
+  it("refuses to archive when a row value changed during copy although counts match", async () => {
+    const before = new NativeDatabase(file);
+    before.defaultSafeIntegers(true);
+    try {
+      before.prepare("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload) VALUES(?,?,?,?,?,?,?)").run(
+        "large-seq", new Date().toISOString(), "w2s5", "custom", "fixture", "large-seq", "before-archive",
+      );
+      before.prepare("UPDATE events SET seq=9007199254740993 WHERE id=?").run("large-seq");
+      expect(before.prepare("SELECT seq FROM events WHERE id=?").pluck().get("large-seq")).toBe(BigInt(2) ** BigInt(53) + BigInt(1));
+    } finally { before.close(); }
+    const result = cli(["db", "migrate", "pg"], targetUrl);
+    expect(result.rc).toBe(1);
+    expect(result.data.error).toContain("Migration row values differ from the SQLite source (table events)");
+    expect(result.data.error).toContain("SQLite archive not published");
+    expect(result.output).not.toContain(dbName);
+    const source = new NativeDatabase(file, { readonly: true });
+    try {
+        expect(source.prepare("SELECT CAST(seq AS TEXT) FROM events WHERE id=?").pluck().get("large-seq")).toBe("9007199254740993");
+      expect(archiveState(source)).toEqual({ marker: undefined, guards: 0 });
+    } finally { source.close(); }
+    expect(cli(["project", "new", "after-value-mismatch"]).rc).toBe(0);
+    const pg = new Client({ connectionString: targetUrl });
+    try {
+      await pg.connect();
+      expect((await pg.query("SELECT to_regclass('public.events') AS events")).rows).toEqual([{ events: null }]);
+    } finally { await pg.end(); }
   });
 
   it("rolls back archive staging on a nonempty PG target", async () => {
