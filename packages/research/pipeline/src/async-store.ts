@@ -15,13 +15,13 @@ export class AsyncResearchStore {
   private readonly adb: AsyncDb;
 
   /** B7：传 PG URL 字符串 → PG 直连面（sync 委托面由 guard() 关闭——sqlite-only）。 */
-  constructor(db: DB | string) {
+  constructor(db: DB | string, sqliteSnapshot?: "explicit-sqlite") {
     if (typeof db === "string") {
       this.sync = null;
       this.adb = getAsyncDb(null, db);
     } else {
       this.sync = new Store(db);
-      this.adb = getAsyncDb(db);
+      this.adb = getAsyncDb(db, sqliteSnapshot ? "" : undefined);
     }
   }
 
