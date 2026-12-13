@@ -279,6 +279,7 @@ ygl-trees verify prune --keep-last 20 --keep-flips 0     # 每个 spec 留最近
 ygl-trees verify prune --keep-runs-in <pins-file>        # 额外钉住某个文件/目录内容里出现的每个 run id
 ```
 
+- **预算核查**：`verify/`、`reports/` 或 `archives/` 目录入口是符号链接或 junction 时，核查在 `unreadable` 中列出路径，成员判为 FAIL。目录内的其他符号链接仍不计入文件数或字节数。
 - **保留规则**（任一成立就留）：最近 N 份（`--keep-last`，默认 10）、最近 F 次结论翻转的两侧（`--keep-flips`，默认 10，0 = 不留）、每个 `spec_version` 的首份、被钉住（`--keep-runs-in` 的文件/目录——任何文件类型都扫，SQL/数据库/zip 里的 run id 也算，粘着更多十六进制的 id 按 16/12 位前缀认、毕业记录、树报告、读不懂的报告里出现的 id、登记表 `verifier_runs`）、**被引用**（保留运行的快照里点名的运行——汇总的子运行——传递地保留）、`--min-age-minutes` 内刚跑完的（默认 60，护住正在跑的探针）、读不懂的报告（永不删）。
 - **删什么**：被删运行的报告、归档侧车、侧车列出的 zip（**真实路径**——解开符号链接/junction 后——必须在 `archives/` 里；任何仍留着的侧车（含读不懂的报告与无主侧车）还列着的 zip 不删）、删完报告后磁盘上已无报告引用的快照（报告删失败时它的快照留着，重跑接着收）。无主快照只计数不删。
 - **`--repo` 认的仓库形状**（舰队约定）：`state/home/verify`（被清理的 verify 根）+ `work/results/latest.json`（契约 `ygl-verifier-latest/1`）+ 可选 `ledger/`。钉住来源是**整个仓库**：`state/`、`.git/`、`node_modules/` 之外的每个文件，任何类型（`ledger.sql`、账本库、`data/` 里的记录、结果、账本 zip 都算）；只排除自检的工作副本（`work/` 下 `selfcheck-*` 目录）和自检历史。自检历史 `work/results/selfcheck-<用例>--run_<id>.json` 每个用例留最新一份，其余一并列为可删。形状不对 rc=2，`latest.json` 契约不对 rc=1，都在删任何东西之前。

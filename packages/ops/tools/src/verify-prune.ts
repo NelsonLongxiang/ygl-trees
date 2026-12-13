@@ -663,9 +663,21 @@ function noteUnread(unread: Set<string> | undefined, path: string, e: any): void
   if (e?.code !== "ENOENT") unread?.add(`${path}: ${e?.code || e?.message || e}`);
 }
 
-/** Count direct regular files in `dir` without following symlinks. With `unread`, what cannot be read is recorded
- *  there; without it, a directory that cannot be listed throws. */
+/** Budget entry directories must be measured without following links. An absent path contributes zero. */
+function canMeasureDirectory(dir: string, unread: Set<string>): boolean {
+  try {
+    const entry = lstatSync(dir);
+    if (entry.isDirectory()) return true;
+    unread.add(`${dir}: ${entry.isSymbolicLink() ? "symbolic link" : "ENOTDIR"}`);
+  } catch (e) {
+    noteUnread(unread, dir, e);
+  }
+  return false;
+}
+
+/** Count direct regular files. An audit records unreadable paths, including linked entry directories. */
 function countRegularFiles(dir: string, unread?: Set<string>): number {
+  if (unread && !canMeasureDirectory(dir, unread)) return 0;
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -752,8 +764,11 @@ export function measureVerifyStorage(
   const absRepo = opts.repo ? resolve(opts.repo) : null;
   const member = absRepo ? basename(absRepo) : basename(resolve(absRoot, ".."));
   const unread = new Set<string>();
-  const { reports_files, archives_files, verify_bytes } = snapshotVerifyStorage(absRoot, unread);
-  const log = readPruneLogSummary(absRoot);
+  const canMeasure = canMeasureDirectory(absRoot, unread);
+  const { reports_files, archives_files, verify_bytes } = canMeasure
+    ? snapshotVerifyStorage(absRoot, unread)
+    : { reports_files: 0, archives_files: 0, verify_bytes: 0 };
+  const log = canMeasure ? readPruneLogSummary(absRoot) : { entries: 0, lastAt: null };
   const breaches: StorageBreach[] = [];
   if (reports_files > maxReports) breaches.push("reports_files");
   if (verify_bytes > maxBytes) breaches.push("verify_bytes");
