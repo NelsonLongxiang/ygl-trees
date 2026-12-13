@@ -28,8 +28,15 @@ describe("W2-S1: db export passes the PG-direct entry gate", () => {
     // The failure here is the PG connection refused (no PG at :1) — named, not the gate line, and not the old rc2-refusal shape.
     expect(r.text).toMatch(/connect|ECONNREFUSED|export/i);
   });
-  it("a genuinely-SQLite-only db face still refuses with the gate line (the gate itself is intact)", () => {
+  it("enters the PG snapshot path and reports an unavailable target", () => {
     const r = run(["db", "snapshot"], { YGL_DB_URL: "postgresql://gate:test@127.0.0.1:1/none" });
+    expect(r.rc).toBe(1);
+    expect(r.text).toContain("PG snapshot failed");
+    expect(r.text).not.toContain(GATE);
+  });
+
+  it("still refuses SQLite-only db dups in PG mode", () => {
+    const r = run(["db", "dups"], { YGL_DB_URL: "postgresql://gate:test@127.0.0.1:1/none" });
     expect(r.text).toContain(GATE);
     expect(r.rc).toBe(2);
   });
