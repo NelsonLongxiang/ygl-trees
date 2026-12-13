@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { Client } from "pg";
 import { SCHEMA_VERSION } from "../../../core/database/src/db";
 
@@ -163,6 +163,45 @@ describe.skipIf(!adminUrl)("B8 real PG db snapshot (W2-S4, isolated database)", 
     } finally { rmSync(conflictingDb); }
     expect(manifest()).toEqual(before);
     expect(existsSync(sqlite)).toBe(false);
+  }, 90_000);
+
+  it("rejects a database binding without the bound schema identity", async () => {
+    const before = manifest();
+    const held = await client!.query("SELECT value FROM first_schema.meta WHERE key='backend_binding'");
+    const withoutSchema = { ...JSON.parse(held.rows[0].value) };
+    delete withoutSchema.schema;
+    const dest = join(scratch, "missing-schema-binding.sqlite");
+    await client!.query("UPDATE first_schema.meta SET value=$1 WHERE key='backend_binding'", [JSON.stringify(withoutSchema)]);
+    try {
+      const r = cli(["db", "snapshot", "--out", dest]);
+      expect(r.rc, r.output).toBe(1);
+      expect(r.json.error).toMatch(/binding has no matching schema identity/);
+      expect(existsSync(dest)).toBe(false);
+      expect(manifest()).toEqual(before);
+      expect(cli(["db", "init"]).rc).toBe(1);
+    } finally {
+      await client!.query("UPDATE first_schema.meta SET value=$1 WHERE key='backend_binding'", [held.rows[0].value]);
+    }
+    const restored = ok(["db", "snapshot"]);
+    expect(restored.sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(readFileSync(restored.path).length).toBeGreaterThan(0);
+    expect(manifest()).toContain(basename(restored.path));
+  }, 90_000);
+
+  it("preserves snapshots for a legacy PG binding that records only the target hash", async () => {
+    const legacyHome = join(scratch, "legacy-bound");
+    const held = await client!.query("SELECT value FROM first_schema.meta WHERE key='backend_binding'");
+    const binding = JSON.parse(held.rows[0].value);
+    delete binding.schema;
+    await client!.query("UPDATE first_schema.meta SET value=$1 WHERE key='backend_binding'", [JSON.stringify(binding)]);
+    try {
+      ok(["db", "bind-pg"], legacyHome);
+      expect(JSON.parse(readFileSync(join(legacyHome, "pg-binding.json"), "utf8")).schema).toBeUndefined();
+      const result = ok(["db", "snapshot"], legacyHome);
+      expect(createHash("sha256").update(readFileSync(result.path)).digest("hex")).toBe(result.sha256.slice(7));
+    } finally {
+      await client!.query("UPDATE first_schema.meta SET value=$1 WHERE key='backend_binding'", [held.rows[0].value]);
+    }
   }, 90_000);
 
   it("feeds verify run and archive verify through the SQLite snapshot chain", () => {

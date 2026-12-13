@@ -996,7 +996,12 @@ async function snapshotPgWorkspace(env: Env, file: string, rest: string[], outFl
           const columns = Object.fromEntries(tables.map(t => [t, mem.all(`PRAGMA table_info(${t})`).map(c => String(c.name))]));
           await requirePgColumns(db, columns);
           if (local || await q.get("SELECT 1 FROM meta WHERE key='backend_binding'")) {
-            await verifyPgBinding(db, url);
+            const bound = await verifyPgBinding(db, url);
+            // Schema-bound workspaces require the same identity on both sides. Older
+            // bind-pg workspaces record only the target hash and remain readable.
+            if (local?.schema !== undefined && bound.schema !== schema) {
+              throw new PgCapabilityError("PG database binding has no matching schema identity. No changes made.");
+            }
           }
           mem.exec("PRAGMA foreign_keys=OFF; BEGIN; DELETE FROM schema_migrations");
           await materializePgMirror(q, mem, tables, new Set(), true);
