@@ -11,6 +11,8 @@ Operational tools: config registry, PG sync/migrate, db/job/agent/config CLI han
 
 Import from `@ygl/ops-tools` when you need operational tools: config registry, pg sync/migrate, db/job/agent/config cli handlers.
 
+`db migrate pg` freezes the source during the copy and marks it as a read-only archive after PG commits. The JSON receipt includes `source_archived: true`. `db sync pg` remains a refreshable mirror.
+
 ## Configuration ownership
 
 The registry and pure readers live in core/database; this package retains `configSet/configReset`, audit events, secret masking and export filtering. Existing reader exports from `src/config.ts` and the package entry remain transition-compatible re-exports of the same functions and registry, not a second source of defaults. Domain packages depend on core/database rather than importing ops for configuration.

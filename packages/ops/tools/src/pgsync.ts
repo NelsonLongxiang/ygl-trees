@@ -16,7 +16,8 @@
  *    declaration order derived from the source schema
  */
 import { randomBytes } from "node:crypto";
-import { type DB, SCHEMA_VERSION } from "../../../core/database/src/db";
+import { unlinkSync } from "node:fs";
+import { type DB, SCHEMA_VERSION, SQLITE_ARCHIVE_KEY, SQLITE_ARCHIVE_MESSAGE } from "../../../core/database/src/db";
 import { checkPgWorkspace, currentPgSchema, pgTargetHash, PgCapabilityError, publishPgBinding, requirePgSchemaBinding, requirePgSchemaVersion, verifyPgBinding } from "../../../core/database/src/pg-workspace";
 import { ngram } from "../../../core/text/src/text";
 import { exportableRows } from "./config";
@@ -376,11 +377,74 @@ export async function initializePgWorkspace(home: string, url: string, version: 
   return { dialect: "pg", created, local_created: localCreated, schema_version: SCHEMA_VERSION, url_hash: hash };
 }
 
+/** Freeze the source data during cutover and archive it only after PG commits. */
+export async function migrateAndArchiveSqlite(db: DB, url: string, fresh: boolean) {
+  const targetStatus = `PG target set, ${url.length} chars`;
+  try {
+    pgTargetHash(url);
+  } catch {
+    throw new PgCapabilityError(`Invalid migration target (${targetStatus}). Use YGL_PG_URL to select PostgreSQL.`);
+  }
+  db.exec("BEGIN IMMEDIATE");
+  let pgCommitted = false;
+  try {
+    if (db.get("SELECT 1 FROM meta WHERE key=?", [SQLITE_ARCHIVE_KEY])) {
+      throw new PgCapabilityError(SQLITE_ARCHIVE_MESSAGE);
+    }
+    // Lock-less clients may already hold a connection. Put the DML guard in
+    // the file itself so they see it as soon as the archive commits.
+    const quote = (identifier: string) => '"' + identifier.replaceAll('"', '""') + '"';
+    const tables = db.all<{ name: string }>("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT GLOB 'sqlite_*'");
+    for (const { name } of tables) {
+      for (const op of ["INSERT", "UPDATE", "DELETE"]) {
+        db.exec(`CREATE TRIGGER ${quote(`ygl_pg_archive_${op}_${name}`)} BEFORE ${op} ON ${quote(name)}
+          WHEN EXISTS (SELECT 1 FROM meta WHERE key='${SQLITE_ARCHIVE_KEY}')
+          BEGIN SELECT RAISE(ABORT, '${SQLITE_ARCHIVE_MESSAGE}'); END`);
+      }
+    }
+    const result = await migrateToPg(db, url, fresh);
+    pgCommitted = true;
+    db.run("INSERT INTO meta (key,value) VALUES (?,?)", [SQLITE_ARCHIVE_KEY, new Date().toISOString()]);
+    db.exec("COMMIT");
+    return { ...result, source_archived: true as const };
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* COMMIT may already have ended the transaction */ }
+    if (pgCommitted) {
+      throw new PgCapabilityError(`PostgreSQL committed (${targetStatus}), but the SQLite archive could not be confirmed. Stop source writes and check both databases before retrying.`);
+    }
+    if (error instanceof PgCapabilityError) throw error;
+    throw new PgCapabilityError(`Migration did not confirm a PostgreSQL commit (${targetStatus}). The SQLite archive was not published. Check the target before retrying.`);
+  }
+}
+
+/** Remove archive guards and the marker only on an explicitly reopened source. */
+export function unarchiveSqlite(db: DB): { archive_removed: boolean } {
+  let archiveRemoved = false;
+  // The marker is written only after PG has committed; this operation never touches PG.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const present = db.get("SELECT 1 FROM meta WHERE key=?", [SQLITE_ARCHIVE_KEY]);
+    if (!present) { db.exec("COMMIT"); return { archive_removed: false }; }
+    {
+      for (const trigger of db.all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'ygl_pg_archive_*'")) {
+        db.exec('DROP TRIGGER IF EXISTS "' + trigger.name.replaceAll('"', '""') + '"');
+      }
+      db.run("DELETE FROM meta WHERE key=?", [SQLITE_ARCHIVE_KEY]);
+      archiveRemoved = true;
+    }
+    db.exec("COMMIT");
+    return { archive_removed: archiveRemoved };
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* the transaction may already have ended */ }
+    throw error;
+  }
+}
+
 /**
  * One-time migration of the whole library into a standalone PG database.
  * Atomic (single transaction: DDL + data + verification), refuses a non-
- * empty target unless `fresh` drops the existing tables first. After
- * migration the CLI keeps working on SQLite only — no dual writes.
+ * empty target unless `fresh` replaces the existing tables. CLI callers
+ * archive the source separately. Replay/import callers keep using this copy primitive.
  */
 export async function migrateToPg(db: DB, url: string, fresh = false): Promise<MigrateResult> {
   let pg: any;
@@ -395,8 +459,8 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
   // type check: scan INTEGER columns for non-integer values, name the offender.
   const typeErrors = preflightTypeCheck(db);
   if (typeErrors.length) {
-    const lines = typeErrors.slice(0, 5).map((e) => `  ${e.table}.${e.column} rowid=${e.rowid}: value "${e.value}" is not a valid INTEGER`);
-    throw new Error(
+    const lines = typeErrors.slice(0, 5).map((e) => `  ${e.table}.${e.column} rowid=${e.rowid}: value is not a valid INTEGER`);
+    throw new PgCapabilityError(
       `pre-flight type check failed (${typeErrors.length} issue(s)) — fix these before migrating:\n${lines.join("\n")}${typeErrors.length > 5 ? `\n  ...and ${typeErrors.length - 5} more` : ""}\n  hint: ygl-trees db sql "UPDATE <table> SET <column>=<int> WHERE rowid=<rowid>"`
     );
   }
@@ -408,35 +472,37 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
     const ver = (await client.query("SELECT version()")).rows[0].version;
     const fulltext: MigrateResult["fulltext"] = verNum >= 120000 ? "tsvector+GIN" : "ngram-only(pg<12)";
 
-    // guard: refuse a target that already holds our tables with data
-    if (!fresh) {
-      for (const t of MIGRATE_TABLES) {
-        const exists = await client.query(
-          `SELECT 1 AS hit FROM information_schema.tables WHERE table_name=$1`, [t]
-        );
-        if (exists.rowCount) {
-          const n = (await client.query(`SELECT count(*)::int n FROM "${t}"`)).rows[0].n;
-          if (n > 0)
-            throw new Error(
-              `target already contains data (table ${t}, ${n} rows) — migration is one-time; ` +
-                `use --fresh to drop and recreate, or 'db sync pg' for a refreshable mirror`
-            );
-        }
-      }
-    } else {
-      for (const t of [...MIGRATE_TABLES].reverse())
-        await client.query(`DROP TABLE IF EXISTS "${t}" CASCADE`);
-    }
-
+    const rows = { query: async (sql: string, params?: unknown[]) => (await client.query(sql, params)).rows };
+    const schema = await currentPgSchema(rows);
     await client.query("BEGIN");
     try {
+      await client.query("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), true)", [schema]);
+      if (fresh) {
+        for (const table of [...MIGRATE_TABLES].reverse()) {
+          await client.query(`DROP TABLE IF EXISTS "${table}" CASCADE`);
+        }
+      } else {
+        for (const table of MIGRATE_TABLES) {
+          const found = await client.query(
+            `SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1`, [table],
+          );
+          if (!found.rowCount) continue;
+          const n = (await client.query(`SELECT count(*)::int n FROM "${table}"`)).rows[0].n;
+          if (n > 0) {
+            throw new PgCapabilityError(
+              `target already contains data (table ${table}, ${n} rows) — migration is one-time. ` +
+                `Use --fresh to replace the tables, or 'db sync pg' for a refreshable mirror.`,
+            );
+          }
+        }
+      }
       await createPgSchema(client, verNum >= 120000);
       // drift guard: hand-written DDL must match the live SQLite columns
       for (const t of MIGRATE_TABLES) {
         const src = (db.all(`PRAGMA table_info(${t})`) as any[]).map((c) => c.name).sort();
         const dst = (
           await client.query(
-            `SELECT column_name FROM information_schema.columns WHERE table_name=$1`, [t]
+            `SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1`, [t]
           )
         ).rows.map((r: any) => r.column_name);
         const want = new Set(src);
@@ -455,9 +521,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       const result: Array<{ table: string; rows: number }> = [];
       for (const t of MIGRATE_TABLES) {
         const rows = await copyTable(client, db, t, true);
-        // verify per-table count inside the same transaction
-        const n = (await client.query(`SELECT count(*)::int n FROM "${t}"`)).rows[0].n;
-        if (n !== rows) throw new Error(`count mismatch on ${t}: copied ${rows}, found ${n}`);
+        await verifyCopiedRows(client, db, t, exactSourceRows(db, t));
         result.push({ table: t, rows });
       }
       // #205 S2 C9 migration boundary: SQLite history never carries live PG leases,
@@ -498,7 +562,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       try {
         constraints = await constraintCounts(client);
       } catch (e: any) {
-        constraints = { fk: -1, unique: -1, diag: `catalog stats unavailable after commit: ${String(e?.message || e)}` } as any;
+        constraints = { fk: -1, unique: -1, diag: "catalog stats unavailable after commit" } as any;
       }
       return { tables: result, server_version: ver, constraints, fulltext };
     } catch (e) {
@@ -506,7 +570,28 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       throw e;
     }
   } finally {
-    await client.end();
+    // Cleanup must not hide a committed migration or the primary refusal.
+    await client.end().catch(() => undefined);
+  }
+}
+
+/** SQLite INTEGER values above 2^53 keep their exact text only through CAST, not through a JS number. */
+function exactSourceRows(db: DB, table: string): any[] {
+  const columns = db.all(`PRAGMA table_info(${table})`) as any[];
+  const select = columns.map((c) => /INT/i.test(c.type) ? `CAST("${c.name}" AS TEXT) AS "${c.name}"` : `"${c.name}"`).join(",");
+  return db.all(`SELECT ${select} FROM "${table}"`);
+}
+
+/** Compare copied rows with the SQLite text before an archive is published.
+ * Both sides stay text: an int8 or INTEGER value above 2^53 must not pass through a JS number. */
+async function verifyCopiedRows(client: any, db: DB, table: string, expectedRows: any[]): Promise<void> {
+  const columns = Object.keys(expectedRows[0] ?? {});
+  const actual = (await client.query(`SELECT ${columns.map((c) => `CAST("${c}" AS TEXT) AS "${c}"`).join(",")} FROM "${table}"`)).rows;
+  const sort = (rows: string[]) => rows.sort();
+  const expected = sort(expectedRows.map((row) => JSON.stringify(columns.map((column) => row[column] === null || row[column] === undefined ? null : Buffer.isBuffer(row[column]) ? row[column].toString("hex") : String(row[column])))));
+  const found = sort(actual.map((row: any) => JSON.stringify(columns.map((column) => row[column] === null || row[column] === undefined ? null : String(row[column])))));
+  if (expected.length !== found.length || expected.some((row, index) => row !== found[index])) {
+    throw new PgCapabilityError(`Migration row values differ from the SQLite source (table ${table}); PG transaction rolled back, SQLite archive not published`);
   }
 }
 

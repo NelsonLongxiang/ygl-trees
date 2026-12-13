@@ -229,7 +229,8 @@ ygl-trees webui export --out d.json # 服务形态 JSON 快照（不是可直接
 ```bash
 ygl-trees db export <file.sql>          # 全部数据表 + 行数摘要
 ygl-trees db sync pg <url>              # 可刷新 PK-only 镜像
-ygl-trees db migrate pg <url> [--fresh] # 一次性完整保真迁移
+ygl-trees db migrate pg [--fresh]       # 由 YGL_PG_URL 选 PG 目标，成功后将源 SQLite 归档为只读
+ygl-trees db unarchive                   # 在独立 YGL_HOME 中恢复一个归档副本为 SQLite 工作区
 ygl-trees job add <title> --every 60 -- <cmd>      # 选项写在 -- 之前；cron 每分钟跑 job tick
 ygl-trees job add "闸门探针" --every 30 -- node probe.mjs   # 树节奏化监控：任意命令皆可（0.79.1 实证）
 ```

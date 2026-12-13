@@ -20,6 +20,8 @@ function loadNativeDatabase(): any {
 }
 
 export const SCHEMA_VERSION = 19;
+export const SQLITE_ARCHIVE_KEY = "sqlite.pg_archive";
+export const SQLITE_ARCHIVE_MESSAGE = "SQLite source is a read-only archive after PG migration. Open it with a read-only SQLite client or use the migrated PG workspace.";
 
 /** #51: ONE SQLite driver for every write path. The wasm driver's Node VFS
  *  implements its own lock protocol that native SQLite (better-sqlite3, used
@@ -48,10 +50,10 @@ class StmtAdapter {
 
 class SqliteDatabase {
   private readonly db: any;
-  constructor(file: string) {
+  constructor(file: string, opts?: { readonly?: boolean; reopenArchive?: boolean }) {
     const NativeDatabase = loadNativeDatabase();
     try {
-      this.db = new NativeDatabase(file);
+      this.db = new NativeDatabase(file, opts?.reopenArchive === true ? { fileMustExist: true } : opts?.readonly ? { readonly: true } : undefined);
     } catch (e) {
       throw wrapNativeAbiError(e);
     }
@@ -206,7 +208,7 @@ export class DB {
   /** Requested mode could NOT be applied (another connection keeps WAL open). */
   journalBlocked: { want: string; actual: string } | null = null;
 
-  constructor(file: string, opts?: { lock?: boolean; managed?: boolean }) {
+  constructor(file: string, opts?: { lock?: boolean; managed?: boolean; reopenArchive?: boolean }) {
     this.managed = opts?.managed === true;
     const existed = fs.existsSync(file) && (() => { try { return fs.statSync(file).size > 0; } catch { return false; } })();
     // #18: DB-free surfaces (verify example / lint-candidates / probe) must not
@@ -340,7 +342,8 @@ export class DB {
       // 0.79.1: self-reported holder identity — the collision error and
       // `db unlock` read this back instead of guessing who holds the lock.
       try {
-        const cmd = [process.argv0, ...process.argv.slice(1)].join(" ").slice(0, 240);
+        const args = process.argv.slice(1).map((arg) => /^postgres(ql)?:\/\//i.test(arg) ? `[PG target set, ${arg.length} chars]` : arg);
+        const cmd = [process.argv0, ...args].join(" ").slice(0, 240);
         fs.writeFileSync(path.join(lockDir, "cmd"), cmd);
       } catch { /* identity is best-effort */ }
       // P1 cold-user report (Windows): `process.on("exit")` rmSync can silently
@@ -366,7 +369,13 @@ export class DB {
     } finally { admission?.release(); }
     let opened: SqliteDatabase | undefined;
     try {
-      this.db = opened = new SqliteDatabase(file);
+      if (opts?.reopenArchive === true && !existed) throw new Error("SQLite archive file does not exist; no database created");
+      if (opts?.reopenArchive === true && !existed) throw new Error("SQLite archive file does not exist; no database created");
+      this.db = opened = new SqliteDatabase(file, opts);
+      if (existed && !opts?.reopenArchive && this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()
+          && this.db.prepare("SELECT 1 FROM meta WHERE key=?").get([SQLITE_ARCHIVE_KEY])) {
+        throw new Error(SQLITE_ARCHIVE_MESSAGE);
+      }
       {
         const desired = journalModeDesired();
         const cur = String((this.db.prepare("PRAGMA journal_mode").get() as any)?.journal_mode || "").toLowerCase();
@@ -396,7 +405,7 @@ export class DB {
       // loss may roll back the last transactions; the database cannot corrupt.
       this.db.exec("PRAGMA synchronous=NORMAL");
       this.db.exec("PRAGMA foreign_keys=ON");
-      this.migrate();
+      if (opts?.reopenArchive !== true) this.migrate();
     } catch (primary) {
       this.removeExitCleanup();
       const cleanupErrors: unknown[] = [];

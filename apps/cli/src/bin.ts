@@ -870,6 +870,13 @@ export async function main(argv: string[]): Promise<number> {
   // profile; per-plugin issues surface through StartupError → diagnostics.
   const VERSION = appVersion();
   let booted: BootedApp;
+  // #176 W2-S5: unarchive is the explicit recovery entry for an archived SQLite copy.
+  // It must open that file before the ordinary workspace face is composed.
+  if (!pgUrl && group === "db" && action === "unarchive") {
+    const { run: runDb } = await import("../../../packages/ops/tools/src/db-cmds");
+    const env = { ctx, orm, invocation, detachControl, stagePublication, db: null, store: null, asyncStore: null, cordis: null, home, dbFile: file, pgUrl: undefined, plugins: { loaded: [], commands: [] }, version: appVersion() } as unknown as Parameters<typeof runDb>[0];
+    return runDb(env, action, args._.slice(2), args);
+  }
   // B7：PG 模式跳过 SQLite Cordis boot——db/store 为 null，asyncStore 走 PgAsyncDb
   // （直连面已在上方 allowlist 收口；写面/事件面全部点名拒绝，不静默回落）。
   if (pgUrl) {
@@ -1285,6 +1292,7 @@ export function generateLlmsManifest(): string {
     ]],
     ["db", "Database operations", [
       ["db init", "create workspace + schema (auto-imports 12 built-in skills)"],
+      ["db unarchive", "reopen an archived SQLite copy: removes the archive marker and write guards"],
       ["db stats", "row counts per table"],
       ["db export <file>", "full backup"],
       ["db import <file.sql>", "restore a dump into PG (PG: YGL_DB_URL)"],
