@@ -150,6 +150,17 @@ describe("#119 MCP argv and request-session safety",()=>{
   const argvAbsent=childInvocations[childInvocations.length-1]?.argv??[];
   expect(argvAbsent.join(" ")).not.toContain("--no-archive");
  });
+ it.each(["verify", "trees"])("%s run forwards no_archive as a bare flag only when true (#259)", async (tool) => {
+  for (const no_archive of [true, false, undefined]) {
+   const params = { a: "spec_none", b: "snapshot.sqlite", ...(no_archive === undefined ? {} : { no_archive }) };
+   const args = tool === "trees" ? { domain: "verify", action: "run", params } : { action: "run", ...params };
+   const before = childInvocations.length;
+   await call(tool, args); // Missing spec is expected: this test checks the HTTP-to-CLI mapping.
+   expect(childInvocations.slice(before).map(child => child.argv.slice(2))).toEqual([
+    ["verify", "run", "spec_none", "--db", "snapshot.sqlite", ...(no_archive === true ? ["--no-archive"] : [])],
+   ]);
+  }
+ });
  it("PG credentials stay in the controlled child env, never argv or error output",async()=>{
   const url="postgres://vrfyuser:vrfypass@127.0.0.1:1/no-db?password=vrfypass";
   const tools=buildTools({...environment,YGL_HOME:join(home,"pg-failure"),YGL_DB_URL:url});const tool=tools.find(t=>t.name==="write")!;

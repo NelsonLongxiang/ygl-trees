@@ -470,7 +470,7 @@ export function buildTools(env: NodeJS.ProcessEnv = process.env): McpTool[] {
           as_of: { type: "string", description: "prepare: ISO-8601 moment the snapshot describes (required; #171 — no default to the freeze time)" },
           spec_version: { type: "number", description: "trace/tree-trace: kept old spec version N (#242)" },
           checker: { type: "string", description: "example: checker type filter" },
-          no_archive: { type: "boolean", description: "tree-run: skip archive (--no-archive)" },
+          no_archive: { type: "boolean", description: "run and tree-run: skip archive (--no-archive); default false" },
         },
         required: ["action", "a"],
       },
@@ -478,7 +478,7 @@ export function buildTools(env: NodeJS.ProcessEnv = process.env): McpTool[] {
         switch (String(a.action)) {
           case "submit": return runCli(["verify", "submit", "--title", String(a.a), "--text", String(a.b ?? a.a)]);
           case "prepare": return runCli(["verify", "prepare", String(a.a), ...opt("--candidates", a.b), ...opt("--reviews", a.c), ...opt("--db", a.db), ...opt("--as-of", a.as_of)]);
-          case "run": return runCli(["verify", "run", String(a.a), ...opt("--db", a.b)]);
+          case "run": return runCli(["verify", "run", String(a.a), ...opt("--db", a.b), ...(a.no_archive === true ? ["--no-archive"] : [])]);
           case "report": return runCli(["verify", "report", String(a.a)]);
           case "archive": return runCli(["verify", "archive", "verify", String(a.a)]);
           case "meta": return runCli(["verify", "meta", String(a.a)]);
