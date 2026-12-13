@@ -353,7 +353,7 @@ describe.skipIf(!HAS_BIN)("#93 B7 PG boot hardening", () => {
     expect(r.out).not.toContain("s3cretPW");
   });
 
-  it("PG target formatting is consistent across ordinary and refusal output", () => {
+  it("PG diagnostics hide credentials and SQLite-only refusals give only target status and length", () => {
     const secret = "fixture-private-value";
     const key = [..."PaSsWoRd"].map(c => "%" + c.charCodeAt(0).toString(16)).join("");
     const targets = [
@@ -372,6 +372,13 @@ describe.skipIf(!HAS_BIN)("#93 B7 PG boot hardening", () => {
           expect(r.rc, argv.join(" ") + (target.valid ? " valid target" : " invalid target")).toBe(target.valid ? expected : 2);
           expect(r.raw).not.toContain(secret);
           expect(r.raw).not.toContain("fixture-user");
+          if (argv[0] === "kb") {
+            const message = json ? JSON.parse(r.out).error : r.raw;
+            expect(message).toContain(`PG mode (YGL_DB_URL is set, ${target.value.length} chars): this command needs the SQLite workspace face`);
+            for (const part of ["postgres://", "127.0.0.1:1", "[invalid", "/none", "application_name", "reader"]) {
+              expect(r.raw).not.toContain(part);
+            }
+          }
           if (json) expect(() => JSON.parse(r.out)).not.toThrow();
           expect(existsSync(join(caseHome, "ygl-trees.db"))).toBe(false);
         }

@@ -26,7 +26,7 @@ describe("#176 W1-P1 PG gate contract", () => {
   });
 
   it("the refusal text names predict list/score and keeps audit out", () => {
-    const line = bin().split("\n").find((l) => l.includes("PG mode (YGL_DB_URL=")) || "";
+    const line = bin().split("\n").find((l) => l.includes("this command needs the SQLite workspace face;")) || "";
     expect(line).toContain("predict list/score (no audit)");
   });
 
