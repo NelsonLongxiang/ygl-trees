@@ -627,6 +627,53 @@ describe("verify prune --check-budget (#259 C3/D3 read-only storage budget audit
     expect(overBoth.verdict).toBe("FAIL");
   });
 
+  it.each(["verify", "reports", "archives"])("leaves a linked %s directory unmeasured", (entry) => {
+    const fixture = home();
+    const root = join(fixture, "verify");
+    const path = entry === "verify" ? root : join(root, entry);
+    writeFileSync(join(path, "fixture.json"), "report bytes");
+    const target = join(fixture, "linked-target");
+    renameSync(path, target);
+    symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
+
+    expect(measureVerifyStorage(root, { maxBytes: 1, maxReports: 1 })).toMatchObject({
+      verdict: "FAIL",
+      over_budget: false,
+      reports_files: 0,
+      archives_files: 0,
+      verify_bytes: 0,
+      unreadable: [path + ": symbolic link"],
+    });
+    expect(readFileSync(join(target, "fixture.json"), "utf8")).toBe("report bytes");
+  });
+
+  it("bundled CLI reports a linked reports directory as an unmeasured fleet member", () => {
+    const linked = repo();
+    const healthy = repo();
+    for (const { results } of [linked, healthy]) {
+      writeFileSync(join(results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
+    }
+    const reports = join(linked.v, "reports");
+    const target = join(linked.dir, "linked-target");
+    writeFileSync(join(reports, "fixture.json"), "report bytes");
+    renameSync(reports, target);
+    symlinkSync(target, reports, process.platform === "win32" ? "junction" : "dir");
+    const result = spawnSync(process.execPath, [
+      BIN, "verify", "prune", "--check-budget", "--repo", linked.dir, "--repo", healthy.dir,
+      "--max-reports", "1", "--max-bytes", "1", "--json",
+    ], { cwd: ROOT, encoding: "utf8", env: { ...process.env, YGL_HOME: home(), YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" } });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      overall: "FAIL",
+      over_budget_members: [],
+      unmeasured_members: [basename(linked.dir)],
+      repos: [
+        { repo: linked.dir, verdict: "FAIL", unreadable: [reports + ": symbolic link"] },
+        { repo: healthy.dir, verdict: "PASS" },
+      ],
+    });
+  });
+
   it("prunePreflight enforces --check-budget mutual exclusion and positive-integer budget bounds (rc=2)", () => {
     expect(prunePreflight({ "check-budget": true })).toBeNull();
     expect(prunePreflight({ "check-budget": true, "max-reports": "2000", "max-bytes": "1073741824" })).toBeNull();
