@@ -21,7 +21,7 @@ kind: 参考
 
 - **判据**：显式请求项目时，`current_project` 与 `project.name` 均返回该项目。请求不存在的项目时返回 `project not found`。
 - **工具**：MCP `tools/call` 调用 `trees`，参数为 `domain: "agent"`、`action: "brief"`、`params.project`。
-- **往返**：2026-12-14T01:36:16.272Z 正例返回 `g3-selected-project`，`selection_source: "flag"`。2026-12-14T01:36:16.565Z 反例返回 `{"rc":1,"error":"project not found: g3-missing-project"}`。 [请求与响应字段摘录](real-calls/96-2026-12-14/round-trips.json) · [校验回执](real-calls/96-2026-12-14/receipt.json) 两轮完整 stdio 原文留存于团队 ygl-trees 记录 `1442596528`。按公开摘录的取值口径核算记录正文 SHA-256，应为 `9bda80e1551b78042d60f0613f99700d47a2bd2d8887128435485f99efc2b819`。
+- **往返**：2026-12-14T01:36:16.272Z 正例返回 `g3-selected-project`，`selection_source: "flag"`。2026-12-14T01:36:16.565Z 反例返回 `{"rc":1,"error":"project not found: g3-missing-project"}`。 [请求与响应字段摘录](real-calls/96-2026-12-14/round-trips.json) · [校验回执](real-calls/96-2026-12-14/receipt.json) [完整 stdio 回执](real-calls/96-2026-12-14/stdio-capture.json) 保留两轮请求及响应信封。正例响应中的 `workspace` 和 `db` 路径已脱敏。回执 SHA-256 为 `595a03a760f019a1ab57a00bc742e9531a7a5cb5a21615fd5628d064a925b6bd`。
 - **rc**：0（正例，MCP 成功应答）；反例 1（错误载荷）。
 - **反证**：正例项目字段不匹配，或反例成功并回落到默认项目，均使本条不成立。
 

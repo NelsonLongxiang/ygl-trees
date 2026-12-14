@@ -6,7 +6,7 @@
     "project new g3-selected-project",
     "project new g3-default-project"
   ],
-  "projection": "Selected response fields only. Complete MCP stdin/stdout is retained in the scoped ygl-trees team KB.",
+  "projection": "Selected response fields. The complete request and response envelopes, with two fixture paths redacted, are in stdio-capture.json.",
   "runs": [
     {
       "started_at": "2026-12-14T01:36:15.970Z",
@@ -69,9 +69,8 @@
     }
   ],
   "original_capture": {
-    "kind": "ygl-trees.kb",
-    "id": "1442596528",
-    "sha256": "9bda80e1551b78042d60f0613f99700d47a2bd2d8887128435485f99efc2b819",
-    "hash_input": "UTF-8 bytes of the KB body exactly as returned by kb show, without enclosing JSON or an added newline."
+    "path": "stdio-capture.json",
+    "sha256": "595a03a760f019a1ab57a00bc742e9531a7a5cb5a21615fd5628d064a925b6bd",
+    "hash_input": "Complete UTF-8 file bytes, including final newline."
   }
 }
