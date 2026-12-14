@@ -1,5 +1,6 @@
 ## 未发布
 
+- **`verify prune` 保全证据，仅清理自检构建历史**（#474，Refs #259/#222，**行为变化**）：最终报告、归档侧车、归档 ZIP 以及归档和重放使用的留存快照不再进入删除计划；保留窗口只用于诊断 `reports.delete`（恒为 0）。`--apply` 只删除 `--repo` 验证器仓库 `work/results/` 中每个自检用例除最新一份外的 `selfcheck-<用例>--run_<id>.json`，并在删除前持久化整份清单、逐文件记录删除意图和结果。不带 `--repo` 时仍可运行，但零删除。#222 原先允许删除窗口外报告及归档的规则由本次保全范围取代；`verify list` 索引不再因 prune 改动。
 - **`verify instance create` 默认要求包已登记且未退役**（#440，Refs #205 S4 第一步；**行为变化**）：未登记 → rc1 `not_registered`、零写入；已退役 → rc2 `retired`。签名仍不要求（`--require-registered-pack` 才核）。新增 `--allow-unregistered` 显式放行未登记的包，输出带 `unregistered_allowed: true`，不放行已退役的包。原来直接绑未登记包的脚本（含对已有未登记实例重复 `create`）需要先 `verify pack register` 或带上该开关。`lease accept` 的默认不变。
 - **`verify instance patrol` 点名未登记的活跃实例**（#440）：结果多 `unregistered_active`（`not_registered`／`retired`），只报告，`--apply` 不据此改状态。
 

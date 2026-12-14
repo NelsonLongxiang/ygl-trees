@@ -1,40 +1,14 @@
 /**
- * #222: `verify prune` — retention for `$YGL_HOME/verify/` (reports, archive sidecars and zips, retained snapshots).
- *
- * Every `verify run` leaves a report, an archive and a retained snapshot that used to stay forever; verifier homes
- * reached tens of GiB, mostly self-check injection runs. Prune keeps the runs that carry evidence and drops the rest:
- *
- *   recent      the newest N reports of each spec (--keep-last, default 10)
- *   flip        both sides of the last F changes of `overall` per spec (--keep-flips, default 10; 0 = none)
- *   first       the first report of each spec_version
- *   pinned      a run id named anywhere in a --keep-runs-in file or folder (any file type, binary included), a
- *               graduation record, a tree report, an unreadable report, or the registry's verifier_runs
- *   cited       named by the retained snapshot of a run that is kept (an aggregate's children), transitively
- *   young       finished less than M minutes ago (--min-age-minutes, default 60) — protects runs in flight
- *   unreadable  a report that cannot be parsed is never deleted
- *
- * The default is a dry run that changes no file. `--apply` deletes, per pruned run, the archive zips its sidecar lists
- * inside `archives/`, then the sidecar, then the report (an interrupted apply leaves a plain unarchived report that the
- * next prune still sees), and last the retained snapshots no remaining report references — re-read after the report
- * deletions, so a report that could not be deleted keeps its snapshot. A zip is deleted only when its real path (links
- * and junctions resolved) lies inside `archives/` and no other surviving sidecar lists it. Orphan snapshots are counted,
- * never deleted. Every usage check runs before any verify-root I/O (#175 ordering), and the command runs before the CLI
- * boots a workspace: no database is opened or migrated; the registry's run ids are read from the SQLite file read-only.
- *
- * `--repo <verifier-repo>` (repeatable) points prune at verifier repositories that follow the fleet layout
- * (`state/home/verify`, `work/results/latest.json` with contract ygl-verifier-latest/1, optional `ledger/`), so any
- * node can clean every verifier it hosts with one command. For each repo the pins come from the whole repository —
- * every file of any type outside `state/`, `.git/` and `node_modules/` (a ledger kept as SQL or a database counts) —
- * except the self-check working copies under `work/` (`selfcheck-*`) and the self-check history
- * (`work/results/selfcheck-<case>--run_<id>.json`, one per run), which keeps its newest file per case. The repo's own
- * workspace database is never opened.
+ * Verify prune preserves reports, archive registrations, ZIPs and replay snapshots.
+ * The retention rules classify reports for diagnostics. Deletion is limited to
+ * superseded self-check history generated under a verifier repository's work/results/.
+ * A dry run writes nothing, and --apply journals the entire deletion plan first.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Ctx } from "../../../core/database/src/types";
 import { emitJson, bad, C, head, out, paint, table } from "../../../core/text/src/fmt";
-import { dropFromListIndex } from "./verify-list-index";
 
 export const PRUNE_FLAGS = ["keep-last", "keep-flips", "keep-runs-in", "min-age-minutes", "repo", "apply", "check-budget", "max-reports", "max-bytes"];
 export const USAGE_PRUNE = "usage: verify prune [--repo <verifier-repo>]... [--keep-last N] [--keep-flips N] [--keep-runs-in <file|dir>]... [--min-age-minutes M] [--apply] | --check-budget [--repo <verifier-repo>]... [--max-reports N] [--max-bytes B]";
@@ -77,7 +51,6 @@ export interface PruneOptions {
 const SELFCHECK_HISTORY = /^selfcheck-(.+)--run_[0-9a-f]{12,64}\.json$/;
 
 const RUN_TOKEN = /run_[0-9a-f]{12,64}/g;
-const SHA_TOKEN = /[0-9a-f]{64}/g;
 /** Directories a pin walk never enters, wherever they sit. */
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 const CHUNK = 8 * 1024 * 1024;
@@ -160,10 +133,8 @@ export interface PrunePlan {
   snapshots: { total: number; keep: number; delete: string[]; orphan: number; orphan_bytes: number };
   bytes: { reports: number; archives: number; snapshots: number; total: number };
   specs: Array<{ spec_id: string; total: number; keep: number; delete: number; oldest_deleted: string; newest_deleted: string }>;
-  /** Run ids to delete, oldest first. */
-  delete: string[];
-  /** Snapshot shas a kept, young or unreadable run may still need (re-checked before an apply deletes). */
-  keptShas: Set<string>;
+  /** Run ids outside the reporting retention window, oldest first. Never deletion candidates. */
+  outsideRetention: string[];
 }
 
 function size(path: string): number {
@@ -294,54 +265,15 @@ function readReport(file: string): RunRecord | null {
   }
 }
 
-/** True when `file` exists and its real path (symlinks and junctions resolved) lies inside the real `dirReal`. */
-function realInside(dirReal: string, file: string): boolean {
-  try {
-    const rel = relative(dirReal, realpathSync(file));
-    return !!rel && !rel.startsWith("..") && !isAbsolute(rel);
-  } catch {
-    return false;
-  }
-}
-
-/** The zips a sidecar lists, kept only when their real path lies inside `archives/` (a sidecar written on another
- *  machine falls back to its file name there; a zip written with `archive --out` elsewhere, or reached through a link
- *  or junction that leaves `archives/`, is never touched). */
-function sidecarZips(archives: string, archivesReal: string, sidecar: string): string[] {
-  let entries: any[] = [];
-  try {
-    entries = JSON.parse(readFileSync(sidecar, "utf8"))?.archives ?? [];
-  } catch {
-    return [];
-  }
-  const out: string[] = [];
-  for (const a of Array.isArray(entries) ? entries : []) {
-    for (const cand of [String(a?.path ?? ""), join(archives, basename(String(a?.filename ?? "")))]) {
-      if (!cand) continue;
-      const abs = resolve(cand);
-      if (archivesReal && realInside(archivesReal, abs)) {
-        out.push(realpathSync(abs));
-        break;
-      }
-    }
-  }
-  return out;
-}
-
-/** Decide what prune keeps and deletes. Reads only; `extraPins` carries run ids from outside the verify root
- *  (the registry's verifier_runs); `skip` leaves paths out of the pin walk. */
 export function planPrune(root: string, options: PruneOptions, extraPins: Iterable<string> = [], now = Date.now(), pinPaths: string[] = [], skip?: (path: string) => boolean): PrunePlan {
   const reportsDir = join(root, "reports");
-  const archives = join(root, "archives");
   const snapsDir = join(root, "snapshots");
 
   const pins = pinnedRunIds([...options.pins, ...pinPaths], new Set(extraPins), skip);
-  const keptShas = new Set<string>();
   for (const dir of ["graduations", "tree-reports"]) {
     for (const n of names(join(root, dir)).filter((f) => f.endsWith(".json"))) {
       const text = readFileSync(join(root, dir, n), "utf8");
       addRunTokens(text, pins);
-      if (dir === "tree-reports") for (const m of text.matchAll(SHA_TOKEN)) keptShas.add(m[0]);
     }
   }
 
@@ -361,11 +293,10 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
     if (!rec) {
       unreadable++;
       keep(basename(n, ".json"), "unreadable");
-      // whatever an unreadable report names — runs or snapshots — stays
+      // Retain the pin diagnostic even when a report cannot be parsed.
       try {
         const text = readFileSync(join(reportsDir, n), "latin1");
         addRunTokens(text, pins);
-        for (const m of text.matchAll(SHA_TOKEN)) keptShas.add(m[0]);
       } catch {
         /* vanished between listing and reading */
       }
@@ -409,44 +340,18 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
     }
   }
 
-  const doomed = all.filter((r) => !reasons.has(r.run_id)).sort((a, b) => a.at - b.at || a.run_id.localeCompare(b.run_id));
-  const doomedIds = new Set(doomed.map((r) => r.run_id));
-  for (const r of all) if (!doomedIds.has(r.run_id) && r.snapshot) keptShas.add(r.snapshot);
-
-  // a zip stays while any surviving sidecar lists it — kept, unreadable and orphan runs alike
-  let archivesReal = "";
-  try {
-    archivesReal = realpathSync(archives);
-  } catch {
-    /* no archives folder */
-  }
-  const keptZips = new Set<string>();
-  const sidecars: string[] = [];
-  const zips = new Set<string>();
-  const doomedSidecars: string[] = [];
-  for (const n of names(archives).filter((f) => f.endsWith(".json"))) {
-    const id = basename(n, ".json");
-    if (doomedIds.has(id)) doomedSidecars.push(join(archives, n));
-    else for (const z of sidecarZips(archives, archivesReal, join(archives, n))) keptZips.add(z);
-  }
-  for (const side of doomedSidecars) {
-    sidecars.push(side);
-    for (const z of sidecarZips(archives, archivesReal, side)) if (!keptZips.has(z)) zips.add(z);
-  }
+  const outsideRetention = all.filter((r) => !reasons.has(r.run_id)).sort((a, b) => a.at - b.at || a.run_id.localeCompare(b.run_id));
 
   const referenced = new Set(all.map((r) => r.snapshot).filter(Boolean));
   // retainSnapshot names files by the full sha; older homes may hold 12-hex short names (archive.ts reads both)
   const byShort = new Map([...referenced].map((s) => [s.slice(0, 12), s]));
   const snapFiles = names(snapsDir).filter((f) => f.endsWith(".sqlite"));
-  const delSnaps: string[] = [];
   let orphan = 0;
   let orphanBytes = 0;
-  const doomedShas = new Set(doomed.map((r) => r.snapshot).filter((s) => s && !keptShas.has(s)));
   for (const f of snapFiles) {
     const stem = basename(f, ".sqlite");
     const full = stem.length === 64 ? stem : byShort.get(stem) ?? "";
-    if (full && doomedShas.has(full)) delSnaps.push(join(snapsDir, f));
-    else if (!full || !referenced.has(full)) {
+    if (!full || !referenced.has(full)) {
       orphan++;
       orphanBytes += size(join(snapsDir, f));
     }
@@ -454,32 +359,22 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
 
   const kept_by = Object.fromEntries(KEEP_REASONS.map((k) => [k, 0])) as Record<KeepReason, number>;
   for (const s of reasons.values()) for (const k of s) kept_by[k]++;
-  const bytes = {
-    reports: doomed.reduce((n, r) => n + size(join(reportsDir, `${r.run_id}.json`)), 0),
-    archives: sidecars.reduce((n, f) => n + size(f), 0) + [...zips].reduce((n, f) => n + size(f), 0),
-    snapshots: delSnaps.reduce((n, f) => n + size(f), 0),
-    total: 0,
-  };
-  bytes.total = bytes.reports + bytes.archives + bytes.snapshots;
-
-  const specs = [...bySpec.entries()].map(([spec_id, runs]) => {
-    const gone = runs.filter((r) => doomedIds.has(r.run_id));
-    return { spec_id, total: runs.length, keep: runs.length - gone.length, delete: gone.length, oldest_deleted: gone[0]?.finished ?? "", newest_deleted: gone.at(-1)?.finished ?? "" };
-  }).sort((a, b) => b.delete - a.delete || a.spec_id.localeCompare(b.spec_id));
+  const specs = [...bySpec.entries()].map(([spec_id, runs]) => ({
+    spec_id, total: runs.length, keep: runs.length, delete: 0, oldest_deleted: "", newest_deleted: "",
+  })).sort((a, b) => a.spec_id.localeCompare(b.spec_id));
 
   return {
     root,
     options,
-    reports: { total: all.length + unreadable, keep: all.length + unreadable - doomed.length, delete: doomed.length, unreadable },
+    reports: { total: all.length + unreadable, keep: all.length + unreadable, delete: 0, unreadable },
     kept_by,
     pinned_runs: pins.size,
     pin_paths: pinPaths.length,
-    archives: { sidecars, zips: [...zips] },
-    snapshots: { total: snapFiles.length, keep: snapFiles.length - delSnaps.length - orphan, delete: delSnaps, orphan, orphan_bytes: orphanBytes },
-    bytes,
+    archives: { sidecars: [], zips: [] },
+    snapshots: { total: snapFiles.length, keep: snapFiles.length - orphan, delete: [], orphan, orphan_bytes: orphanBytes },
+    bytes: { reports: 0, archives: 0, snapshots: 0, total: 0 },
     specs,
-    delete: doomed.map((r) => r.run_id),
-    keptShas,
+    outsideRetention: outsideRetention.map((r) => r.run_id),
   };
 }
 
@@ -497,7 +392,7 @@ export interface PruneResult {
   storage_after: VerifyStorageSnapshot;
 }
 
-type PruneFiles = Record<keyof PruneResult["deleted"], string[]>;
+type PruneFiles = { selfcheck_history: string[] };
 type PruneTarget = { plan: PrunePlan; history?: HistoryPlan | null; repo?: string | null };
 type PruneJournal = {
   path: string;
@@ -519,7 +414,7 @@ function writePruneRecord(journal: PruneJournal, record: Record<string, unknown>
   }
 }
 
-type PendingDeletion = { attempt_id: string; kind: keyof PruneFiles; path: string };
+type PendingDeletion = { attempt_id: string; kind: keyof PruneResult["deleted"]; path: string };
 
 function pendingPruneDeletions(log: string): PendingDeletion[] {
   const pending = new Map<string, PendingDeletion>();
@@ -546,7 +441,7 @@ function pendingPruneDeletions(log: string): PendingDeletion[] {
 function reconcilePruneJournal(target: PruneTarget, journal: PruneJournal, pending: PendingDeletion[], at: string): void {
   if (!pending.length) return;
   const { root } = target.plan;
-  const dirs = new Map<keyof PruneFiles, string>([
+  const dirs = new Map<keyof PruneResult["deleted"], string>([
     ["reports", join(root, "reports")],
     ["sidecars", join(root, "archives")],
     ["zips", join(root, "archives")],
@@ -577,10 +472,6 @@ function withPruneJournals<T>(targets: PruneTarget[], now: Date, apply: (journal
       if (entry && !entry.isFile()) throw new Error(`prune journal is not a regular file: ${path}`);
       const fd = openSync(path, "a+");
       journals.push({ path, fd, attempt_id: randomUUID(), storage_before, bytesWritten: 0, files: {
-        reports: plan.delete.map((id) => join(plan.root, "reports", id + ".json")),
-        sidecars: plan.archives.sidecars,
-        zips: plan.archives.zips,
-        snapshots: plan.snapshots.delete,
         selfcheck_history: history?.delete ?? [],
       } });
       if (!fstatSync(fd).isFile()) throw new Error(`prune journal is not a regular file: ${path}`);
@@ -600,22 +491,25 @@ function withPruneJournals<T>(targets: PruneTarget[], now: Date, apply: (journal
   }
 }
 
-/** Carry out a plan. Reports that appeared after planning are never touched, and the snapshots they name stay. */
-export function applyPrune(plan: PrunePlan, dropFromIndex: (runIds: string[]) => void, history?: HistoryPlan, now = new Date()): PruneResult {
-  const target = { plan, history };
-  return withPruneJournals([target], now, ([journal]) => executePrune(target, journal, dropFromIndex, now));
+/** Carry out the build-output portion of a plan. */
+export function applyPrune(plan: PrunePlan, history?: HistoryPlan, now = new Date()): PruneResult {
+  const target = { plan, history, repo: history?.repo };
+  return withPruneJournals([target], now, ([journal]) => executePrune(target, journal, now));
 }
 
-function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, dropFromIndex: (runIds: string[]) => void, now: Date): PruneResult {
+function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, now: Date): PruneResult {
   const { root } = plan;
   const { path: log, storage_before, files } = journal;
-  const reportsDir = join(root, "reports");
   const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
   const failed: string[] = [];
-  const gone: string[] = [];
-  const rm = (kind: keyof PruneFiles, file: string): void => {
-    const entry = { kind, path: file };
-    // Sync the intent first so an interrupted unlink can be reconciled against the filesystem.
+  const results = history && selfcheckResults(history.repo);
+  for (const file of files.selfcheck_history) {
+    const dir = dirname(file);
+    if (!results || dir !== results || !SELFCHECK_HISTORY.test(basename(file))) {
+      failed.push(file + ": outside self-check results");
+      continue;
+    }
+    const entry = { kind: "selfcheck_history", path: file };
     writePruneRecord(journal, { event: "deleting", ...entry });
     try {
       unlinkSync(file);
@@ -623,38 +517,10 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, dro
       const error = String(e?.code || e?.message || e);
       if (e?.code !== "ENOENT") failed.push(file + ": " + error);
       writePruneRecord(journal, { event: "delete_failed", ...entry, error });
-      return;
+      continue;
     }
-    deleted[kind]++;
-    if (kind === "reports") gone.push(basename(file, ".json"));
-    // Keep journal failures outside the unlink catch. They stop the command before any further unlink.
+    deleted.selfcheck_history++;
     writePruneRecord(journal, { event: "deleted", ...entry });
-  };
-  try {
-    for (const file of files.zips) rm("zips", file);
-    for (const file of files.sidecars) rm("sidecars", file);
-    for (const file of files.reports) rm("reports", file);
-    // A report that could not be deleted or arrived after planning still protects its snapshot.
-    const keptShas = new Set(plan.keptShas);
-    for (const n of names(reportsDir).filter((f) => f.endsWith(".json"))) {
-      const rec = readReport(join(reportsDir, n));
-      if (rec?.snapshot) keptShas.add(rec.snapshot);
-      else if (!rec)
-        try {
-          for (const m of readFileSync(join(reportsDir, n), "latin1").matchAll(SHA_TOKEN)) keptShas.add(m[0]);
-        } catch {
-          /* vanished */
-        }
-    }
-    const keptShort = new Set([...keptShas].map((s) => s.slice(0, 12)));
-    for (const file of files.snapshots) {
-      const stem = basename(file, ".sqlite");
-      if (stem.length === 64 ? keptShas.has(stem) : keptShort.has(stem)) continue;
-      rm("snapshots", file);
-    }
-    for (const file of files.selfcheck_history) rm("selfcheck_history", file);
-  } finally {
-    dropFromIndex(gone);
   }
   const storage_after = snapshotVerifyStorage(root);
   // Keep the cleaning delta comparable to earlier summaries by excluding this attempt's log growth.
@@ -668,7 +534,7 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, dro
     storage_before,
     storage_after,
     specs: plan.specs.filter((s) => s.delete).map(({ spec_id, delete: n, oldest_deleted, newest_deleted }) => ({ spec_id, deleted: n, oldest_deleted, newest_deleted })),
-    run_ids_sha256: createHash("sha256").update(gone.slice().sort().join("\n")).digest("hex"),
+    run_ids_sha256: createHash("sha256").digest("hex"),
     failed: failed.length,
   });
   return { deleted, failed, log, storage_before, storage_after };
@@ -722,15 +588,26 @@ export function repoTarget(repo: string): RepoTarget {
 }
 
 export interface HistoryPlan {
+  repo: string;
   total: number;
   keep: number;
   delete: string[];
   bytes: number;
 }
 
-/** Self-check history in `work/results`: keep the newest file of each case, list the rest. */
+/** Only direct work/results directories belong to this verifier's build outputs. */
+function selfcheckResults(repo: string): string | undefined {
+  const work = join(repo, "work");
+  const results = join(work, "results");
+  if (lstatSync(work, { throwIfNoEntry: false })?.isDirectory()
+    && lstatSync(results, { throwIfNoEntry: false })?.isDirectory()) return results;
+  return undefined;
+}
+
+/** Self-check history in work/results: keep the newest regular file of each case. */
 export function planSelfcheckHistory(repo: string): HistoryPlan {
-  const results = join(repo, "work", "results");
+  const results = selfcheckResults(repo);
+  if (!results) return { repo, total: 0, keep: 0, delete: [], bytes: 0 };
   const byCase = new Map<string, Array<{ file: string; mtime: number }>>();
   for (const n of names(results)) {
     const m = SELFCHECK_HISTORY.exec(n);
@@ -738,7 +615,9 @@ export function planSelfcheckHistory(repo: string): HistoryPlan {
     const file = join(results, n);
     let mtime: number;
     try {
-      mtime = statSync(file).mtimeMs;
+      const st = lstatSync(file);
+      if (!st.isFile()) continue;
+      mtime = st.mtimeMs;
     } catch {
       continue;
     }
@@ -752,7 +631,7 @@ export function planSelfcheckHistory(repo: string): HistoryPlan {
     files.sort((a, b) => b.mtime - a.mtime || b.file.localeCompare(a.file));
     for (const f of files.slice(1)) del.push(f.file);
   }
-  return { total, keep: total - del.length, delete: del, bytes: del.reduce((n, f) => n + size(f), 0) };
+  return { repo, total, keep: total - del.length, delete: del, bytes: del.reduce((n, f) => n + size(f), 0) };
 }
 
 /** The registry's run ids, read from the workspace SQLite file read-only (never migrated). A missing file or a
@@ -988,7 +867,7 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
   const describeTargets = (journals?: PruneJournal[]) => targets.map((t, i) => {
     const view = planView(t.plan);
     const history = t.history ? { total: t.history.total, keep: t.history.keep, delete: t.history.delete.length, bytes: t.history.bytes } : null;
-    const result = journals ? executePrune(t, journals[i], (ids) => dropFromListIndex(t.plan.root, ids), now) : null;
+    const result = journals ? executePrune(t, journals[i], now) : null;
     return { repo: t.repo, view, history, result, bytes: view.bytes.total + (history?.bytes ?? 0) };
   });
   const rows = opts.apply ? withPruneJournals(targets, now, describeTargets) : describeTargets();
@@ -1015,7 +894,7 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
     out(ctx, `  snapshots  ${view.snapshots.total} total · keep ${view.snapshots.keep} · delete ${view.snapshots.delete}${view.snapshots.orphan ? ` · orphan ${view.snapshots.orphan} (${gib(view.snapshots.orphan_bytes)}, kept)` : ""}`);
     if (history) out(ctx, `  self-check history  ${history.total} files · keep ${history.keep} (newest per case) · delete ${history.delete} (${gib(history.bytes)})`);
     out(ctx, `  ${opts.apply ? "freed" : "frees"}      ${gib(view.bytes.total + (history?.bytes ?? 0))} (reports ${gib(view.bytes.reports)} · archives ${gib(view.bytes.archives)} · snapshots ${gib(view.bytes.snapshots)}${history ? ` · self-check history ${gib(history.bytes)}` : ""})`);
-    const specs = view.specs.filter((s) => s.delete).slice(0, repo ? 5 : 20);
+    const specs = view.specs.slice(0, repo ? 5 : 20);
     if (specs.length) { const cols = ["spec_id", "total", "keep", "delete", "oldest_deleted", "newest_deleted"]; table(ctx, specs, cols, cols); }
     if (result) {
       out(ctx, `  deleted    ${result.deleted.reports} reports · ${result.deleted.sidecars} sidecars · ${result.deleted.zips} zips · ${result.deleted.snapshots} snapshots${history ? ` · ${result.deleted.selfcheck_history} self-check history files` : ""} — logged to ${result.log}`);

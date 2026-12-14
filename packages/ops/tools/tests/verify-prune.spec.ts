@@ -1,7 +1,6 @@
 /**
- * #222: `verify prune` keeps the runs that carry evidence (recent, verdict flips, first of each version, pinned,
- * young, unreadable) and drops the rest with their sidecars, zips and unshared snapshots. A dry run changes no file;
- * usage errors are rc=2 before the verify root is touched.
+ * Verify prune retains evidence and removes superseded self-check build outputs.
+ * A dry run changes no file. Usage errors precede verify-root I/O.
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -73,35 +72,34 @@ const tree = (dir: string): string[] => {
 };
 
 describe("verify prune — keep rules", () => {
-  it("recent: keeps the newest N per spec and deletes the rest with sidecar, zip and snapshot", () => {
+  it("recent and first classify reports while preserving the evidence byte for byte", () => {
     const v = join(home(), "verify");
     const ids = series(v, "spec_a", 1, 15);
+    const evidence = ["reports", "archives", "snapshots"].flatMap((dir) =>
+      readdirSync(join(v, dir)).map((file) => join(v, dir, file)),
+    );
+    const before = evidence.map((file) => readFileSync(file));
     const plan = planPrune(v, opts({ keepFlips: 0 }), [], NOW);
-    // first-of-version keeps run 1; recent keeps the last 10
-    expect(plan.delete).toEqual(ids.slice(1, 5));
-    expect(plan.archives.sidecars).toHaveLength(4);
-    expect(plan.archives.zips).toHaveLength(4);
-    expect(plan.snapshots.delete).toHaveLength(4);
+    expect(plan.outsideRetention).toEqual(ids.slice(1, 5));
+    expect(plan.archives).toEqual({ sidecars: [], zips: [] });
+    expect(plan.snapshots.delete).toEqual([]);
+    expect(plan.reports).toMatchObject({ total: 15, keep: 15, delete: 0 });
     expect(plan.kept_by).toMatchObject({ recent: 10, first: 1, flip: 0, pinned: 0, young: 0, unreadable: 0 });
-    const r = applyPrune(plan, () => {});
-    expect(r.deleted).toEqual({ reports: 4, sidecars: 4, zips: 4, snapshots: 4, selfcheck_history: 0 });
-    expect(readdirSync(join(v, "reports"))).toHaveLength(11);
-    for (const id of ids.slice(1, 5)) {
-      expect(existsSync(join(v, "reports", `${id}.json`))).toBe(false);
-      expect(existsSync(join(v, "archives", `${id}.json`))).toBe(false);
-    }
+    expect(applyPrune(plan).deleted).toEqual({ reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 });
+    expect(evidence.map((file) => readFileSync(file))).toEqual(before);
+    expect(pruneJournal(v)[0].files).toEqual({ selfcheck_history: [] });
   });
 
   it("flip: keeps both sides of the last F verdict changes, and --keep-flips 0 turns that off", () => {
     const v = join(home(), "verify");
     const ids = series(v, "spec_f", 1, 20, [3]); // PASS…PASS FAIL(3) PASS… → flips at 3 and 4
-    const gone = new Set(planPrune(v, opts({ keepLast: 1 }), [], NOW).delete);
+    const gone = new Set(planPrune(v, opts({ keepLast: 1 }), [], NOW).outsideRetention);
     for (const i of [2, 3, 4]) expect(gone.has(ids[i]), `run ${i}`).toBe(false);
     expect(gone.has(ids[5])).toBe(true);
-    const off = new Set(planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW).delete);
+    const off = new Set(planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW).outsideRetention);
     for (const i of [2, 3, 4]) expect(off.has(ids[i])).toBe(true);
     // only the last F flips count
-    const one = new Set(planPrune(v, opts({ keepLast: 1, keepFlips: 1 }), [], NOW).delete);
+    const one = new Set(planPrune(v, opts({ keepLast: 1, keepFlips: 1 }), [], NOW).outsideRetention);
     expect(one.has(ids[2])).toBe(true);
     expect(one.has(ids[3]) || one.has(ids[4])).toBe(false);
   });
@@ -114,9 +112,9 @@ describe("verify prune — keep rules", () => {
     const d = addRun(v, 4, "spec_v", day(4), "PASS", { ver: 2 });
     addRun(v, 5, "spec_v", day(5), "PASS", { ver: 2 });
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([b, d]);
-    expect(plan.delete).not.toContain(a);
-    expect(plan.delete).not.toContain(c);
+    expect(plan.outsideRetention).toEqual([b, d]);
+    expect(plan.outsideRetention).not.toContain(a);
+    expect(plan.outsideRetention).not.toContain(c);
   });
 
   it("pinned: run ids named in a pin file, a pin folder, a graduation, a tree report or the registry are kept", () => {
@@ -133,7 +131,7 @@ describe("verify prune — keep rules", () => {
     mkdirSync(join(v, "tree-reports"));
     writeFileSync(join(v, "tree-reports", "tr_x.json"), JSON.stringify({ nodes: [{ run_id: ids[6] }] }));
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0, pins: [pinFile, join(h, "results")] }), [ids[7]], NOW);
-    const gone = new Set(plan.delete);
+    const gone = new Set(plan.outsideRetention);
     for (const i of [1, 2, 3, 4, 5, 6, 7]) expect(gone.has(ids[i]), `pinned run ${i}`).toBe(false);
     expect(gone.has(ids[8])).toBe(true);
     expect(plan.kept_by.pinned).toBe(7);
@@ -146,10 +144,10 @@ describe("verify prune — keep rules", () => {
     const fresh = addRun(v, 3, "spec_y", new Date(NOW - 30 * 60_000).toISOString());
     addRun(v, 4, "spec_y", new Date(NOW - 5 * 60_000).toISOString());
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0, minAgeMinutes: 60 }), [], NOW);
-    expect(plan.delete).toEqual([rid(2)]);
-    expect(plan.delete).not.toContain(fresh);
-    expect(plan.delete).not.toContain(old); // first of version
-    expect(planPrune(v, opts({ keepLast: 1, keepFlips: 0, minAgeMinutes: 0 }), [], NOW).delete).toEqual([rid(2), fresh]);
+    expect(plan.outsideRetention).toEqual([rid(2)]);
+    expect(plan.outsideRetention).not.toContain(fresh);
+    expect(plan.outsideRetention).not.toContain(old); // first of version
+    expect(planPrune(v, opts({ keepLast: 1, keepFlips: 0, minAgeMinutes: 0 }), [], NOW).outsideRetention).toEqual([rid(2), fresh]);
   });
 
   it("unreadable: a report that does not parse, or names another run, is never deleted and its shas stay", () => {
@@ -160,14 +158,14 @@ describe("verify prune — keep rules", () => {
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
     expect(plan.reports.unreadable).toBe(2);
     expect(plan.kept_by.unreadable).toBe(2);
-    expect(plan.delete).toEqual([rid(2)]);
+    expect(plan.outsideRetention).toEqual([rid(2)]);
     // run 2's snapshot is named by the unreadable report, so it stays
     expect(plan.snapshots.delete).toEqual([]);
   });
 });
 
 describe("verify prune — what it deletes", () => {
-  it("a snapshot shared with a kept run survives; one used only by pruned runs goes; an orphan is counted, never deleted", () => {
+  it("shared, unshared and orphan replay snapshots all survive", () => {
     const v = join(home(), "verify");
     const shared = sha(900);
     addRun(v, 1, "spec_s", day(1), "PASS", { snap: sha(901) });
@@ -176,30 +174,30 @@ describe("verify prune — what it deletes", () => {
     addRun(v, 4, "spec_s", day(4), "PASS", { snap: shared });
     writeFileSync(join(v, "snapshots", `${sha(999)}.sqlite`), "orphan");
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([rid(2), rid(3)]);
-    expect(plan.snapshots.delete.map((f) => f.slice(-71, -7))).toEqual([sha(903)]);
+    expect(plan.outsideRetention).toEqual([rid(2), rid(3)]);
+    expect(plan.snapshots.delete).toEqual([]);
     expect(plan.snapshots.orphan).toBe(1);
-    applyPrune(plan, () => {});
+    applyPrune(plan);
     expect(existsSync(join(v, "snapshots", `${shared}.sqlite`))).toBe(true);
-    expect(existsSync(join(v, "snapshots", `${sha(903)}.sqlite`))).toBe(false);
+    expect(existsSync(join(v, "snapshots", `${sha(903)}.sqlite`))).toBe(true);
     expect(existsSync(join(v, "snapshots", `${sha(999)}.sqlite`))).toBe(true);
   });
 
-  it("legacy 12-hex snapshot names are matched to their report and pruned or kept the same way", () => {
+  it("legacy 12-hex snapshot names match their report and survive", () => {
     const v = join(home(), "verify");
     addRun(v, 1, "spec_l", day(1));
     const id2 = addRun(v, 2, "spec_l", day(2), "PASS", { snap: sha(702) });
     addRun(v, 3, "spec_l", day(3), "PASS", { snap: sha(703) });
     for (const n of [702, 703]) renameSync(join(v, "snapshots", `${sha(n)}.sqlite`), join(v, "snapshots", `${sha(n).slice(0, 12)}.sqlite`));
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([id2]);
+    expect(plan.outsideRetention).toEqual([id2]);
     expect(plan.snapshots.orphan).toBe(0);
-    applyPrune(plan, () => {});
-    expect(existsSync(join(v, "snapshots", `${sha(702).slice(0, 12)}.sqlite`))).toBe(false);
+    applyPrune(plan);
+    expect(existsSync(join(v, "snapshots", `${sha(702).slice(0, 12)}.sqlite`))).toBe(true);
     expect(existsSync(join(v, "snapshots", `${sha(703).slice(0, 12)}.sqlite`))).toBe(true);
   });
 
-  it("only zips inside archives/ are touched, and a zip a kept sidecar also lists stays", () => {
+  it("preserves archives shared by multiple sidecars and archives stored elsewhere", () => {
     const h = home();
     const v = join(h, "verify");
     addRun(v, 1, "spec_z", day(1));
@@ -212,9 +210,9 @@ describe("verify prune — what it deletes", () => {
     const id3 = addRun(v, 3, "spec_z", day(3), "PASS", { zip: false });
     writeFileSync(join(v, "archives", `${id3}.json`), JSON.stringify({ run_id: id3, archives: [{ filename: "shared.yglverify.zip", path: "/Users/someone-else/old-home/verify/archives/shared.yglverify.zip" }] }));
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([id2]);
+    expect(plan.outsideRetention).toEqual([id2]);
     expect(plan.archives.zips).toEqual([]);
-    applyPrune(plan, () => {});
+    applyPrune(plan);
     expect(existsSync(outside)).toBe(true);
     expect(existsSync(sharedZip)).toBe(true);
   });
@@ -223,20 +221,20 @@ describe("verify prune — what it deletes", () => {
     const v = join(home(), "verify");
     series(v, "spec_r", 1, 3);
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([rid(2)]);
+    expect(plan.outsideRetention).toEqual([rid(2)]);
     // a new run lands between plan and apply and reuses run 2's snapshot
     writeFileSync(join(v, "reports", `${rid(60)}.json`), JSON.stringify({ run_id: rid(60), spec_id: "spec_r", finished: day(20), overall: "PASS", data_source: { sha256: "sha256:" + sha(2) } }));
-    const r = applyPrune(plan, () => {});
-    expect(r.deleted.reports).toBe(1);
+    const r = applyPrune(plan);
+    expect(r.deleted.reports).toBe(0);
     expect(r.deleted.snapshots).toBe(0);
     expect(existsSync(join(v, "snapshots", `${sha(2)}.sqlite`))).toBe(true);
   });
 
-  it("apply drops pruned runs from the list index and appends exactly one log line", async () => {
-    const h = home();
-    const v = join(h, "verify");
-    const ids = series(v, "spec_i", 1, 6);
-    await prepareListIndex(h);
+  it("apply preserves indexed reports and archives and journals only superseded build outputs", async () => {
+    const { dir, v, results } = repo();
+    series(v, "spec_i", 1, 6);
+    const [older] = selfcheckOutputs(results, 3);
+    await prepareListIndex(join(dir, "state", "home"));
     const count = () => {
       const db = new Sqlite(listIndexPath(v), { readonly: true });
       try {
@@ -247,25 +245,22 @@ describe("verify prune — what it deletes", () => {
     };
     expect(count()).toEqual({ reports: 6, archives: 6 });
     const plan = planPrune(v, opts({ keepLast: 2, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual(ids.slice(1, 4));
-    const { dropFromListIndex } = await import("../src/verify-list-index");
-    const r = applyPrune(plan, (gone) => dropFromListIndex(v, gone));
-    expect(count()).toEqual({ reports: 3, archives: 3 });
+    const r = applyPrune(plan, planSelfcheckHistory(dir));
+    expect(r.deleted).toEqual({ reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 2 });
+    expect(count()).toEqual({ reports: 6, archives: 6 });
     const [planned, ...entries] = pruneJournal(v);
-    const entry = entries.pop();
+    const complete = entries.pop();
     expect(planned).toMatchObject({ event: "plan", attempt_id: expect.any(String) });
-    expect(entries).toHaveLength(24);
-    expect(entries.filter((e) => e.event === "deleted").map((e) => e.path).sort()).toEqual(Object.values(planned.files).flat().sort());
+    expect(planned.files.selfcheck_history).toHaveLength(2);
+    expect(planned.files.selfcheck_history).toContain(older);
+    expect(entries).toHaveLength(4);
+    expect(entries.filter((e) => e.event === "deleted").map((e) => e.path).sort()).toEqual(planned.files.selfcheck_history.slice().sort());
     for (let i = 0; i < entries.length; i += 2) {
-      expect(entries[i]).toMatchObject({ event: "deleting", attempt_id: planned.attempt_id });
+      expect(entries[i]).toMatchObject({ event: "deleting", attempt_id: planned.attempt_id, kind: "selfcheck_history" });
       expect(entries[i + 1]).toEqual({ ...entries[i], event: "deleted" });
     }
-    expect(entry).toMatchObject({ event: "complete", attempt_id: planned.attempt_id });
-    expect(entry).toMatchObject({ deleted: { reports: 3, sidecars: 3, zips: 3, snapshots: 3 }, failed: 0, specs: [{ spec_id: "spec_i", deleted: 3 }] });
-    expect(entry.run_ids_sha256).toMatch(/^[0-9a-f]{64}$/);
-    // a reconcile afterwards finds nothing new to drop
-    await prepareListIndex(h);
-    expect(count()).toEqual({ reports: 3, archives: 3 });
+    expect(complete).toMatchObject({ event: "complete", attempt_id: planned.attempt_id, failed: 0, specs: [] });
+    expect(complete.run_ids_sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 
@@ -299,7 +294,7 @@ describe("verify prune — usage and CLI", () => {
     }
   });
 
-  it("a dry run changes no file or folder; --apply deletes and reports the same plan", () => {
+  it("standalone dry run and apply preserve all evidence and report zero deletions", () => {
     const h = home();
     const env = { ...process.env, YGL_HOME: h, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
     expect(spawnSync(process.execPath, [BIN, "db", "init", "--json"], { cwd: ROOT, encoding: "utf8", env }).status).toBe(0);
@@ -310,14 +305,14 @@ describe("verify prune — usage and CLI", () => {
     const dry = spawnSync(process.execPath, [BIN, "verify", "prune", "--keep-last", "5", "--json"], { cwd: ROOT, encoding: "utf8", env });
     expect(dry.status, dry.stdout + dry.stderr).toBe(0);
     const view = JSON.parse(dry.stdout);
-    expect(view).toMatchObject({ apply: false, reports: { total: 14, delete: 5 }, archives: { sidecars_delete: 5, zips_delete: 5 }, snapshots: { delete: 5 } });
-    expect(view.bytes.total).toBeGreaterThan(0);
+    expect(view).toMatchObject({ apply: false, reports: { total: 14, delete: 0 }, archives: { sidecars_delete: 0, zips_delete: 0 }, snapshots: { delete: 0 } });
+    expect(view.bytes.total).toBe(0);
     expect(tree(v)).toEqual(before);
     const applied = spawnSync(process.execPath, [BIN, "verify", "prune", "--keep-last", "5", "--apply", "--json"], { cwd: ROOT, encoding: "utf8", env });
     expect(applied.status, applied.stdout + applied.stderr).toBe(0);
     const a = JSON.parse(applied.stdout);
-    expect(a).toMatchObject({ apply: true, reports: { delete: 5 }, deleted: { reports: 5, sidecars: 5, zips: 5, snapshots: 5 }, failed: [] });
-    expect(readdirSync(join(v, "reports"))).toHaveLength(9);
+    expect(a).toMatchObject({ apply: true, reports: { delete: 0 }, deleted: { reports: 0, sidecars: 0, zips: 0, snapshots: 0 }, failed: [] });
+    expect(tree(v).filter((p) => !p.startsWith(join(v, "prune-log.jsonl")))).toEqual(before);
     const unarchived = spawnSync(process.execPath, [BIN, "verify", "list", "--unarchived", "--json"], { cwd: ROOT, encoding: "utf8", env });
     expect(JSON.parse(unarchived.stdout)).toEqual([]);
     const again = JSON.parse(spawnSync(process.execPath, [BIN, "verify", "prune", "--keep-last", "5", "--json"], { cwd: ROOT, encoding: "utf8", env }).stdout);
@@ -357,6 +352,16 @@ function repo(): { dir: string; v: string; results: string } {
   return { dir, v, results };
 }
 
+function selfcheckOutputs(results: string, count: number): string[] {
+  return Array.from({ length: count }, (_, i) => {
+    const file = join(results, `selfcheck-case--${rid(100 + i)}.json`);
+    writeFileSync(file, "{}");
+    const time = new Date(day(1 + i));
+    utimesSync(file, time, time);
+    return file;
+  });
+}
+
 describe("verify prune --repo — verifier repositories on any node", () => {
   it("pins come from results and ledger, never from the self-check history; the history keeps its newest file per case", () => {
     const { dir, v, results } = repo();
@@ -376,12 +381,12 @@ describe("verify prune --repo — verifier repositories on any node", () => {
     const t = repoTarget(dir);
     expect(t.root).toBe(v);
     const plan = planPrune(t.root, opts({ keepLast: 1, keepFlips: 0 }), [], NOW, t.pinPaths, t.skip);
-    const gone = new Set(plan.delete);
+    const gone = new Set(plan.outsideRetention);
     for (const i of [1, 2, 3, 4]) expect(gone.has(ids[i]), `pinned run ${i}`).toBe(false);
     for (const i of [5, 6, 7]) expect(gone.has(ids[i]), `history-only run ${i}`).toBe(true);
     const history = planSelfcheckHistory(dir);
     expect(history).toMatchObject({ total: 3, keep: 2, delete: [old] });
-    applyPrune(plan, () => {}, history);
+    applyPrune(plan, history);
     expect(existsSync(old)).toBe(false);
     for (const kept of [newer, other, join(results, "selfcheck-case-a.json"), join(results, "selfcheck-fixture.json"), join(results, "latest.json")]) expect(existsSync(kept), kept).toBe(true);
   });
@@ -417,12 +422,12 @@ describe("verify prune --repo — verifier repositories on any node", () => {
     expect(dry.status, dry.stdout + dry.stderr).toBe(0);
     const view = JSON.parse(dry.stdout);
     expect(view.apply).toBe(false);
-    expect(view.repos.map((r: any) => [r.repo, r.reports.delete, r.selfcheck_history.delete])).toEqual([[a.dir, 6, 1], [b.dir, 0, 0]]);
+    expect(view.repos.map((r: any) => [r.repo, r.reports.delete, r.selfcheck_history.delete])).toEqual([[a.dir, 0, 1], [b.dir, 0, 0]]);
     expect(view.bytes_total).toBeGreaterThan(0);
     expect([...tree(a.dir), ...tree(b.dir)]).toEqual(before);
     expect(existsSync(join(node, "ygl-trees.db"))).toBe(false);
     const applied = JSON.parse(spawnSync(process.execPath, [BIN, ...args, "--apply", "--json"], { cwd: ROOT, encoding: "utf8", env }).stdout);
-    expect(applied.repos[0]).toMatchObject({ deleted: { reports: 6, selfcheck_history: 1 }, failed: [] });
+    expect(applied.repos[0]).toMatchObject({ deleted: { reports: 0, selfcheck_history: 1 }, failed: [] });
     for (const n of [2, 3]) expect(existsSync(join(a.v, "reports", `${rid(n)}.json`)), `pinned ${n}`).toBe(true);
     expect(pruneJournal(a.v).filter((entry) => entry.event === "complete")).toHaveLength(1);
     expect(pruneJournal(b.v).map((entry) => entry.event)).toEqual(["plan", "complete"]);
@@ -446,7 +451,7 @@ describe("verify prune — 8fa2844 review (P1-1, P1-2, P2-1, P2-2, P2-3) and cit
     mkdirSync(join(dir, "work", "snap", "selfcheck-x"), { recursive: true });
     writeFileSync(join(dir, "work", "snap", "selfcheck-x", "snap.sqlite"), ids[5]); // self-check working copy: not a pin
     const t = repoTarget(dir);
-    const gone = new Set(planPrune(t.root, opts({ keepLast: 1, keepFlips: 0 }), [], NOW, t.pinPaths, t.skip).delete);
+    const gone = new Set(planPrune(t.root, opts({ keepLast: 1, keepFlips: 0 }), [], NOW, t.pinPaths, t.skip).outsideRetention);
     for (const i of [1, 2, 3, 4]) expect(gone.has(ids[i]), `cited run ${i}`).toBe(false);
     for (const i of [5, 6, 7, 8]) expect(gone.has(ids[i]), `uncited run ${i}`).toBe(true);
   });
@@ -464,9 +469,9 @@ describe("verify prune — 8fa2844 review (P1-1, P1-2, P2-1, P2-2, P2-3) and cit
     writeFileSync(join(v, "archives", `${id2}.json`), JSON.stringify({ run_id: id2, archives: [{ filename: "real.yglverify.zip", path: join(v, "archives", "bridge", "real.yglverify.zip") }] }));
     addRun(v, 3, "spec_l2", day(3));
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([id2]);
+    expect(plan.outsideRetention).toEqual([id2]);
     expect(plan.archives.zips).toEqual([]);
-    applyPrune(plan, () => {});
+    applyPrune(plan);
     expect(existsSync(outsideZip)).toBe(true);
   });
 
@@ -481,29 +486,29 @@ describe("verify prune — 8fa2844 review (P1-1, P1-2, P2-1, P2-2, P2-3) and cit
     writeFileSync(join(v, "reports", `${rid(70)}.json`), "{ not json");
     writeFileSync(join(v, "archives", `${rid(70)}.json`), JSON.stringify({ run_id: rid(70), archives: [{ filename: "shared.yglverify.zip", path: shared }] }));
     const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([id2]);
+    expect(plan.outsideRetention).toEqual([id2]);
     expect(plan.archives.zips).toEqual([]);
-    applyPrune(plan, () => {});
+    applyPrune(plan);
     expect(existsSync(shared)).toBe(true);
   });
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("P2-2: when a report cannot be deleted its snapshot stays, and a rerun finishes the job", () => {
-    const v = join(home(), "verify");
-    series(v, "spec_e2", 1, 4);
-    const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(plan.delete).toEqual([rid(2), rid(3)]);
-    chmodSync(join(v, "reports"), 0o555);
-    let r;
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unwritable self-check output stays and a retry finishes the cleanup", () => {
+    const { dir, v, results } = repo();
+    const [old] = selfcheckOutputs(results, 2);
+    const plan = planPrune(v, opts(), [], NOW);
+    const history = planSelfcheckHistory(dir);
+    chmodSync(results, 0o555);
+    let result;
     try {
-      r = applyPrune(plan, () => {});
+      result = applyPrune(plan, history);
     } finally {
-      chmodSync(join(v, "reports"), 0o755);
+      chmodSync(results, 0o755);
     }
-    expect(r.failed.length).toBe(2);
-    expect(r.deleted.reports).toBe(0);
-    for (const n of [2, 3]) expect(existsSync(join(v, "snapshots", `${sha(n)}.sqlite`)), `snapshot ${n}`).toBe(true);
-    const again = applyPrune(planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW), () => {});
-    expect(again).toMatchObject({ failed: [], deleted: { reports: 2, snapshots: 2 } });
+    expect(result.failed).toHaveLength(1);
+    expect(existsSync(old)).toBe(true);
+    const again = applyPrune(plan, planSelfcheckHistory(dir));
+    expect(again).toMatchObject({ failed: [], deleted: { reports: 0, selfcheck_history: 1 } });
+    expect(existsSync(old)).toBe(false);
   });
 
   it("cited: a kept run's snapshot keeps the runs it aggregates, transitively", () => {
@@ -519,9 +524,9 @@ describe("verify prune — 8fa2844 review (P1-1, P1-2, P2-1, P2-2, P2-3) and cit
     writeFileSync(join(v2, "snapshots", `${sha(30)}.sqlite`), `children run_id ${ch}`);
     writeFileSync(join(v2, "snapshots", `${sha(21)}.sqlite`), `children run_id ${gc}`);
     const p2 = planPrune(v2, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
-    expect(p2.delete).not.toContain(root);
-    expect(p2.delete).not.toContain(ch);
-    expect(p2.delete).not.toContain(gc);
+    expect(p2.outsideRetention).not.toContain(root);
+    expect(p2.outsideRetention).not.toContain(ch);
+    expect(p2.outsideRetention).not.toContain(gc);
     expect(p2.kept_by.cited).toBe(2);
   });
 
@@ -858,7 +863,7 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
 
     const plan = run();
     expect(plan.status, plan.stdout + plan.stderr).toBe(0);
-    expect(JSON.parse(plan.stdout).reports.delete).toBe(1);
+    expect(JSON.parse(plan.stdout).reports.delete).toBe(0);
     const result = run("--apply");
     expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(JSON.parse(result.stdout).error).toContain("prune-log.jsonl");
@@ -879,6 +884,7 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     const a = repo(), b = repo();
     for (const r of [a, b]) {
       series(r.v, "spec_batch", 1, 3);
+      selfcheckOutputs(r.results, 3);
       writeFileSync(join(r.results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
     }
     const before = [tree(a.dir), tree(b.dir)];
@@ -910,7 +916,10 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
 
   it.each(["process exit", "append failure"])("reconciles the journal after unlink and before its result: %s", (fault) => {
     const h = home();
-    const v = join(h, "verify");
+    const { dir, v, results } = repo();
+    writeFileSync(join(results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
+    selfcheckOutputs(results, 3);
+    const args = ["--repo", dir];
     const ids = series(v, "spec_interrupted", 1, 4);
     const preload = join(h, "interrupt.cjs");
     writeFileSync(preload, [
@@ -924,18 +933,18 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
       '};',
       'require("node:module").syncBuiltinESMExports();',
     ].join("\n"));
-    const interrupted = runJournalFixture(h, [], preload);
+    const interrupted = runJournalFixture(h, args, preload);
     expect(interrupted.status, interrupted.stdout + interrupted.stderr).toBe(fault === "process exit" ? 73 : 1);
     if (fault === "append failure") expect(JSON.parse(interrupted.stdout).error).toContain("fixture deleted record write failure");
     const [plan, intent, ...rest] = pruneJournal(v);
-    expect(plan).toMatchObject({ event: "plan", attempt_id: expect.any(String), files: { zips: expect.any(Array) } });
-    expect(plan.files.zips).toHaveLength(2);
-    expect(intent).toEqual({ event: "deleting", kind: "zips", path: plan.files.zips[0], attempt_id: plan.attempt_id });
+    expect(plan).toMatchObject({ event: "plan", attempt_id: expect.any(String), files: { selfcheck_history: expect.any(Array) } });
+    expect(plan.files.selfcheck_history).toHaveLength(2);
+    expect(intent).toEqual({ event: "deleting", kind: "selfcheck_history", path: plan.files.selfcheck_history[0], attempt_id: plan.attempt_id });
     expect(rest).toEqual([]);
     expect(Object.values(plan.files).flat().filter((file) => !existsSync(file as string))).toEqual([intent.path]);
     expect(measureVerifyStorage(v)).toMatchObject({ prune_log_entries: 0, last_pruned_at: null });
 
-    const resumed = runJournalFixture(h, []);
+    const resumed = runJournalFixture(h, args);
     expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
     const records = pruneJournal(v);
     const [originalPlan, originalIntent, reconciled, ...extra] = records.filter((entry) => entry.attempt_id === plan.attempt_id);
@@ -947,10 +956,10 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     expect([...resumedDeletes, reconciled.path].sort()).toEqual(Object.values(plan.files).flat().sort());
     expect(records.at(-1)).toMatchObject({ event: "complete" });
     expect(records.at(-1).attempt_id).not.toBe(plan.attempt_id);
-    expect(readdirSync(join(v, "reports")).sort()).toEqual([ids[0] + ".json", ids[3] + ".json"]);
+    expect(readdirSync(join(v, "reports")).sort()).toEqual(ids.map((id) => id + ".json"));
     expect(measureVerifyStorage(v).prune_log_entries).toBe(1);
 
-    const retried = runJournalFixture(h, []);
+    const retried = runJournalFixture(h, args);
     expect(retried.status, retried.stdout + retried.stderr).toBe(0);
     expect(pruneJournal(v).filter((entry) => entry.event === "reconciled")).toEqual([reconciled]);
   });
@@ -964,12 +973,12 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     expect(expectedBefore.archives_files).toBe(12);
 
     const plan = planPrune(v, opts({ keepLast: 2, keepFlips: 0, apply: true }), [], NOW);
-    const res = applyPrune(plan, () => {}, undefined, new Date("2026-11-05T00:00:00Z"));
-    expect(res.deleted.reports).toBe(3); // keeps first (1) + last 2 (5,6), drops 2,3,4
+    const res = applyPrune(plan, undefined, new Date("2026-11-05T00:00:00Z"));
+    expect(res.deleted.reports).toBe(0);
     expect(res.storage_before).toEqual(expectedBefore);
-    expect(res.storage_after.reports_files).toBe(3);
-    expect(res.storage_after.archives_files).toBe(6);
-    expect(res.storage_after.verify_bytes).toBeLessThan(res.storage_before.verify_bytes);
+    expect(res.storage_after.reports_files).toBe(6);
+    expect(res.storage_after.archives_files).toBe(12);
+    expect(res.storage_after.verify_bytes).toBe(res.storage_before.verify_bytes);
 
     const logEntry = pruneJournal(v).at(-1);
     expect(logEntry.storage_before).toEqual(res.storage_before);
@@ -984,7 +993,7 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     series(v, "spec_d3_noop", 1, 2);
     const snap = snapshotVerifyStorage(v);
     const plan = planPrune(v, opts({ keepLast: 10, keepFlips: 0, apply: true }), [], NOW);
-    const res = applyPrune(plan, () => {}, undefined, new Date("2026-11-05T00:00:00Z"));
+    const res = applyPrune(plan, undefined, new Date("2026-11-05T00:00:00Z"));
     expect(res.deleted.reports).toBe(0);
     expect(res.storage_before).toEqual(snap);
     expect(res.storage_after).toEqual(snap);
@@ -996,6 +1005,7 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
   it("bundled CLI dry-run omits storage_before/after; --apply emits matching before/after in JSON, human output, and prune-log.jsonl", () => {
     const r = repo();
     series(r.v, "spec_d3_cli", 1, 5);
+    selfcheckOutputs(r.results, 2);
     writeFileSync(join(r.results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
     const node = join(ROOT, "tmp", `verify-d3-cli-${process.pid}`);
     mkdirSync(node, { recursive: true });
@@ -1016,24 +1026,27 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     const appBody = JSON.parse(applied.stdout);
     const row = appBody.repos[0];
     expect(row.storage_before.reports_files).toBe(5);
-    expect(row.storage_after.reports_files).toBe(2); // first + newest 1
-    expect(row.storage_after.verify_bytes).toBeLessThan(row.storage_before.verify_bytes);
+    expect(row.storage_after.reports_files).toBe(5);
+    expect(row.deleted.selfcheck_history).toBe(1);
+    expect(row.storage_after.verify_bytes).toBe(row.storage_before.verify_bytes);
 
     const logEntry = pruneJournal(r.v).at(-1);
     expect(logEntry.storage_before).toEqual(row.storage_before);
     expect(logEntry.storage_after).toEqual(row.storage_after);
 
     const budget = spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--repo", r.dir, "--max-reports", "2", "--json"], { cwd: ROOT, encoding: "utf8", env });
-    expect(budget.status, budget.stdout + budget.stderr).toBe(0);
+    expect(budget.status, budget.stdout + budget.stderr).toBe(1);
     const budgetRow = JSON.parse(budget.stdout).repos[0];
     expect(budgetRow.reports_files).toBe(row.storage_after.reports_files);
     expect(budgetRow.archives_files).toBe(row.storage_after.archives_files);
     expect(budgetRow.prune_log_entries).toBe(1);
 
-    // Human output includes before → after storage line with real deletion (kills M8 before/after swap)
+    // Human output keeps the before → after storage line; preserved evidence makes the counts equal.
     series(r.v, "spec_d3_cli", 6, 2);
     const human = spawnSync(process.execPath, [BIN, "verify", "prune", "--repo", r.dir, "--keep-last", "1", "--keep-flips", "0", "--apply"], { cwd: ROOT, encoding: "utf8", env });
     expect(human.status, human.stdout + human.stderr).toBe(0);
-    expect(human.stdout).toMatch(/storage\s+before 4 reports .* → after 2 reports/);
+    expect(human.stdout).toMatch(/storage\s+before 7 reports .* → after 7 reports/);
+    expect(human.stdout).toMatch(/reports\s+7 total · keep 7 · delete 0/);
+    expect(human.stdout).toMatch(/archives\s+delete 0 sidecars · 0 zips/);
   });
 });
