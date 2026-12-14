@@ -277,7 +277,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
   let project: any;
   const explicitProject = args.flags.p ?? args.flags.project ? String(args.flags.p ?? args.flags.project) : undefined;
   const sel = env.pgUrl ? { ...await env.asyncStore.pgProjectSelection(explicitProject), id: "" } : resolveProject(store.db, explicitProject);
-  if (env.pgUrl && !sel.name) {
+  if (env.pgUrl && !sel.name && !(workspaceWide && sub === "claim" && subAction === "calibration")) {
     bad(ctx, "no unambiguous project selected; pass --project <name> or run project use <name>");
     return (await env.asyncStore.projectList()).length > 1 ? 2 : 1;
   }
@@ -1310,33 +1310,24 @@ if (subAction === "show") {
     // 服务校准预测（claim.eval 事件历史 → 模型是否系统性低于人工一档）。
     if (subAction === "calibration") {
       const all = args.flags.all === true;
-      const rows = store.db.all(
-        `SELECT e.entity_id AS claim_id, e.payload, e.ts
-           FROM events e
-          WHERE e.kind = 'claim.eval'
-          ORDER BY e.ts ASC`
-      ) as any[];
-      const claimIds = [...new Set(rows.map((r) => r.claim_id))];
-      const claimsById = new Map<string, any>();
-      for (const cid of claimIds) {
-        const c = store.db.get("SELECT id, status, confidence, project_id FROM claims WHERE id=?", [cid]) as any;
-        if (c) claimsById.set(cid, c);
-      }
-      // 每断言取最新一次评估
-      const latest = new Map<string, any>();
+      const rows = await readRows(env,
+        `SELECT c.id AS claim_id, c.status, e.payload
+           FROM events e JOIN claims c ON c.id = e.entity_id
+          WHERE e.kind = 'claim.eval'${all ? "" : " AND c.project_id = ?"}
+          ORDER BY e.ts ASC, COALESCE(e.seq, 0) ASC, e.id ASC`,
+        all ? [] : [project.id]);
+      // With identical timestamps, the persisted event sequence breaks the tie.
+      const latest = new Map<string, { status: string; label: string; modelConfidence: number; mode?: string }>();
       for (const r of rows) {
-        const p = (() => { try { return JSON.parse(r.payload); } catch { return null; } })();
-        if (!p || typeof p.model_confidence !== "number" || !p.label) continue;
-        latest.set(r.claim_id, { ...p, ts: r.ts });
+        const payload = (() => { try { return JSON.parse(r.payload); } catch { return null; } })();
+        if (!payload || typeof payload.model_confidence !== "number" || !payload.label) continue;
+        latest.set(r.claim_id, { status: r.status, label: payload.label, modelConfidence: payload.model_confidence, mode: payload.mode });
       }
       const HUMAN: Record<string, number | null> = { supported: 4, contested: 2, refuted: 1, unverified: null };
       const table2: any[] = [];
       let comparable = 0, lower1 = 0;
       for (const [cid, ev] of latest) {
-        const c = claimsById.get(cid);
-        if (!c) continue;
-        if (!all && c.project_id !== project.id) continue;
-        const hGrade = HUMAN[c.status] ?? null;
+        const hGrade = HUMAN[ev.status] ?? null;
         const mGrade = ev.label === "A" ? 4 : ev.label === "B" ? 3 : ev.label === "C" ? 2 : ev.label === "D" ? 1 : null;
         if (mGrade === null) continue;
         const gap = hGrade === null ? null : hGrade - mGrade;
@@ -1346,8 +1337,8 @@ if (subAction === "show") {
         }
         table2.push({
           claim: cid,
-          model: `${ev.label}(${ev.model_confidence})`,
-          human: c.status,
+          model: `${ev.label}(${ev.modelConfidence})`,
+          human: ev.status,
           gap: gap === null ? "—" : gap > 0 ? `模型低${gap}档` : gap < 0 ? `模型高${-gap}档` : "同档",
           mode: ev.mode || "auto-on-link",
         });
