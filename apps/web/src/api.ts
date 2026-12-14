@@ -45,9 +45,34 @@ export interface DashboardData {
   knowledge_graph?: { nodes: Array<{ id: string; label: string; type: string; color: string }>; edges: Array<{ source: string; target: string; label: string }> };
 }
 
+/** Why a dashboard request failed, when the WebUI itself answered. `reason` is the redacted
+ *  explanation (a PG workspace that cannot be read answers 503 with one); null when it gave none. A request
+ *  that never reached the WebUI throws a plain Error instead: that means it is not running, not that the
+ *  backend failed. */
+export class DashboardRequestError extends Error {
+  readonly status: number;
+  readonly reason: string | null;
+  constructor(status: number, reason: string | null) {
+    super(reason ? `api/data ${status}: ${reason}` : `api/data ${status}`);
+    this.name = "DashboardRequestError";
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+/** Only a short plain-text `error` from the server is carried; any other body shape is dropped, never rendered. */
+async function dashboardFailure(r: Response): Promise<DashboardRequestError> {
+  let reason: string | null = null;
+  try {
+    const body = await r.json();
+    if (body && typeof body.error === "string" && body.error.trim() && body.error.length <= 300) reason = body.error.trim();
+  } catch { /* no JSON body: the status alone */ }
+  return new DashboardRequestError(r.status, reason);
+}
+
 export async function fetchDashboard(): Promise<DashboardData> {
   const r = await fetch("api/data");
-  if (!r.ok) throw new Error(`api/data ${r.status}`);
+  if (!r.ok) throw await dashboardFailure(r);
   return r.json();
 }
 
@@ -62,13 +87,15 @@ export async function fetchDashboard(): Promise<DashboardData> {
  */
 export function subscribeDashboard(
   onData: (d: DashboardData) => void,
-  onError?: (e: string) => void
+  onError?: (e: string, failure?: DashboardRequestError) => void
 ): () => void {
   let live = false;
   let probing = false;
   // Every fetch failure is reported, never swallowed: with data already on screen
   // the shell shows it as "实时更新中断" over the stale view (review of 66d10ab).
-  const refresh = () => fetchDashboard().then(onData).catch((e) => onError?.(String(e?.message || e)));
+  // The structured failure rides along so the first-load state can tell a WebUI that is not running
+  // from a WebUI that is up but cannot read its workspace (review of c58259e2).
+  const refresh = () => fetchDashboard().then(onData).catch((e) => onError?.(String(e?.message || e), e instanceof DashboardRequestError ? e : undefined));
   // degraded path: poll only until (and unless) SSE takes over
   const poll = window.setInterval(() => {
     if (live) return;

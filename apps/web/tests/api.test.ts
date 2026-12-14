@@ -7,7 +7,7 @@
  * tests of the transport logic, not of a real browser.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { subscribeDashboard, fetchDashboard, advanceTask, type DashboardData } from "../src/api";
+import { subscribeDashboard, fetchDashboard, advanceTask, DashboardRequestError, type DashboardData } from "../src/api";
 
 const PAYLOAD = (tag: string): DashboardData =>
   ({ brief: { current_project: null, counts: {}, next_actions: [], marker: tag } }) as any;
@@ -139,6 +139,57 @@ describe("subscribeDashboard（SSE 实时 + 轮询降级）", () => {
   it("fetchDashboard 非 2xx 抛错（错误路径可观测）", async () => {
     fetchStub.mockImplementationOnce(async () => ({ ok: false, status: 500, json: async () => ({}) }) as any);
     await expect(fetchDashboard()).rejects.toThrow(/api\/data 500/);
+  });
+});
+
+describe("fetchDashboard carries the server's own redacted reason (review of c58259e2)", () => {
+  const failWith = (status: number, body: unknown, jsonThrows = false) => fetchStub.mockImplementationOnce(async () => ({
+    ok: false, status, json: async () => { if (jsonThrows) throw new TypeError("not json"); return body; },
+  }) as any);
+
+  it("a 503 with a plain-text error becomes a structured failure holding status and reason", async () => {
+    failWith(503, { error: "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback" });
+    const e = await fetchDashboard().catch((x) => x);
+    expect(e).toBeInstanceOf(DashboardRequestError);
+    expect(e.status).toBe(503);
+    expect(e.reason).toBe("PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback");
+    expect(e.message).toBe("api/data 503: " + "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback");
+  });
+
+  it("a response without a usable reason keeps the status and reports no reason", async () => {
+    for (const body of [{}, { error: "" }, { error: "   " }, { error: 42 }, { detail: "x" }, null]) {
+      failWith(502, body);
+      const e = await fetchDashboard().catch((x) => x);
+      expect(e).toBeInstanceOf(DashboardRequestError);
+      expect(e).toMatchObject({ status: 502, reason: null });
+      expect(e.message).toBe("api/data 502");
+    }
+    failWith(503, undefined, true);
+    await expect(fetchDashboard()).rejects.toMatchObject({ status: 503, reason: null, message: "api/data 503" });
+  });
+
+  it("an over-long or non-string reason is dropped rather than shown", async () => {
+    failWith(503, { error: "x".repeat(301) });
+    await expect(fetchDashboard()).rejects.toMatchObject({ reason: null });
+    failWith(503, { error: ["not", "a", "string"] });
+    await expect(fetchDashboard()).rejects.toMatchObject({ reason: null });
+  });
+
+  it("a request that never reached the WebUI is a plain error, not a backend failure", async () => {
+    fetchStub.mockImplementationOnce(async () => { throw new TypeError("Failed to fetch"); });
+    const e = await fetchDashboard().catch((x) => x);
+    expect(e).not.toBeInstanceOf(DashboardRequestError);
+    expect(String(e.message)).toBe("Failed to fetch");
+  });
+
+  it("the subscription reports the structured failure alongside its text", async () => {
+    const errors: string[] = [];
+    const failures: Array<DashboardRequestError | undefined> = [];
+    failWith(503, { error: "backend reason" });
+    const dispose = subscribeDashboard(() => {}, (e, f) => { errors.push(e); failures.push(f); });
+    await vi.waitFor(() => expect(errors).toEqual(["api/data 503: backend reason"]));
+    expect(failures[0]).toMatchObject({ status: 503, reason: "backend reason" });
+    dispose();
   });
 });
 
