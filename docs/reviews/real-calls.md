@@ -15,6 +15,16 @@ kind: 参考
 
 追加于此。本表只建格式与校验器，**不代填未实跑的判据**。
 
+### MCP `agent brief` 返回所请求的项目（#96）
+
+候选 SHA `337df2d1b67d07f8a028af56dca57e6a4db413fd`。使用该提交构建的 CLI，经 stdio MCP 调用。
+
+- **判据**：显式请求项目时，`current_project` 与 `project.name` 均返回该项目。请求不存在的项目时返回 `project not found`。
+- **工具**：MCP `tools/call` 调用 `trees`，参数为 `domain: "agent"`、`action: "brief"`、`params.project`。
+- **往返**：2026-12-14T00:41:26.044Z 正例返回 `g3-selected-project`，`selection_source: "flag"`。2026-12-14T00:41:26.382Z 反例返回 `{"rc":1,"error":"project not found: g3-missing-project"}`。 [请求与响应字段摘录](real-calls/96-2026-12-14/round-trips.json) · [校验回执](real-calls/96-2026-12-14/receipt.json)
+- **rc**：0（正例，MCP 成功应答）；反例 1（错误载荷）。
+- **反证**：正例项目字段不匹配，或反例成功并回落到默认项目，均使本条不成立。
+
 ### 例：MCP `agent brief`
 
 - **判据**：返回所请求项目的下一步。

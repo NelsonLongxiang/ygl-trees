@@ -1,0 +1,69 @@
+{
+  "candidate_sha": "337df2d1b67d07f8a028af56dca57e6a4db413fd",
+  "transport": "MCP stdio via candidate CLI bundle",
+  "setup": [
+    "db init",
+    "project new g3-selected-project",
+    "project new g3-default-project"
+  ],
+  "projection": "Selected response fields only",
+  "runs": [
+    {
+      "started_at": "2026-12-14T00:41:25.691Z",
+      "finished_at": "2026-12-14T00:41:26.044Z",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "trees",
+          "arguments": {
+            "domain": "agent",
+            "action": "brief",
+            "params": {
+              "project": "g3-selected-project"
+            }
+          }
+        }
+      },
+      "result": {
+        "isError": false,
+        "rc": 0,
+        "content": {
+          "current_project": "g3-selected-project",
+          "project": {
+            "name": "g3-selected-project"
+          },
+          "selection_source": "flag"
+        }
+      }
+    },
+    {
+      "started_at": "2026-12-14T00:41:26.044Z",
+      "finished_at": "2026-12-14T00:41:26.382Z",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+          "name": "trees",
+          "arguments": {
+            "domain": "agent",
+            "action": "brief",
+            "params": {
+              "project": "g3-missing-project"
+            }
+          }
+        }
+      },
+      "result": {
+        "isError": true,
+        "rc": 1,
+        "content": {
+          "rc": 1,
+          "error": "project not found: g3-missing-project"
+        }
+      }
+    }
+  ]
+}
