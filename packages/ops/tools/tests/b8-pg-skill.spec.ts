@@ -43,12 +43,13 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     const seed = new DB(join(dir, "seed.sqlite"), { lock: false });
     try {
       seed.exec("INSERT INTO skills (id,name,description,body,tags,version,origin,enabled,hits,scope,created,updated) VALUES ('sk_alpha','alpha','first skill','body A','t1','0.1.0','manual',1,0,'','2026-01-01','2026-01-01')");
-      seed.exec("INSERT INTO skills (id,name,description,body,tags,version,origin,enabled,hits,scope,created,updated) VALUES ('sk_beta','beta','second skill','body B','','0.1.0','manual',1,0,'','2026-01-01','2026-01-01')");
+      seed.exec("INSERT INTO skills (id,name,description,body,tags,version,origin,enabled,hits,scope,created,updated) VALUES ('sk_beta','beta','second skill','body B','','0.1.0','kb:kb_note_1',1,0,'','2026-01-01','2026-01-01')");
       seed.exec("INSERT INTO skills (id,name,description,body,tags,version,origin,enabled,hits,scope,created,updated) VALUES ('sk_gamma','gamma','dept skill','body C','','0.1.0','manual',1,0,'dept:eng','2026-01-01','2026-01-01')");
       seed.exec("INSERT INTO skill_refs (id,skill_id,path,content) VALUES ('sr_1','sk_alpha','guide.md','step by step')");
       seed.exec("INSERT INTO kb_notes (id,title,body,tags,confidence,reuse,content_hash,created,updated) VALUES ('kb_note_1','alpha source note','source body','','B',1,'','2026-01-01','2026-01-01')");
       // promote 的真形状：src_type=skill, src_id=skill 名, dst_type=kb_note（reads.ts skillGet 按 skill.name 查）
       seed.exec("INSERT INTO relations (id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES ('rel_1','skill','alpha','kb_note','kb_note_1','promoted-with',1,'2026-01-01')");
+      seed.exec("INSERT INTO relations (id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES ('rel_retired','kb','kb_note_1','kb','kb_note_1','deprecated',1,'2026-01-01')");
       await migrateToPg(seed, target);
     } finally { seed.close(); }
     client = new Client({ connectionString: target });
@@ -114,8 +115,63 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     expect(r.rc, r.text).toBe(1);
   });
 
-  it("skill write actions and match stay refused on PG with an explicit reason", () => {
-    for (const args of [["skill", "add", "--name", "delta", "--description", "x", "--body", "y"], ["skill", "match", "alpha"], ["skill", "rm", "alpha"]]) {
+  it("skill and agent match read the PG full-text index", () => {
+    expect(json(cli(["skill", "match", "alpha", "--json"]))).toMatchObject([{ name: "alpha", score: -1 }]);
+    expect(json(cli(["agent", "match", "alpha", "--json"]))).toMatchObject({ query: "alpha", matches: [{ name: "alpha", score: -1, description: "first skill" }] });
+  });
+
+  it("agent match matches SQLite for unique hits and retired skills without writing PG", async () => {
+    const local = join(dir, "match-sqlite");
+    mkdirSync(local);
+    copyFileSync(join(dir, "seed.sqlite"), join(local, "ygl-trees.db"));
+    const readState = async () => (await client.query(
+      "SELECT id, hits, (SELECT count(*) FROM events) AS events FROM skills ORDER BY id",
+    )).rows;
+    const before = await readState();
+    const compare = (query: string, ...flags: string[]) => {
+      const args = ["agent", "match", query, ...flags, "--json"];
+      const pg = json(cli(args));
+      const sqlite = json(cli(args, { YGL_HOME: local, YGL_DB_URL: "" }));
+      const withoutScore = ({ query, matches }: { query: string; matches: { score?: number }[] }) => ({
+        query, matches: matches.map(({ score, ...match }) => match),
+      });
+      expect(withoutScore(pg)).toEqual(withoutScore(sqlite));
+      return pg;
+    };
+    expect(compare("alpha")).toEqual({ query: "alpha", matches: [{ name: "alpha", score: -1, description: "first skill" }] });
+    expect(compare("beta")).toEqual({ query: "beta", matches: [] });
+    expect(compare("beta", "--all")).toEqual({ query: "beta", matches: [{ name: "beta", score: -1, description: "second skill", retired: "来源笔记已作废" }] });
+    expect(compare("unfindablezqx")).toEqual({ query: "unfindablezqx", matches: [] });
+    const missing = cli(["agent", "match", "--json"]);
+    expect(missing.rc).toBe(2);
+    expect(JSON.parse(missing.out).error).toBe('usage: agent match "<task description>"');
+    expect(await readState()).toEqual(before);
+  });
+
+  it.each([
+    ["PH", "ph"],
+    ["IRST SKI", "irst | ski"],
+  ])("agent and skill match use the same substring fallback for %s on PG and SQLite", async (query, tsquery) => {
+    const indexed = await client.query(
+      "SELECT id FROM skills WHERE enabled=1 AND ngram_tsv @@ to_tsquery('simple', $1)",
+      [tsquery],
+    );
+    expect(indexed.rows).toEqual([]);
+    const local = mkdtempSync(join(dir, "match-fallback-"));
+    copyFileSync(join(dir, "seed.sqlite"), join(local, "ygl-trees.db"));
+    const readHits = async () => (await client.query("SELECT id, hits FROM skills ORDER BY id")).rows;
+    const before = await readHits();
+    const match = { name: "alpha", description: "first skill" };
+    for (const [group, expected] of [["agent", { query, matches: [match] }], ["skill", [{ id: "sk_alpha", ...match }]]] as const) {
+      const args = [group, "match", query, "--limit", "1", "--json"];
+      expect(json(cli(args, { YGL_HOME: local, YGL_DB_URL: "" }))).toEqual(expected);
+      expect(json(cli(args))).toEqual(expected);
+    }
+    expect(await readHits()).toEqual(before);
+  });
+
+  it("skill write actions stay refused on PG with an explicit reason", () => {
+    for (const args of [["skill", "add", "--name", "delta", "--description", "x", "--body", "y"], ["skill", "rm", "alpha"]]) {
       const r = cli(args);
       expect(r.rc, args.join(" ") + " => " + r.text).toBe(2);
       expect(r.text).toContain("PG mode");

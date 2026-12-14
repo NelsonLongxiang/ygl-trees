@@ -165,7 +165,48 @@ export function buildBrief(env: Env, sel = resolveProject(env.store.db)): any {
   return payload;
 }
 
+/** One renderer for both backends: SQLite reads the sync FTS5 face, PG the tsvector face (#176 W4). */
+function runMatch(env: Env, rest: string[], args: any): number | Promise<number> {
+  const { ctx, store } = env;
+  const q = rest.join(" ");
+  if (!q) {
+    bad(ctx, 'usage: agent match "<task description>"');
+    return 2;
+  }
+  // #321: skills promoted from a superseded / deprecated note are hidden unless --all
+  const includeRetired = args.flags.all === true || args.flags.all === "true";
+  const render = (rows: any[]) => {
+    const retiredText = (h: any): string => (h.superseded_by ? `来源笔记已被 ${h.superseded_by} 取代` : h.deprecated ? `来源笔记已作废${h.deprecated_reason ? `：${h.deprecated_reason}` : ""}` : "");
+    const hits = rows;
+    const payload = { query: q, matches: hits.map((h: any) => ({ name: h.name, score: h.score, description: h.description, ...(retiredText(h) ? { retired: retiredText(h) } : {}) })) };
+    if (ctx.json) {
+      emitJson(ctx, payload, 2);
+      return 0;
+    }
+    if (!hits.length) {
+      out(ctx, paint(C.dim, "  no skill matched", ctx.color));
+      return 0;
+    }
+    head(ctx, `Best skill for: ${q}`);
+    const top = hits[0];
+    out(ctx, `  ${paint(C.bold, top.name, ctx.color)}`);
+    if (retiredText(top)) out(ctx, paint(C.yellow, `  ${retiredText(top)}`, ctx.color));
+    out(ctx, `  ${top.description}`);
+    out(ctx, paint(C.dim, `\n  load L2:  ygl-trees skill show ${top.name}`, ctx.color));
+    if (hits.length > 1) {
+      out(ctx, paint(C.dim, "  runners-up:", ctx.color));
+      for (const h of hits.slice(1)) out(ctx, `    ${h.name} (${(h.score ?? 0).toFixed(2)})${retiredText(h) ? `  [${retiredText(h)}]` : ""}`);
+    }
+    return 0;
+  };
+  const limit = Number(args.flags.limit || 3);
+  return env.pgUrl
+    ? env.asyncStore.skillMatch(q, limit, includeRetired).then(render)
+    : render(store.skillMatch(q, limit, includeRetired));
+}
+
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
+  if (action === "match") return runMatch(env, rest, args);
   if (env.pgUrl && action === "brief") {
     return withPgDashboardSnapshot(env, async db => runLocal({ ...env, db, store: new Store(db), dbFile: undefined }, action, rest, args));
   }
@@ -371,38 +412,6 @@ function runLocal(env: Env, action: string, rest: string[], args: any): number {
       }
       out(ctx, paint(C.bold, "\n  next actions", ctx.color));
       for (const a of payload.next_actions) out(ctx, `  → ${a}`);
-      return 0;
-    }
-
-    case "match": {
-      const q = rest.join(" ");
-      if (!q) {
-        bad(ctx, 'usage: agent match "<task description>"');
-        return 2;
-      }
-      // #321: skills promoted from a superseded / deprecated note are hidden unless --all
-      const includeRetired = args.flags.all === true || args.flags.all === "true";
-      const hits = store.skillMatch(q, Number(args.flags.limit || 3), includeRetired);
-      const retiredText = (h: any): string => (h.superseded_by ? `来源笔记已被 ${h.superseded_by} 取代` : h.deprecated ? `来源笔记已作废${h.deprecated_reason ? `：${h.deprecated_reason}` : ""}` : "");
-      const payload = { query: q, matches: hits.map((h: any) => ({ name: h.name, score: h.score, description: h.description, ...(retiredText(h) ? { retired: retiredText(h) } : {}) })) };
-      if (ctx.json) {
-        emitJson(ctx, payload, 2);
-        return 0;
-      }
-      if (!hits.length) {
-        out(ctx, paint(C.dim, "  no skill matched", ctx.color));
-        return 0;
-      }
-      head(ctx, `Best skill for: ${q}`);
-      const top = hits[0];
-      out(ctx, `  ${paint(C.bold, top.name, ctx.color)}`);
-      if (retiredText(top)) out(ctx, paint(C.yellow, `  ${retiredText(top)}`, ctx.color));
-      out(ctx, `  ${top.description}`);
-      out(ctx, paint(C.dim, `\n  load L2:  ygl-trees skill show ${top.name}`, ctx.color));
-      if (hits.length > 1) {
-        out(ctx, paint(C.dim, "  runners-up:", ctx.color));
-        for (const h of hits.slice(1)) out(ctx, `    ${h.name} (${(h.score ?? 0).toFixed(2)})${retiredText(h) ? `  [${retiredText(h)}]` : ""}`);
-      }
       return 0;
     }
 
