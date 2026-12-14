@@ -21,16 +21,13 @@ export async function run(env: Env, project: any, args: any, action: string): Pr
     bad(ctx, "--channel requires a nonempty channel name"); return 2;
   }
   const workspace = flags.all === true && action !== "audit";
-  // #176 W1-P1: PG goes through the async face (same SQL, same params; PgAsyncDb rewrites ? to $n).
+  // Break created ties by claim ID so both backends return the same sequence.
+  const claimSql = "SELECT id,text,status,confidence,created,channel FROM claims WHERE "
+    + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created, id";
+  const claimParams = workspace ? [] : [project.id];
   const claims = env.pgUrl
-    ? await env.asyncStore.query(
-        "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
-        workspace ? [] : [project.id]
-      )
-    : store.db.all(
-        "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
-        workspace ? [] : [project.id]
-      ) as any[];
+    ? await env.asyncStore.query(claimSql, claimParams)
+    : store.db.all(claimSql, claimParams) as any[];
   if (!claims.length && action !== "score") {
     if (ctx.json) emitJson(ctx, []); else out(ctx, paint(C.dim, "  no [预测·…] claims in this project", ctx.color));
     return 0;

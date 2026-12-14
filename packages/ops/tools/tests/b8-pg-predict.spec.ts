@@ -41,8 +41,9 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
     try {
       seed.exec("INSERT INTO projects (id,name,question,status,created,updated) VALUES ('p1','pred','q','active','2026-01-01','2026-01-01')");
       // 一条未结算 + 一条已结算（evidence note 带 outcome/brier/settler，覆盖 Brier 汇总与 confidence 数值类型）
-      seed.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_open','p1','[预测·7天] open prediction','unverified',0.7,'h_open','2026-01-01','2026-01-01','github-issues','')");
+      // Same created value, deliberately inserted in reverse ID order.
       seed.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_settled','p1','[预测·3天] settled prediction','supported',0.8,'h_settled','2026-01-01','2026-01-01','review-rounds','')");
+      seed.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_open','p1','[预测·7天] open prediction','unverified',0.7,'h_open','2026-01-01','2026-01-01','github-issues','')");
       seed.exec("INSERT INTO sources (id,project_id,url,title,url_hash,retrieved_at,created) VALUES ('s1','p1','https://example.test/x','src','uh1','2026-01-01','2026-01-01')");
       seed.exec("INSERT INTO evidence (id,project_id,source_id,quote,note,created) VALUES ('e1','p1','s1','quote','outcome=1, brier=0.04, settler=resource-seat','2026-01-02')");
       seed.exec("INSERT INTO claim_evidence (claim_id,evidence_id,stance) VALUES ('c_settled','e1','supports')");
@@ -104,8 +105,8 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
       const rows = json(cli(args, { YGL_PROJECT: "pred" }));
       const sqRows = json(cli(args, { YGL_HOME: sqHome, YGL_DB_URL: undefined as any, YGL_PROJECT: "pred" }));
       expect(rows).toEqual(sqRows);
-      const due = ["c_counts", "c_open", "c_settled"];
-      expect(rows.map((row: any) => row.claim_id).sort()).toEqual(option === "--due" ? due : [...due, "c_future"].sort());
+      const due = ["c_open", "c_settled", "c_counts"];
+      expect(rows.map((row: any) => row.claim_id)).toEqual(option === "--due" ? due : [...due, "c_future"]);
       expect(rows.find((row: any) => row.claim_id === "c_counts")).toMatchObject({
         actual: "trees=1/1 · kb=2/2 · imported=3/2 (counts.imported)", verdict: "hit", bucket: "due",
       });
