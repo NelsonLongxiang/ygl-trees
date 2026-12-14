@@ -180,6 +180,22 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
     expect(pg.data.brief.selection_source).toBe("session");
   });
 
+  it("agent match shares the skill ranking and leaves the usage counters untouched", async () => {
+    const state = async () => (await client!.query("SELECT (SELECT COUNT(*) FROM events) AS events, (SELECT pg_catalog.json_agg(s ORDER BY s.id) FROM (SELECT id, hits FROM skills) s) AS skills")).rows[0];
+    const before = await state();
+    const args = ["agent", "match", "ygl-trees"];
+    const selected = ok(args, pgHome, target);
+    expect(selected).toEqual(ok(args, sqliteHome));
+    expect(selected.query).toBe("ygl-trees");
+    expect(selected.matches.length).toBeGreaterThan(0);
+    const retired = ok(["agent", "match", "ygl-trees", "--all"], pgHome, target);
+    expect(retired).toEqual(ok(["agent", "match", "ygl-trees", "--all"], sqliteHome));
+    expect(cli(["agent", "match"], pgHome, target)).toMatchObject({ rc: 2, json: { error: 'usage: agent match "<task description>"' } });
+    expect(ok(["agent", "match", "no-such-skill-zzz"], pgHome, target)).toEqual({ query: "no-such-skill-zzz", matches: [] });
+    expect(await state()).toEqual(before);
+    expect(existsSync(join(pgHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("agent brief shares the SQLite projection and leaves PG state intact", async () => {
     const state = async () => (await client!.query(
       "SELECT (SELECT COUNT(*) FROM events) AS events, (SELECT pg_catalog.json_agg(meta ORDER BY key) FROM meta) AS meta",
