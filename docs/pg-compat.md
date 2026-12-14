@@ -117,6 +117,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 项目解析只读优先级：显式 `-p/--project` → `YGL_PROJECT` → 当前 session 选择 → 唯一项目；多项目无选择 rc2，指定不存在项目 rc1。不会读取全局最近项目作 fallback。读命令不写选择或文件；`project use` 仅更新本 session 并发事件，返回替换前 prior，archived 拒选，`--global` 拒绝。
 
+`agent brief` 复用仪表盘的 PG 只读快照和 SQLite 的项目解析、输出格式。PG 的 JSON `db` 字段为 `null`。CLI 与 MCP 均可传入项目，读取不更新绑定文件或选择。
+
 `research claim calibration` 在 PG 上可按项目读取。`--all` 可在无项目选择时读取整个工作区。两端共用校准计算，按事件时间和序号取每条断言的最新评估。同一条查询读取评估和当前裁定，调用不写绑定文件或评估事件。
 
 检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 claims_fulltext 与 verify_on_pg 明确 skip 并给原因；verify 仍走 SQLite 快照链。

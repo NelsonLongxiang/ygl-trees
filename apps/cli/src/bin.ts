@@ -644,11 +644,12 @@ export async function main(argv: string[]): Promise<number> {
   const PG_PATROL = group === "patrol" && ["list", "findings"].includes(action || "");
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_PATROL || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "search", "link", "import", "rescope"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show", "rm", "restore"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
+  const PG_AGENT_BRIEF = group === "agent" && action === "brief";
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
-    const refused = !(PG_BUSINESS || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
+    const refused = !(PG_BUSINESS || PG_AGENT_BRIEF || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui; B8: kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief; B8: kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
 
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
@@ -668,7 +669,7 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
   }
-  const rejectSqliteWorkspace = PG_BUSINESS || (group === "db" && (action === "init" || action === "snapshot"));
+  const rejectSqliteWorkspace = PG_BUSINESS || PG_AGENT_BRIEF || (group === "db" && (action === "init" || action === "snapshot"));
   if (pgUrl && rejectSqliteWorkspace && require("node:fs").existsSync(dbPath(home))) { bad(ctx, `conflicting targets: SQLite file ${dbPath(home)} present in the selected PG workspace; use a separate YGL_HOME (no SQLite fallback)`); return 2; }
   try {
     if (pgUrl || require("node:fs").existsSync(require("node:path").join(home, "pg-binding.json"))) {

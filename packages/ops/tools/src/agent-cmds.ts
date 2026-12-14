@@ -5,6 +5,8 @@
  *   where am I, what exists, what should I do next.
  */
 import { Env } from "../../../core/database/src/types";
+import { Store } from "../../../research/pipeline/src/reads";
+import { withPgDashboardSnapshot } from "./webui-pg";
 import { emitJson, ok, bad, out, head, table, paint, C } from "../../../core/text/src/fmt";
 import { clip } from "../../../core/text/src/text";
 import { resolveProject, ambiguousProject, projectCount, projectSample, sessionId } from "../../../core/database/src/selection";
@@ -163,7 +165,14 @@ export function buildBrief(env: Env, sel = resolveProject(env.store.db)): any {
   return payload;
 }
 
-export function run(env: Env, action: string, rest: string[], args: any): number {
+export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
+  if (env.pgUrl && action === "brief") {
+    return withPgDashboardSnapshot(env, async db => runLocal({ ...env, db, store: new Store(db), dbFile: undefined }, action, rest, args));
+  }
+  return runLocal(env, action, rest, args);
+}
+
+function runLocal(env: Env, action: string, rest: string[], args: any): number {
   const { ctx, store } = env;
 
   switch (action) {
@@ -223,7 +232,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const payload = buildBrief(env);
       if (ctx.json) { emitJson(ctx, payload, 2); return 0; }
       // Reuse brief rendering
-      return run(env, "brief", [], args);
+      return runLocal(env, "brief", [], args);
     }
     case "metrics": {
       // R11 cold-start research → automated measurement. Health/efficiency
