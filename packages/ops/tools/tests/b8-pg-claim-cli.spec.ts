@@ -100,4 +100,50 @@ describe.skipIf(!adminUrl)("B8 batch 3 B claim CLI (official migration)", () => 
     json(cli(["research","claim","unlink",id,e1,"--json"]));const missing=cli(["research","claim","unlink",id,e1,"--json"]);expect(missing.rc).toBe(1);expect(missing.text).toContain("link not found");
     expect((await client.query("SELECT id FROM events WHERE kind='claim.eval'")).rows).toEqual([]);
   });
+
+
+  it("calibrates the latest valid evaluation on PG and SQLite with no writes", async () => {
+    const sqliteHome = join(dir, "calibration-sqlite");
+    const pgReadHome = join(dir, "calibration-pg-read");
+    mkdirSync(sqliteHome);
+    mkdirSync(pgReadHome);
+    const seed = new DB(join(sqliteHome, "ygl-trees.db"), { lock: false });
+    const ts = "2026-01-01T00:00:00.000Z";
+    async function insert(sql: string, values: unknown[]) {
+      seed.run(sql, values);
+      let i = 0;
+      await client.query(sql.replace(/\?/g, () => "$" + ++i), values);
+    }
+    try {
+      for (const [project, claim, status] of [["cal-alpha", "cal-a", "supported"], ["cal-beta", "cal-b", "refuted"]]) {
+        await insert("INSERT INTO projects(id,name,created,updated) VALUES(?,?,?,?)", [project, project, ts, ts]);
+        await insert("INSERT INTO claims(id,project_id,text,status,created) VALUES(?,?,?,?,?)", [claim, project, claim, status, ts]);
+      }
+      for (const [id, claim, payload] of [
+        ["cal-1", "cal-a", '{"label":"D","model_confidence":1}'],
+        ["cal-2", "cal-a", '{"label":"C","model_confidence":2.5,"mode":"manual"}'],
+        ["cal-3", "cal-a", "malformed"],
+        ["cal-4", "cal-b", '{"label":"C","model_confidence":2.5}'],
+        ["cal-5", "cal-orphan", '{"label":"B","model_confidence":3}'],
+      ]) {
+        await insert("INSERT INTO events(id,ts,kind,entity,entity_id,payload) VALUES(?,?,'claim.eval','claim',?,?)", [id, ts, claim, payload]);
+      }
+    } finally { seed.close(); }
+    const read = (opts: string[], pg: boolean) => cli(["research", "claim", "calibration", ...opts, "--json"], {
+      YGL_HOME: pg ? pgReadHome : sqliteHome, YGL_DB_URL: pg ? target : "", YGL_SESSION: "calibration-unselected",
+    });
+    const before = (await client.query("SELECT (SELECT count(*) FROM events) AS events, (SELECT count(*) FROM meta) AS meta")).rows;
+    const single = read(["-p", "cal-alpha"], true);
+    const global = read(["--all"], true);
+    expect(json(single)).toEqual(json(read(["-p", "cal-alpha"], false)));
+    expect(json(global)).toEqual(json(read(["--all"], false)));
+    expect(JSON.parse(single.out)).toMatchObject({ evaluated: 1, comparable: 1, model_lower_1plus: 1, share_pct: 100,
+      rows: [{ claim: "cal-a", model: "C(2.5)", human: "supported", gap: "模型低2档", mode: "manual" }] });
+    expect(JSON.parse(global.out)).toMatchObject({ evaluated: 2, comparable: 2, model_lower_1plus: 1, share_pct: 50 });
+    expect(read([], true).rc).toBe(2);
+    expect(read(["-p", "cal-missing"], true).rc).toBe(1);
+    expect((await client.query("SELECT (SELECT count(*) FROM events) AS events, (SELECT count(*) FROM meta) AS meta")).rows).toEqual(before);
+    expect(existsSync(join(pgReadHome, "pg-binding.json"))).toBe(false);
+    expect(existsSync(join(pgReadHome, "ygl-trees.db"))).toBe(false);
+  }, 30000);
 });
