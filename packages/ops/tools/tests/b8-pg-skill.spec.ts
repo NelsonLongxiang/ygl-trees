@@ -115,8 +115,9 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     expect(r.rc, r.text).toBe(1);
   });
 
-  it("skill match reads the PG full-text index", () => {
+  it("skill and agent match read the PG full-text index", () => {
     expect(json(cli(["skill", "match", "alpha", "--json"]))).toMatchObject([{ name: "alpha", score: -1 }]);
+    expect(json(cli(["agent", "match", "alpha", "--json"]))).toMatchObject({ query: "alpha", matches: [{ name: "alpha", score: -1, description: "first skill" }] });
   });
 
   it("agent match matches SQLite for unique hits and retired skills without writing PG", async () => {

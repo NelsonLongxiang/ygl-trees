@@ -634,8 +634,11 @@ export async function main(argv: string[]): Promise<number> {
   const PG_PRODUCE = group === "produce" && ["list", "show"].includes(action || "");
   // #176 W1-J1: read-only job projections on PG (list/show/logs).
   const PG_JOB = group === "job" && ["list", "show", "logs"].includes(action || "");
-  // Both match commands use the same PG search and workspace checks.
-  const PG_SKILL = (group === "skill" && ["list", "show", "match"].includes(action || "")) || (group === "agent" && action === "match");
+  // #176 W1-S1: skill list/show are read-only and their tables are mirrored to PG; match waits for W4 (tsvector),
+  // and the write actions (add/import/rm/enable/disable/link) stay refused until their own slice.
+  const PG_SKILL = group === "skill" && ["list", "show", "match"].includes(action || "");
+  // agent match shares the PG skill search and its workspace checks.
+  const PG_AGENT_MATCH = group === "agent" && action === "match";
   // #176 W1-P1: predict list/score are read-only projections over mirrored tables (claims/claim_evidence/evidence);
   // predict audit stays refused on PG (npm probe + external state source + tree-count probes).
   const PG_PREDICT = group === "research" && args._[1] === "predict" && ["list", "score"].includes(args._[2] || "");
@@ -646,7 +649,7 @@ export async function main(argv: string[]): Promise<number> {
   const PG_AGENT_BRIEF = group === "agent" && action === "brief";
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
-    const refused = !(PG_BUSINESS || PG_AGENT_BRIEF || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
+    const refused = !(PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_BRIEF || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
       bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief; B8: agent match | kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score (no audit) | config list/get/set/reset | produce list/show | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
 
@@ -668,7 +671,7 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
   }
-  const rejectSqliteWorkspace = PG_BUSINESS || PG_AGENT_BRIEF || (group === "db" && (action === "init" || action === "snapshot"));
+  const rejectSqliteWorkspace = PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_BRIEF || (group === "db" && (action === "init" || action === "snapshot"));
   if (pgUrl && rejectSqliteWorkspace && require("node:fs").existsSync(dbPath(home))) { bad(ctx, `conflicting targets: SQLite file ${dbPath(home)} present in the selected PG workspace; use a separate YGL_HOME (no SQLite fallback)`); return 2; }
   try {
     if (pgUrl || require("node:fs").existsSync(require("node:path").join(home, "pg-binding.json"))) {
@@ -676,7 +679,7 @@ export async function main(argv: string[]): Promise<number> {
     }
   } catch { bad(ctx, "workspace backend binding conflicts with configured target; use the bound PG target or a separate YGL_HOME (no SQLite fallback)"); return 2; }
   return runWorkspaceInvocation(ctx, pgUrl ? { dialect: "postgres", url: pgUrl } : { dialect: "sqlite", file }, async ({ ctx, invocation, orm, detachControl, stagePublication }) => {
-  if (pgUrl && PG_BUSINESS) {
+  if (pgUrl && (PG_BUSINESS || PG_AGENT_MATCH)) {
     if (group === "project" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped"); return 2; }
     if (group === "tree" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG tree use does not support --global; selection is session-scoped"); return 2; }
     // #176 W1-T3 / W1-T6: decision-model --eval reads SQLite config (token/endpoint/thresholds) and stays
@@ -755,7 +758,7 @@ export async function main(argv: string[]): Promise<number> {
         if (PG_PREDICT) {
           await requirePgColumns(ds, { claims: ["id", "project_id", "text", "status", "confidence", "channel", "created", "updated"], claim_evidence: ["claim_id", "evidence_id", "stance"], evidence: ["id", "project_id", "source_id", "note", "created"] });
         }
-        if (PG_SKILL) {
+        if (PG_SKILL || PG_AGENT_MATCH) {
           await requirePgColumns(ds, { skills: ["id", "name", "version", "description", "body", "tags", "origin", "enabled", "hits", "scope", "created", "updated", ...(action === "match" ? ["ngram_tsv"] : [])], skill_refs: ["id", "skill_id", "path", "content"], relations: ["src_type", "src_id", "dst_type", "dst_id", "rel", ...(action === "match" ? ["id", "created"] : [])], ...(action === "match" ? { events: eventColumns } : {}) });
         }
         if (PG_TASK) {
