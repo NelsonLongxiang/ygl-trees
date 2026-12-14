@@ -1,0 +1,24 @@
+{
+  "schema": "ygl.g3.mcp-stdio.v1",
+  "candidate_sha": "337df2d1b67d07f8a028af56dca57e6a4db413fd",
+  "redactions": {
+    "positive.result.content[0].text.workspace": "<fixture-home>",
+    "positive.result.content[0].text.db": "<fixture-home>/ygl-trees.db"
+  },
+  "runs": [
+    {
+      "started_at": "2026-12-14T01:36:15.970Z",
+      "finished_at": "2026-12-14T01:36:16.272Z",
+      "process_exit_code": 0,
+      "stdin": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"trees\",\"arguments\":{\"domain\":\"agent\",\"action\":\"brief\",\"params\":{\"project\":\"g3-selected-project\"}}}}\n",
+      "stdout": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\n  \\\"workspace\\\": \\\"<fixture-home>\\\",\\n  \\\"db\\\": \\\"<fixture-home>/ygl-trees.db\\\",\\n  \\\"current_project\\\": \\\"g3-selected-project\\\",\\n  \\\"selection_source\\\": \\\"flag\\\",\\n  \\\"session\\\": \\\"g3-fixture\\\",\\n  \\\"counts\\\": {\\n    \\\"skills\\\": 12,\\n    \\\"skill_refs\\\": 0,\\n    \\\"projects\\\": 2,\\n    \\\"queries\\\": 0,\\n    \\\"sources\\\": 0,\\n    \\\"query_sources\\\": 0,\\n    \\\"evidence\\\": 0,\\n    \\\"claims\\\": 0,\\n    \\\"claim_evidence\\\": 0,\\n    \\\"artifacts\\\": 0,\\n    \\\"kb_notes\\\": 0,\\n    \\\"kb_links\\\": 0,\\n    \\\"relations\\\": 0,\\n    \\\"command_receipts\\\": 0,\\n    \\\"jobs\\\": 0,\\n    \\\"runs\\\": 0,\\n    \\\"events\\\": 8,\\n    \\\"trees\\\": 0,\\n    \\\"nodes\\\": 0,\\n    \\\"node_edges\\\": 0,\\n    \\\"node_conditions\\\": 0,\\n    \\\"verifier_packs\\\": 0,\\n    \\\"verifier_instances\\\": 0,\\n    \\\"verifier_runs\\\": 0,\\n    \\\"verifier_leases\\\": 0,\\n    \\\"verifier_op_receipts\\\": 0\\n  },\\n  \\\"top_skills\\\": [\\n    {\\n      \\\"name\\\": \\\"ygl-trees-tree-building\\\",\\n      \\\"description\\\": \\\"ygl-trees 树构建方法论（spec R13.2）：把一个领域分解成丰富科技树的实践法——能力域识别、 层级设定（…\\\"\\n    },\\n    {\\n      \\\"name\\\": \\\"ygl-trees-verify\\\",\\n      \\\"description\\\": \\\"ygl-trees spec-validator 验证器（M13，0.96→0.116）：把「业务规范」变成可执行、可复…\\\"\\n    },\\n    {\\n      \\\"name\\\": \\\"ygl-trees-techtree\\\",\\n      \\\"description\\\": \\\"用 ygl-trees 科技树数据模型建依赖图：节点与父子关联（node add/link，rel=prereq|unl…\\\"\\n    },\\n    {\\n      \\\"name\\\": \\\"ygl-trees-research\\\",\\n      \\\"description\\\": \\\"用 ygl-trees 研究管线做证据先行的研究：检索式登记（query add）、来源采集（source add（--…\\\"\\n    },\\n    {\\n      \\\"name\\\": \\\"ygl-trees-relating\\\",\\n      \\\"description\\\": \\\"ygl-trees 关联织物方法论（spec R9/R13.2）：用 rel 命令把研究资产挂到树节点——何时挂什么： …\\\"\\n    }\\n  ],\\n  \\\"recent_notes\\\": [],\\n  \\\"next_actions\\\": [\\n    \\\"ygl-trees research source add --title \\\\\\\"...\\\\\\\" --url \\\\\\\"...\\\\\\\"\\\"\\n  ],\\n  \\\"selection_changed\\\": [\\n    {\\n      \\\"kind\\\": \\\"project.use\\\",\\n      \\\"name\\\": \\\"g3-default-project\\\",\\n      \\\"session\\\": \\\"g3-fixture\\\",\\n      \\\"ts\\\": \\\"2026-12-14T01:36:15.940Z\\\"\\n    },\\n    {\\n      \\\"kind\\\": \\\"project.use\\\",\\n      \\\"name\\\": \\\"g3-selected-project\\\",\\n      \\\"session\\\": \\\"g3-fixture\\\",\\n      \\\"ts\\\": \\\"2026-12-14T01:36:15.681Z\\\"\\n    }\\n  ],\\n  \\\"project\\\": {\\n    \\\"name\\\": \\\"g3-selected-project\\\",\\n    \\\"question\\\": null,\\n    \\\"sources\\\": 0,\\n    \\\"evidence\\\": 0,\\n    \\\"claims\\\": 0,\\n    \\\"verified_claims\\\": 0,\\n    \\\"artifacts\\\": 0\\n  },\\n  \\\"unverified_claims\\\": []\\n}\"}]}}\n"
+    },
+    {
+      "started_at": "2026-12-14T01:36:16.272Z",
+      "finished_at": "2026-12-14T01:36:16.565Z",
+      "process_exit_code": 0,
+      "stdin": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"trees\",\"arguments\":{\"domain\":\"agent\",\"action\":\"brief\",\"params\":{\"project\":\"g3-missing-project\"}}}}\n",
+      "stdout": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"rc\\\":1,\\\"error\\\":\\\"project not found: g3-missing-project\\\"}\"}],\"isError\":true}}\n"
+    }
+  ]
+}

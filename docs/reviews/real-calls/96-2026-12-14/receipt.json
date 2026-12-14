@@ -1,0 +1,11 @@
+{
+  "schema": "ygl.g3.real-calls.v1",
+  "gate": "G3",
+  "recorded_at": "2026-12-14T01:54:38.320Z",
+  "registry_path": "docs/reviews/real-calls.md",
+  "registry_sha256": "603f6958b7ed06ef241480b61dd75ccd2ac8ad97b4e0dd47ecb02a8c6f2dae43",
+  "ok": true,
+  "registered": 1,
+  "min_registered": 1,
+  "findings": []
+}
