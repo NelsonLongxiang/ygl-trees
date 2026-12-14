@@ -166,10 +166,6 @@ export function buildBrief(env: Env, sel = resolveProject(env.store.db)): any {
 }
 
 /** One renderer for both backends: SQLite reads the sync FTS5 face, PG the tsvector face (#176 W4). */
-function runMatchSync(env: Env, rest: string[], args: any): number {
-  return runMatch({ ...env, store: { skillMatch: (q: string, limit?: number, all?: boolean) => env.store.skillMatch(q, limit, all) as any[] } }, rest, args) as number;
-}
-
 function runMatch(env: Env, rest: string[], args: any): number | Promise<number> {
   const { ctx, store } = env;
   const q = rest.join(" ");
@@ -181,7 +177,7 @@ function runMatch(env: Env, rest: string[], args: any): number | Promise<number>
   const includeRetired = args.flags.all === true || args.flags.all === "true";
   const render = (rows: any[]) => {
     const retiredText = (h: any): string => (h.superseded_by ? `来源笔记已被 ${h.superseded_by} 取代` : h.deprecated ? `来源笔记已作废${h.deprecated_reason ? `：${h.deprecated_reason}` : ""}` : "");
-    const hits = rows.map((h) => ({ ...h, score: Number(h.score ?? 0) }));
+    const hits = rows;
     const payload = { query: q, matches: hits.map((h: any) => ({ name: h.name, score: h.score, description: h.description, ...(retiredText(h) ? { retired: retiredText(h) } : {}) })) };
     if (ctx.json) {
       emitJson(ctx, payload, 2);
@@ -199,18 +195,18 @@ function runMatch(env: Env, rest: string[], args: any): number | Promise<number>
     out(ctx, paint(C.dim, `\n  load L2:  ygl-trees skill show ${top.name}`, ctx.color));
     if (hits.length > 1) {
       out(ctx, paint(C.dim, "  runners-up:", ctx.color));
-      for (const h of hits.slice(1)) out(ctx, `    ${h.name} (${h.score.toFixed(2)})${retiredText(h) ? `  [${retiredText(h)}]` : ""}`);
+      for (const h of hits.slice(1)) out(ctx, `    ${h.name} (${(h.score ?? 0).toFixed(2)})${retiredText(h) ? `  [${retiredText(h)}]` : ""}`);
     }
     return 0;
   };
-  const rows = store.skillMatch(q, Number(args.flags.limit || 3), includeRetired);
-  return rows instanceof Promise ? rows.then(render) : render(rows);
+  const limit = Number(args.flags.limit || 3);
+  return env.pgUrl
+    ? env.asyncStore.skillMatch(q, limit, includeRetired).then(render)
+    : render(store.skillMatch(q, limit, includeRetired));
 }
 
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
-  if (env.pgUrl && action === "match") {
-    return runMatch({ ...env, store: { skillMatch: (q: string, limit?: number, all?: boolean) => env.asyncStore.skillMatch(q, limit, all) } }, rest, args);
-  }
+  if (action === "match") return runMatch(env, rest, args);
   if (env.pgUrl && action === "brief") {
     return withPgDashboardSnapshot(env, async db => runLocal({ ...env, db, store: new Store(db), dbFile: undefined }, action, rest, args));
   }
@@ -419,8 +415,6 @@ function runLocal(env: Env, action: string, rest: string[], args: any): number {
       return 0;
     }
 
-    case "match":
-      return runMatchSync(env, rest, args);
     case "log": {
       // R10.5: --level filter (info|warn|error), --run aggregation,
       // --usage token spend summary over eval events

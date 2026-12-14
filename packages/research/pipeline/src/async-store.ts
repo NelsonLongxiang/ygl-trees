@@ -152,14 +152,14 @@ export class AsyncResearchStore {
 
   /** One dialect's per-token candidate query for a base-table tsvector column. */
   private async tsvCandidates(table: string, join: string, where: string, params: unknown[], boostExpr: string, tokens: string[], limit: number): Promise<Array<{ id: string; rank: number; row: Row }>> {
-    const conds = [where, `f.ngram_tsv @@ to_tsquery('simple', ?)`].filter(Boolean).join(" AND ");
+    const conds = [where, `f.ngram_tsv @@ plainto_tsquery('simple', ?)`].filter(Boolean).join(" AND ");
     const out: Array<{ id: string; rank: number; row: Row }> = [];
     for (const t of tokens) {
       const clean = t.replace(/[^A-Za-z0-9_\u4e00-\u9fa5]/g, " ").trim() || " ";
       const rows = await this.adb.all(
-        `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, to_tsquery('simple', ?)) AS rank${boostExpr ? `, lower(${boostExpr}) AS boost` : ""}${table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier"}`
+        `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, plainto_tsquery('simple', ?)) AS rank${boostExpr ? `, lower(${boostExpr}) AS boost` : ""}${table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier"}`
           + ` FROM ${table} f JOIN ${join} WHERE ${conds} ORDER BY rank DESC LIMIT ?`,
-        [...params, clean, limit],
+        [clean, ...params, clean, limit],
       );
       for (const r of rows as any[]) out.push({ id: String(r.id), rank: Number(r.rank ?? 0), row: r as Row });
     }

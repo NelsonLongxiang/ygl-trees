@@ -117,7 +117,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 项目解析只读优先级：显式 `-p/--project` → `YGL_PROJECT` → 当前 session 选择 → 唯一项目；多项目无选择 rc2，指定不存在项目 rc1。不会读取全局最近项目作 fallback。读命令不写选择或文件；`project use` 仅更新本 session 并发事件，返回替换前 prior，archived 拒选，`--global` 拒绝。
 
-`agent match` 复用 `skill match` 的 PG 技能匹配，排名、`--all` 的退役说明和输出格式与 SQLite 一致。PG 上匹配不累加技能的 `hits` 使用计数。
+`agent match` 在 PG 上复用 `skill match` 的全文检索和目标校验，与 SQLite 共用输出格式和 `--all` 退役提示。PG 的排序使用 `ts_rank_cd`，SQLite 使用 BM25，等分结果的顺序可能不同。PG 匹配保持只读。
 
 `agent brief` 复用仪表盘的 PG 只读快照和 SQLite 的项目解析、输出格式。PG 的 JSON `db` 字段为 `null`。CLI 与 MCP 均可传入项目，读取不更新绑定文件或选择。
 
