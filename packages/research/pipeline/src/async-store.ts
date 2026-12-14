@@ -184,14 +184,25 @@ export class AsyncResearchStore {
 
   private async pgSkillMatch(q: string, limit: number, includeRetired: boolean): Promise<Row[]> {
     const tokens = this.searchTokens(q);
-    if (!tokens.length) return [];
     const retired = await this.pgSkillRetired();
     const want = limit;
     const raw = includeRetired ? limit : limit + retired.size;
-    const rows = await this.aggregateTsv(
+    let rows = tokens.length ? await this.aggregateTsv(
       "skills", "skills s ON s.id=f.id", "s.enabled=1", [], "s.name", tokens, raw,
       (r) => ({ id: r.id, name: r.__name, description: r.__description, version: r.__version, hits: 0 }),
-    );
+    ) : [];
+    if (!rows.length) {
+      // Match the SQLite LIKE fallback: fold ASCII case and treat backslash literally.
+      const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      const lower = "abcdefghijklmnopqrstuvwxyz";
+      const pattern = '%' + q.replace(/[A-Z]/g, ch => ch.toLowerCase()) + '%';
+      rows = await this.adb.all(
+        `SELECT id, name, description FROM skills WHERE enabled=1
+           AND (translate(name, '${upper}', '${lower}') LIKE ? ESCAPE ''
+             OR translate(description, '${upper}', '${lower}') LIKE ? ESCAPE '') LIMIT ?`,
+        [pattern, pattern, raw],
+      );
+    }
     const out = (includeRetired ? rows : rows.filter((r) => !retired.has(String(r.name)))).slice(0, want);
     return includeRetired
       ? out.map((r) => { const hit = retired.get(String(r.name)); return !hit ? r : hit.by ? { ...r, superseded_by: hit.by } : { ...r, deprecated: true, ...(hit.reason ? { deprecated_reason: hit.reason } : {}) }; })

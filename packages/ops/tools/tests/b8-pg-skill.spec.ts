@@ -148,6 +148,28 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     expect(await readState()).toEqual(before);
   });
 
+  it.each([
+    ["PH", "ph"],
+    ["IRST SKI", "irst | ski"],
+  ])("agent and skill match use the same substring fallback for %s on PG and SQLite", async (query, tsquery) => {
+    const indexed = await client.query(
+      "SELECT id FROM skills WHERE enabled=1 AND ngram_tsv @@ to_tsquery('simple', $1)",
+      [tsquery],
+    );
+    expect(indexed.rows).toEqual([]);
+    const local = mkdtempSync(join(dir, "match-fallback-"));
+    copyFileSync(join(dir, "seed.sqlite"), join(local, "ygl-trees.db"));
+    const readHits = async () => (await client.query("SELECT id, hits FROM skills ORDER BY id")).rows;
+    const before = await readHits();
+    const match = { name: "alpha", description: "first skill" };
+    for (const [group, expected] of [["agent", { query, matches: [match] }], ["skill", [{ id: "sk_alpha", ...match }]]] as const) {
+      const args = [group, "match", query, "--limit", "1", "--json"];
+      expect(json(cli(args, { YGL_HOME: local, YGL_DB_URL: "" }))).toEqual(expected);
+      expect(json(cli(args))).toEqual(expected);
+    }
+    expect(await readHits()).toEqual(before);
+  });
+
   it("skill write actions stay refused on PG with an explicit reason", () => {
     for (const args of [["skill", "add", "--name", "delta", "--description", "x", "--body", "y"], ["skill", "rm", "alpha"]]) {
       const r = cli(args);
