@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "pg";
 import { PgTsvectorBackend, SqliteFts5Backend } from "../../../core/database/src/search";
-import { ngram } from "../../../core/text/src/text";
+import { ngram, pgTsQuery } from "../../../core/text/src/text";
 
 const adminUrl = process.env.B8_TEST_PG_ADMIN_URL || "";
 const CASES: Array<{ q: string; where?: string; params?: unknown[] }> = [
@@ -40,16 +40,16 @@ describe("PgTsvectorBackend binds one value per placeholder", () => {
         return [];
       }, "notes_fts", "notes n ON n.id=f.id", c.where, c.params);
       await backend.search(c.q, 10);
-      expect(calls.length).toBeGreaterThan(0);
-      for (const call of calls) {
+      const queries = backend.tokens(c.q).map(pgTsQuery).filter(Boolean);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(calls).toHaveLength(queries.length);
+      for (const [index, call] of calls.entries()) {
         expect(countPlaceholders(call.sql)).toBe(call.params.length);
         // the WHERE match and the ranking must receive the same legal tsquery
         const tokens = (call.sql.match(/to_tsquery\('simple', \?\)/g) || []).length;
         expect(tokens).toBe(2);
-        // bound order: caller params..., query, query, limit
-        const n = call.params.length;
-        expect(call.params[n - 2]).toBe(call.params[n - 3]);
-        expect(call.params[n - 1]).toBe(10);
+        const query = queries[index];
+        expect(call.params).toEqual([query, ...(c.params ?? []), query, 10]);
       }
     });
   }
@@ -138,6 +138,17 @@ realPg("PgTsvectorBackend on a real PostgreSQL (B8 entry)", () => {
     const text = sql.replace(/\?/g, () => "$" + ++i);
     return (await client!.query(text, params as never)).rows;
   };
+
+  it("binds SELECT rank before two WHERE filters on PostgreSQL", async () => {
+    // The unfiltered query matches n2 and n3. The filters must leave only n2,
+    // and the rank must still use the search token rather than a filter value.
+    const filtered = new PgTsvectorBackend(
+      queryFn, "notes_search", "notes n ON n.id=f.id", "n.id = ? AND n.id <> ?", ["n2", "n4"],
+    );
+    const hits = await filtered.search("invoice", 10);
+    expect(hits.map((hit) => hit.id)).toEqual(["n2"]);
+    expect(hits[0].score).toBeLessThan(0);
+  });
 
   for (const q of ["账单", "invoice", "账单 invoice", "invoice-review", "不存在的词xyz"]) {
     it(JSON.stringify(q) + " executes and matches the SQLite hit set", async () => {
