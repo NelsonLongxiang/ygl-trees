@@ -127,7 +127,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `research predict audit` 在 PG 上读取当前项目的预测以及工作区的树和知识条目计数，与 SQLite 共用判据、`--state`、`--offline` 和输出逻辑。`--all` 仍限当前项目。审计仅报告结果，人工仲裁仍通过 `research claim resolve`。
 
-`research source search` 在 PG 上按项目只读检索来源，使用官方迁移生成的 `sources.ngram_tsv`。全文查询沿用 `ngram()` 归一和逐词项聚合，缺少词项或零命中时在当前项目内回落到标题和摘要的 `LIKE` 查询。两端共用 CLI 输出字段。标题加权、末级相关性排序和标点分词的差异见 [漂移登记 #14](pg-compat-drift.md)。真 PG 对照见 [B8 source search 测试](../packages/ops/tools/tests/b8-pg-source-search.spec.ts)。
+`research source search` 在 PG 上按项目只读检索来源，使用官方迁移生成的 `sources.ngram_tsv`。全文查询沿用 `ngram()` 归一和逐词项聚合，缺少词项或零命中时在当前项目内回落到标题和摘要的 `LIKE` 查询。两端共用 CLI 输出字段，标题加权均按每个候选标题匹配的不同查询词项数计算。末级相关性排序和标点分词差异见 [漂移登记 #14](pg-compat-drift.md)。真 PG 对照见 [B8 source search 测试](../packages/ops/tools/tests/b8-pg-source-search.spec.ts)。
 
 检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 claims_fulltext 与 verify_on_pg 明确 skip 并给原因；verify 仍走 SQLite 快照链。
 

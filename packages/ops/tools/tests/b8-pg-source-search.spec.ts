@@ -123,33 +123,33 @@ describe.skipIf(!adminUrl)("B8 #176 W1 source search on PG (official migration)"
     for (const r of pg) expect(Number(r.score)).toBeLessThanOrEqual(-1);
   });
 
-  it("returns the full row contract on both backends: identical except the registered title_matched count", async () => {
-    // The fixture checks matching and presentation. The ranking engines and
-    // title boost counts can differ, as documented in pg-compat-drift.md #14.
-    const SAME = ["id", "title", "url", "relevance", "confidence", "tags", "score", "matched"];
-    for (const q of ["ledger", "reconciliation checklist", "bank", "quarterly ledger totals reconcile"]) {
+  it("matches SQLite title boost counts independently of full-text hit counts", async () => {
+    const same = ["id", "title", "url", "relevance", "confidence", "tags", "score", "matched", "title_matched"];
+    for (const q of [
+      "quarterly ledger totals reconcile",
+      "QUARTERLY quarterly ledger totals reconcile",
+      "ledger",
+      "reconciliation checklist",
+      "bank",
+      "ledger reconc",
+      "ledger reconcili_tion",
+    ]) {
       const pg = byId(await searchStore(q, true)), sq = byId(await searchStore(q, false));
+      expect(sq.length, q).toBeGreaterThan(0);
       expect(pg.map((r) => r.id), q).toEqual(sq.map((r) => r.id));
-      expect(pg.length, q).toBeGreaterThan(0);
-      const tokens = new Set(String(ngram(q)).split(/\s+/).filter(Boolean)).size;
       for (let i = 0; i < pg.length; i++) {
-        for (const key of SAME) {
-          expect(String(pg[i][key]), q + " / " + pg[i].id + " / " + key).toBe(String(sq[i][key]));
+        for (const key of same) {
+          expect(pg[i][key], q + " / " + pg[i].id + " / " + key).toBe(sq[i][key]);
         }
+        // The two FTS engines use different relevance formulas.
         expect(typeof pg[i].bm25, q + " / bm25").toBe(typeof sq[i].bm25);
-        // Both sides agree on WHETHER the title matched, and the counters stay in range.
-        expect(pg[i].title_matched > 0, q + " / " + pg[i].id + " / title flag").toBe(sq[i].title_matched > 0);
-        expect(sq[i].title_matched, q + " / sqlite counter").toBeLessThanOrEqual(tokens);
-        expect(pg[i].title_matched, q + " / pg counter").toBeLessThanOrEqual(pg[i].matched);
       }
     }
-    const q = "quarterly ledger totals reconcile";
-    expect((await searchStore(q, false)).find((r) => r.id === "s_abs")?.title_matched).toBe(1);
-    expect((await searchStore(q, true)).find((r) => r.id === "s_abs")?.title_matched).toBe(4);
-    // A single matched token gives the same title boost in this fixture.
-    for (const q of ["ledger", "bank", "hiring"]) {
-      const pg = byId(await searchStore(q, true)), sq = byId(await searchStore(q, false));
-      expect(pg.map((r) => [r.id, r.matched, r.title_matched, r.score]), q).toEqual(sq.map((r) => [r.id, r.matched, r.title_matched, r.score]));
+    for (const onPg of [false, true]) {
+      const mixed = await searchStore("quarterly ledger totals reconcile", onPg);
+      expect(mixed.find((r) => r.id === "s_abs")).toMatchObject({ matched: 4, title_matched: 1 });
+      const partial = await searchStore("ledger reconc", onPg);
+      expect(partial.find((r) => r.id === "s_title")).toMatchObject({ matched: 1, title_matched: 2 });
     }
   });
 

@@ -184,7 +184,7 @@ export class AsyncResearchStore {
       const clean = pgTsQuery(t);
       if (!clean) continue;
       const rows = await this.adb.all(
-        `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, to_tsquery('simple', ?)) AS rank${boostExpr ? `, lower(${boostExpr}) AS boost` : ""}${cols ?? (table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier")}`
+        `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, to_tsquery('simple', ?)) AS rank${boostExpr ? `, ${boostExpr} AS boost_text` : ""}${cols ?? (table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier")}`
           + ` FROM ${table} f JOIN ${join} WHERE ${conds} ORDER BY rank DESC LIMIT ?`,
         [clean, ...params, clean, limit],
       );
@@ -238,16 +238,32 @@ export class AsyncResearchStore {
 
   /** Aggregate per-token PG hits into Store.fts() ordering: hits DESC, boost DESC, rank DESC. */
   private async aggregateTsv(table: string, join: string, where: string, params: unknown[], boostExpr: string, tokens: string[], limit: number, project: (r: any) => Row, cols?: string): Promise<Row[]> {
-    const agg = new Map<string, { hits: number; boost: number; rank: number; row: Row }>();
+    const agg = new Map<string, { hits: number; rank: number; title: Row[string]; row: Row }>();
     const candidates = await this.tsvCandidates(table, join, where, params, boostExpr, tokens, limit, cols);
     for (const c of candidates) {
       const prev = agg.get(c.id);
-      const lower = String((c.row as any).__title ?? (c.row as any).__name ?? (c.row as any).__key ?? "").toLowerCase();
-      const boosted = tokens.some((t) => lower.includes(t.toLowerCase())) ? 1 : 0;
-      if (prev) { prev.hits += 1; prev.rank += c.rank; prev.boost += boosted; }
-      else agg.set(c.id, { hits: 1, boost: boosted, rank: c.rank, row: project(c.row) });
+      if (prev) {
+        prev.hits += 1;
+        prev.rank += c.rank;
+      } else {
+        agg.set(c.id, { hits: 1, rank: c.rank, title: c.row.boost_text, row: project(c.row) });
+      }
     }
-    return [...agg.values()]
+    if (!agg.size) return [];
+
+    // SQLite checks every distinct query token against each candidate's title,
+    // even when that token did not produce a full-text hit for the candidate.
+    // Fold ASCII case only and keep LIKE wildcards and literal backslashes.
+    const titles = [...agg.values()];
+    const boosts = await this.adb.all(
+      `SELECT (SELECT count(*)::int FROM unnest(?::text[]) AS token(pattern)
+                  WHERE translate(candidate.title, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+                        COLLATE "C" LIKE token.pattern ESCAPE '') AS boost
+         FROM unnest(?::text[]) WITH ORDINALITY AS candidate(title, pos)
+        ORDER BY candidate.pos`,
+      [tokens.map((token) => "%" + token + "%"), titles.map((candidate) => candidate.title)],
+    );
+    return titles.map((candidate, i) => ({ ...candidate, boost: Number(boosts[i].boost) }))
       .sort((a, b) => b.hits - a.hits || b.boost - a.boost || b.rank - a.rank)
       .slice(0, limit)
       .map((a) => ({ ...a.row, score: -a.hits, bm25: -a.rank, matched: a.hits, title_matched: a.boost }) as Row);
