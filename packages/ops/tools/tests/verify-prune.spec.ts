@@ -832,6 +832,28 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("verif
 });
 
 describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)", () => {
+  it("--apply leaves the target intact if the prune journal cannot be opened (#259)", () => {
+    const h = home();
+    const v = join(h, "verify");
+    series(v, "spec_journal", 1, 3);
+    mkdirSync(join(v, "prune-log.jsonl"));
+    const before = tree(v);
+    const args = [BIN, "verify", "prune", "--keep-last", "1", "--keep-flips", "0", "--min-age-minutes", "0", "--json"];
+    const run = (...extra: string[]) => spawnSync(process.execPath, [...args, ...extra], {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: { ...process.env, YGL_HOME: h, YGL_DB_URL: "", YGL_PG_URL: "", YGL_NO_UPDATE_CHECK: "1" },
+    });
+
+    const plan = run();
+    expect(plan.status, plan.stdout + plan.stderr).toBe(0);
+    expect(JSON.parse(plan.stdout).reports.delete).toBe(1);
+    const result = run("--apply");
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout).error).toContain("prune-log.jsonl");
+    expect(tree(v)).toEqual(before);
+  });
+
   it("applyPrune records exact storage_before and storage_after in result and prune-log.jsonl", () => {
     const h = home();
     const v = join(h, "verify");

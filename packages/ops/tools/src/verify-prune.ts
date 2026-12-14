@@ -30,7 +30,7 @@
  * workspace database is never opened.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Ctx } from "../../../core/database/src/types";
 import { emitJson, bad, C, head, out, paint, table } from "../../../core/text/src/fmt";
@@ -502,56 +502,64 @@ export function applyPrune(plan: PrunePlan, dropFromIndex: (runIds: string[]) =>
   const { root } = plan;
   const reportsDir = join(root, "reports");
   const storage_before = snapshotVerifyStorage(root);
-  const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
-  const failed: string[] = [];
-  const rm = (file: string): boolean => {
-    try {
-      unlinkSync(file);
-      return true;
-    } catch (e: any) {
-      if (e?.code !== "ENOENT") failed.push(`${file}: ${e?.code || e?.message || e}`);
-      return false;
-    }
-  };
-  for (const z of plan.archives.zips) if (rm(z)) deleted.zips++;
-  for (const s of plan.archives.sidecars) if (rm(s)) deleted.sidecars++;
-  const gone: string[] = [];
-  for (const id of plan.delete) if (rm(join(reportsDir, `${id}.json`))) (deleted.reports++, gone.push(id));
-  // snapshots go only when no report left on disk names them — read after the deletions, so a report that could not
-  // be deleted (or arrived after planning) keeps its snapshot and a rerun picks up where this one stopped
-  const keptShas = new Set(plan.keptShas);
-  for (const n of names(reportsDir).filter((f) => f.endsWith(".json"))) {
-    const rec = readReport(join(reportsDir, n));
-    if (rec?.snapshot) keptShas.add(rec.snapshot);
-    else if (!rec)
-      try {
-        for (const m of readFileSync(join(reportsDir, n), "latin1").matchAll(SHA_TOKEN)) keptShas.add(m[0]);
-      } catch {
-        /* vanished */
-      }
-  }
-  const keptShort = new Set([...keptShas].map((s) => s.slice(0, 12)));
-  for (const f of plan.snapshots.delete) {
-    const stem = basename(f, ".sqlite");
-    if (stem.length === 64 ? keptShas.has(stem) : keptShort.has(stem)) continue;
-    if (rm(f)) deleted.snapshots++;
-  }
-  for (const f of history?.delete ?? []) if (rm(f)) deleted.selfcheck_history++;
-  dropFromIndex(gone);
-  const storage_after = snapshotVerifyStorage(root);
   const log = join(root, "prune-log.jsonl");
-  appendFileSync(log, JSON.stringify({
-    at: now.toISOString(),
-    policy: { keep_last: plan.options.keepLast, keep_flips: plan.options.keepFlips, min_age_minutes: plan.options.minAgeMinutes, pins: plan.options.pins },
-    deleted,
-    bytes: plan.bytes.total + (history?.bytes ?? 0),
-    storage_before,
-    storage_after,
-    specs: plan.specs.filter((s) => s.delete).map(({ spec_id, delete: n, oldest_deleted, newest_deleted }) => ({ spec_id, deleted: n, oldest_deleted, newest_deleted })),
-    run_ids_sha256: createHash("sha256").update(gone.slice().sort().join("\n")).digest("hex"),
-    failed: failed.length,
-  }) + "\n", "utf8");
-  return { deleted, failed, log, storage_before, storage_after };
+  // Open the journal before deleting anything for this target. Reuse the handle for the final entry.
+  const journal = openSync(log, "a");
+  try {
+    // On Windows an append-mode open can return a handle for a directory.
+    if (!fstatSync(journal).isFile()) throw new Error(`prune journal is not a regular file: ${log}`);
+    const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
+    const failed: string[] = [];
+    const rm = (file: string): boolean => {
+      try {
+        unlinkSync(file);
+        return true;
+      } catch (e: any) {
+        if (e?.code !== "ENOENT") failed.push(`${file}: ${e?.code || e?.message || e}`);
+        return false;
+      }
+    };
+    for (const z of plan.archives.zips) if (rm(z)) deleted.zips++;
+    for (const s of plan.archives.sidecars) if (rm(s)) deleted.sidecars++;
+    const gone: string[] = [];
+    for (const id of plan.delete) if (rm(join(reportsDir, `${id}.json`))) (deleted.reports++, gone.push(id));
+    // snapshots go only when no report left on disk names them — read after the deletions, so a report that could not
+    // be deleted (or arrived after planning) keeps its snapshot and a rerun picks up where this one stopped
+    const keptShas = new Set(plan.keptShas);
+    for (const n of names(reportsDir).filter((f) => f.endsWith(".json"))) {
+      const rec = readReport(join(reportsDir, n));
+      if (rec?.snapshot) keptShas.add(rec.snapshot);
+      else if (!rec)
+        try {
+          for (const m of readFileSync(join(reportsDir, n), "latin1").matchAll(SHA_TOKEN)) keptShas.add(m[0]);
+        } catch {
+          /* vanished */
+        }
+    }
+    const keptShort = new Set([...keptShas].map((s) => s.slice(0, 12)));
+    for (const f of plan.snapshots.delete) {
+      const stem = basename(f, ".sqlite");
+      if (stem.length === 64 ? keptShas.has(stem) : keptShort.has(stem)) continue;
+      if (rm(f)) deleted.snapshots++;
+    }
+    for (const f of history?.delete ?? []) if (rm(f)) deleted.selfcheck_history++;
+    dropFromIndex(gone);
+    const storage_after = snapshotVerifyStorage(root);
+    appendFileSync(journal, JSON.stringify({
+      at: now.toISOString(),
+      policy: { keep_last: plan.options.keepLast, keep_flips: plan.options.keepFlips, min_age_minutes: plan.options.minAgeMinutes, pins: plan.options.pins },
+      deleted,
+      bytes: plan.bytes.total + (history?.bytes ?? 0),
+      storage_before,
+      storage_after,
+      specs: plan.specs.filter((s) => s.delete).map(({ spec_id, delete: n, oldest_deleted, newest_deleted }) => ({ spec_id, deleted: n, oldest_deleted, newest_deleted })),
+      run_ids_sha256: createHash("sha256").update(gone.slice().sort().join("\n")).digest("hex"),
+      failed: failed.length,
+    }) + "\n", "utf8");
+    return { deleted, failed, log, storage_before, storage_after };
+  } finally {
+    closeSync(journal);
+  }
 }
 
 /** The JSON face of a plan (sets and absolute file lists stay out; counts and bytes go in). */

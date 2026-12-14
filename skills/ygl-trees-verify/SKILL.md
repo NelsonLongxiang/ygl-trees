@@ -284,7 +284,7 @@ ygl-trees verify prune --keep-runs-in <pins-file>        # 额外钉住某个文
 - **删什么**：被删运行的报告、归档侧车、侧车列出的 zip（**真实路径**——解开符号链接/junction 后——必须在 `archives/` 里；任何仍留着的侧车（含读不懂的报告与无主侧车）还列着的 zip 不删）、删完报告后磁盘上已无报告引用的快照（报告删失败时它的快照留着，重跑接着收）。无主快照只计数不删。
 - **`--repo` 认的仓库形状**（舰队约定）：`state/home/verify`（被清理的 verify 根）+ `work/results/latest.json`（契约 `ygl-verifier-latest/1`）+ 可选 `ledger/`。钉住来源是**整个仓库**：`state/`、`.git/`、`node_modules/` 之外的每个文件，任何类型（`ledger.sql`、账本库、`data/` 里的记录、结果、账本 zip 都算）；只排除自检的工作副本（`work/` 下 `selfcheck-*` 目录）和自检历史。自检历史 `work/results/selfcheck-<用例>--run_<id>.json` 每个用例留最新一份，其余一并列为可删。形状不对 rc=2，`latest.json` 契约不对 rc=1，都在删任何东西之前。
 - **钉住要钉对**：`--keep-runs-in` 扫的是文件内容里的 `run_…`（任何文件类型）；路径不存在 rc=2（打错路径会让本该钉住的运行被删，所以按用法错误先拒）。钉住范围里任何文件或目录读不了（没权限、断掉的链接）→ rc=1 点名该路径，**所有仓库都不删任何东西**；修好权限或移走它再重跑。
-- 先试跑看清单，再 `--apply`；`--apply` 会同步 `verify list` 索引。
+- 先试跑看清单，再 `--apply`；`--apply` 会同步 `verify list` 索引。 每个目标在删除前先打开 `prune-log.jsonl` 并确认它是普通文件。打开或检查失败时退出 `rc=1`，该目标的文件均保留。
 
 **节点落地三步**（任何机器、任何操作系统同样适用）：
 1. 装上含 `verify prune` 的 ygl-trees 版本，对本节点每个验证器仓库各带一个 `--repo` 试跑一次，看清单；
