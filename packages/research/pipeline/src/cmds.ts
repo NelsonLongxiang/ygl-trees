@@ -12,7 +12,7 @@ import { validateScope } from "../../../core/text/src/scope";
 
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { resolveProject, ambiguousProject, projectSample, projectCount, currentSelectionVia, selectionChangeWarning, idNotFound, ownerProjectName } from "../../../core/database/src/selection";
-import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
+import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, claimEvaluateLog as writes_claimEvaluateLog, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
 import { run as runPredictions } from "./predict-cmds";
 import { configGet, configGetNumber } from "../../../core/database/src/config";
 // 0.91a: bare claim.eval INSERTs gain bus emission — static import per
@@ -1242,12 +1242,12 @@ if (subAction === "show") {
         bad(ctx, "usage: research claim evaluate <claimId>");
         return 2;
       }
-      const claim = store.db.get("SELECT id, text, status, confidence FROM claims WHERE id=? AND project_id=?", [id, project.id]) as any;
+      const claim = await readOne(env, "SELECT id, text, status, confidence FROM claims WHERE id=? AND project_id=?", [id, project.id]) as any;
       if (!claim) {
-        bad(ctx, idNotFound(env.db, "claims", id, "claim"));
+        bad(ctx, await mutationNotFound(env, "claims", id, "claim"));
         return 1;
       }
-      const evidenceRows = store.db.all(
+      const evidenceRows = await readRows(env,
         `SELECT e.quote, ce.stance, s.title AS source_title
            FROM claim_evidence ce
            JOIN evidence e ON e.id = ce.evidence_id
@@ -1270,6 +1270,17 @@ if (subAction === "show") {
       if (result.ok) {
         const evTs = new Date().toISOString();
         const evPayload = JSON.stringify({ model_confidence: result.confidence_score, label: result.confidence_label, mode: "manual", human_status: claim.status, human_confidence: claim.confidence, evidence_count: evidenceRows.length });
+        if (env.pgUrl) {
+          // #176 W1: on PG the audit row goes through the transactional write service
+          // (session + backend_binding guard, project lock, actor from the session).
+          try {
+            const verdict = {
+              modelConfidence: result.confidence_score, label: result.confidence_label,
+              humanStatus: claim.status, humanConfidence: claim.confidence, evidenceCount: evidenceRows.length,
+            };
+            await workspaceOrm(env).then((ds) => writes_claimEvaluateLog(ds, project.id, id, verdict));
+          } catch (e) { return reportFailure(env, writeError(env, e)); }
+        } else {
         store.db.run(
           "INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload,level) VALUES(?,?,?,?,?,?,?,?)",
           [`${Date.now().toString(36)}${Math.random().toString(36).slice(2,4)}`, evTs,
@@ -1278,6 +1289,7 @@ if (subAction === "show") {
         // 0.91a: bus emission joins the audit row (post-commit, same snapshot);
         // best-effort per direct-55b4ca85 — never fail the durable write
         try { emitEvent({ kind: "claim.eval", entity: "claim", entityId: id, payload: evPayload, ts: evTs }); } catch { /* audit row is the source of truth */ }
+        }
       }
       if (ctx.json) {
         emitJson(ctx, {
