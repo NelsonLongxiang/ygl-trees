@@ -180,6 +180,26 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
     expect(pg.data.brief.selection_source).toBe("session");
   });
 
+  it("agent brief shares the SQLite projection and leaves PG state intact", async () => {
+    const state = async () => (await client!.query(
+      "SELECT (SELECT COUNT(*) FROM events) AS events, (SELECT pg_catalog.json_agg(meta ORDER BY key) FROM meta) AS meta",
+    )).rows[0];
+    const before = await state();
+    const binding = readFileSync(join(pgHome, "pg-binding.json"));
+    const selected = ok(["agent", "brief", "--project", project], pgHome, target);
+    const expected = ok(["agent", "brief", "--project", project], sqliteHome);
+    for (const key of ["project", "current_project", "selection_source", "top_skills", "recent_notes", "unverified_claims", "next_actions"]) {
+      expect(selected[key], key).toEqual(expected[key]);
+    }
+    expect(selected).toMatchObject({ current_project: project, selection_source: "flag", db: null });
+    expect(ok(["agent", "brief"], pgHome, target)).toMatchObject({ current_project: project, selection_source: "session" });
+    const unknown = cli(["agent", "brief", "--project", "missing-project"], pgHome, target);
+    expect(unknown).toMatchObject({ rc: 1, json: { error: "project not found: missing-project" } });
+    expect(await state()).toEqual(before);
+    expect(readFileSync(join(pgHome, "pg-binding.json"))).toEqual(binding);
+    expect(existsSync(join(pgHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("reads PG without writing it, the binding, or any SQLite workspace", async () => {
     const counts = async () => (await client!.query("SELECT (SELECT count(*) FROM events) AS events, (SELECT count(*) FROM projects) AS projects")).rows[0];
     const before = await counts();
