@@ -123,6 +123,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `research claim calibration` 在 PG 上可按项目读取。`--all` 可在无项目选择时读取整个工作区。两端共用校准计算，按事件时间和序号取每条断言的最新评估。同一条查询读取评估和当前裁定，调用不写绑定文件或评估事件。
 
+`research predict audit` 在 PG 上读取当前项目的预测以及工作区的树和知识条目计数，与 SQLite 共用判据、`--state`、`--offline` 和输出逻辑。`--all` 仍限当前项目。审计仅报告结果，人工仲裁仍通过 `research claim resolve`。
+
 检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 claims_fulltext 与 verify_on_pg 明确 skip 并给原因；verify 仍走 SQLite 快照链。
 
 ### 断言授权键（schema v16）

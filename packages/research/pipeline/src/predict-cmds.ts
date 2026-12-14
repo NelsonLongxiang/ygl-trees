@@ -21,16 +21,13 @@ export async function run(env: Env, project: any, args: any, action: string): Pr
     bad(ctx, "--channel requires a nonempty channel name"); return 2;
   }
   const workspace = flags.all === true && action !== "audit";
-  // #176 W1-P1: PG goes through the async face (same SQL, same params; PgAsyncDb rewrites ? to $n).
+  // Break created ties by claim ID so both backends return the same sequence.
+  const claimSql = "SELECT id,text,status,confidence,created,channel FROM claims WHERE "
+    + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created, id";
+  const claimParams = workspace ? [] : [project.id];
   const claims = env.pgUrl
-    ? await env.asyncStore.query(
-        "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
-        workspace ? [] : [project.id]
-      )
-    : store.db.all(
-        "SELECT id,text,status,confidence,created,channel FROM claims WHERE " + (workspace ? "" : "project_id=? AND ") + "text LIKE '[预测·%' ORDER BY created",
-        workspace ? [] : [project.id]
-      ) as any[];
+    ? await env.asyncStore.query(claimSql, claimParams)
+    : store.db.all(claimSql, claimParams) as any[];
   if (!claims.length && action !== "score") {
     if (ctx.json) emitJson(ctx, []); else out(ctx, paint(C.dim, "  no [预测·…] claims in this project", ctx.color));
     return 0;
@@ -40,10 +37,18 @@ export async function run(env: Env, project: any, args: any, action: string): Pr
     ? Math.floor((Date.parse(deadline + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 86400000) : null;
 
   if (action === "audit") {
-    if (env.pgUrl) { bad(ctx, "PG mode: predict audit needs the SQLite workspace face (npm probe + state source + tree counts); drop YGL_DB_URL"); return 2; }
     const state = flags.state ? await loadStateSource(String(flags.state)) : null;
     if (flags.state && !state && !ctx.json) out(ctx, paint(C.yellow, "  ⚠ " + "--state " + flags.state + " 加载失败（文件/URL 不可读或非 JSON）——相关判据回落 manual", ctx.color));
-    const rows = (await auditPredictions({ claims, db: store.db, npmProbe: flags.offline !== true, state })).map(r => {
+    let metrics;
+    if (env.pgUrl) {
+      const [counts] = await env.asyncStore.query(
+        "SELECT (SELECT COUNT(*) FROM trees) AS trees, (SELECT COUNT(*) FROM kb_notes) AS kb",
+      );
+      metrics = { trees: Number(counts.trees), kb: Number(counts.kb) };
+    } else {
+      metrics = store.db;
+    }
+    const rows = (await auditPredictions({ claims, db: metrics, npmProbe: flags.offline !== true, state })).map(r => {
       const days_left = daysLeft(r.deadline);
       return { ...r, bucket: days_left === null ? "future" : days_left <= 0 ? "due" : days_left <= 30 ? "near" : "future", days_left };
     });
