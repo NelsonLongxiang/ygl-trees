@@ -104,11 +104,17 @@ export class PgTsvectorBackend implements SearchBackend {
     const pgWhere = [this.where, "_tsv @@ to_tsquery('simple', ?)"].filter(Boolean).join(" AND ");
     const agg = new Map<string, SearchHit>();
     for (const t of tokens) {
+      // The query appears twice in the SQL (the WHERE match and the ts_rank_cd
+      // ranking), so with `?` placeholders it is bound twice. `queryFn` owns the
+      // `?` to $n conversion; passing the token once under-binds the statement
+      // (PR #479 review).
+      const query = pgTsQuery(t);
+      if (!query) continue;
       const rows = await this.queryFn(
         `SELECT f.id AS id, ts_rank_cd(_tsv, to_tsquery('simple', ?)) AS rank
            FROM ${this.table} f JOIN ${this.join}
           WHERE ${pgWhere} ORDER BY rank DESC LIMIT ?`,
-        [...this.params, pgTsQuery(t), limit],
+        [...this.params, query, query, limit],
       );
       for (const r of rows) {
         const id = String(r.id);
