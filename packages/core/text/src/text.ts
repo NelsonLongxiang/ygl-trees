@@ -55,6 +55,24 @@ export function ngram(text: string): string {
   return out.join(" ");
 }
 
+/**
+ * Turn one ngram token into a valid PostgreSQL tsquery for the `simple` dictionary.
+ *
+ * `ngram` keeps latin words intact, so a token may still carry punctuation that is
+ * not allowed inside a lexeme (`invoice-review`, `a.b`). A bare space between two
+ * lexemes is a tsquery syntax error, which used to make every PG search command
+ * fail with rc 1 for such queries (#176 W4). Allowed characters are kept, the
+ * rest separates lexemes, and multiple lexemes of one token are joined with `&`
+ * so that `invoice-review` still requires both parts.
+ *
+ * Returns "" when nothing usable is left; callers then skip the token.
+ */
+export function pgTsQuery(token: string): string {
+  const src = String(token ?? "").normalize("NFKC").toLowerCase();
+  const lexemes = src.split(/[^a-z0-9_\u4e00-\u9fa5]+/u).filter(Boolean);
+  return lexemes.join(" & ");
+}
+
 export function sha1(text: string): string {
   const crypto = require("node:crypto") as typeof import("crypto");
   return crypto.createHash("sha1").update(text || "").digest("hex");

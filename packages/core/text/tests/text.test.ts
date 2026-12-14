@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ngram, clip, contentHash, slug, parseFrontmatter, splitTags } from "../src/text";
+import { ngram, pgTsQuery, clip, contentHash, slug, parseFrontmatter, splitTags } from "../src/text";
 
 describe("ngram (CJK 二元组切分)", () => {
   it("中文串切二元组", () => {
@@ -16,6 +16,30 @@ describe("ngram (CJK 二元组切分)", () => {
   });
   it("空串安全", () => {
     expect(ngram("")).toBe("");
+  });
+});
+
+describe("pgTsQuery (PG simple 词典的合法 tsquery)", () => {
+  it("纯字母数字 token 原样", () => {
+    expect(pgTsQuery("invoice")).toBe("invoice");
+  });
+  it("中文 token 原样", () => {
+    expect(pgTsQuery("账单")).toBe("账单");
+  });
+  it("连字符分隔的词用 & 连接，不再是语法错误", () => {
+    expect(pgTsQuery("invoice-review")).toBe("invoice & review");
+  });
+  it("标点与空白只起分隔作用，不进入 tsquery", () => {
+    expect(pgTsQuery("a.b c")).toBe("a & b & c");
+    expect(pgTsQuery("  (x)  ")).toBe("x");
+  });
+  it("大写归一为小写，与 ngram 口径一致", () => {
+    expect(pgTsQuery("TypeORM")).toBe("typeorm");
+  });
+  it("没有可用词项时返回空串，交给调用方跳过", () => {
+    expect(pgTsQuery("---")).toBe("");
+    expect(pgTsQuery("   ")).toBe("");
+    expect(pgTsQuery("")).toBe("");
   });
 });
 

@@ -143,9 +143,10 @@ describe.skipIf(!adminUrl)("B8 real PG node export (isolated database)", () => {
       await adb.close();
     }
   });
-  it("node search stays refused with rc 2 and the refusal names export/import as open", () => {
-    const r = cli(["node", "search", "q"]);
+  // #176 W4 opened node search on PG; the refusal now covers decision-model --eval only.
+  it("node --eval stays refused with rc 2 and the refusal names the SQLite-only faces", () => {
+    const r = cli(["node", "can", "q", "--eval"]);
     expect(r.rc, r.text).toBe(2);
-    expect(JSON.parse(r.out).error).toMatch(/descendants\/export\/import\/timeline \(no --eval, no search\)/);
+    expect(JSON.parse(r.out).error).toMatch(/needs the SQLite workspace face/);
   });
 });
