@@ -12,9 +12,12 @@ import { sqliteOrm } from "../../../core/database/src/orm-access";
 import { join } from "node:path";
 
 import { Env } from "../../../core/database/src/types";
-import { emitJson, ok, bad, out, paint, C, ack } from "../../../core/text/src/fmt";
+import { ok, bad, out, paint, C, ack } from "../../../core/text/src/fmt";
 import { resolveDistRoot } from "../../../web/app/src/index";
 import { TreeStore } from "../../../techtree/model/src/reads";
+import { Store } from "../../../research/pipeline/src/reads";
+import { AsyncResearchStore } from "../../../research/pipeline/src/async-store";
+import { PgCapabilityError, pgFailure } from "../../../core/database/src/pg-workspace";
 import { buildBrief } from "./agent-cmds";
 import { resolveId } from "./rels";
 
@@ -26,6 +29,9 @@ import { BLOB_LIMIT, createMaterialDraft, handleVerifyApi, openBlobUpload, uploa
 import { prepareViaHttp, runViaHttp } from "./verify-jobs";
 import { pruneIncoming } from "./blob-store";
 import { prepareListIndex, watchListIndex } from "./verify-list-index";
+import { pgDashboardFingerprint, withPgDashboardSnapshot } from "./webui-pg";
+
+const WEBUI_PG_WRITE_REFUSED = "write endpoint is disabled on a PG workspace: use the ygl-trees CLI (this webui serves a read-only snapshot)";
 
 /** Wait for a request body or abort as part of the accepted HTTP operation. */
 function requestText(req: any, limit: number): Promise<{ body: string; overflow: boolean }> {
@@ -67,14 +73,6 @@ interface DashboardData {
 }
 
 export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
-  // B7：PG 模式下 webui 的仪表盘/SSE/快照面全部绑定 sync SQLite Store——
-  // 诚实拒绝（命名 rc1）胜过半瘫启动（fingerprint/export 走 env.db 会当场崩）。
-  if (env.db === null || env.db === undefined) {
-    env.ctx.json
-      ? emitJson(env.ctx, { error: "webui requires the SQLite workspace face — PG-direct mode (YGL_DB_URL) supports db stats | db path | doctor only" })
-      : (env.ctx as any).bad ? (env.ctx as any).bad(env.ctx, "webui requires the SQLite workspace face — PG-direct mode (YGL_DB_URL) supports db stats | db path | doctor only") : console.error("webui requires the SQLite workspace face");
-    return 1;
-  }
   if (action === "serve") return serve(env, args);
   if (action !== "" && action !== "export") {
     bad(env.ctx, "usage: webui [export [--out <file>] | serve [--port N]]");
@@ -85,7 +83,13 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
   // serves, persisted to disk as JSON. The single-file HTML dashboard is
   // retired (user ruling: React is the only front end); visualization lives
   // in `webui serve`, data lives here.
-  const data = await gatherData(env);
+  let data: DashboardData;
+  try { data = await dashboardData(env); }
+  catch (error) {
+    if (!env.pgUrl) throw error;
+    bad(env.ctx, readFailureReason(error));
+    return 1;
+  }
   const snapshot = JSON.stringify({ meta: { generated: new Date().toISOString() }, ...data });
   const dest = String(args.flags.out || "snapshot.json");
   return (async (): Promise<number> => {
@@ -274,6 +278,59 @@ return { id: r.id, title: r.title, status: meta.status || "todo" };
   return data;
 }
 
+/**
+ * #176 W2-S6: the dashboard payload on the workspace's own backend.
+ * SQLite reads the live workspace. PG has no synchronous Store here, so one read-only snapshot of the
+ * business tables is materialized (see webui-pg.ts) and the same readers run over that copy; the copy is
+ * closed once the payload is built. Nothing is written to PG, to the binding file or to a SQLite workspace.
+ */
+export function dashboardData(env: Env): Promise<DashboardData> {
+  return withDashboardSnapshot(env, gatherData);
+}
+
+function readFailureReason(error: unknown): string {
+  return error instanceof PgCapabilityError ? error.message : pgFailure();
+}
+
+function withDashboardSnapshot<T>(env: Env, read: (view: Env) => Promise<T>): Promise<T> {
+  if (!env.pgUrl) return read(env);
+  return withPgDashboardSnapshot(env, db => read({
+    ...env, db, store: new Store(db), asyncStore: new AsyncResearchStore(db, "explicit-sqlite"),
+  }));
+}
+
+/** 0.35: full artifact text for the markdown renderer, on whichever backend the request resolved to. */
+async function artifactResponse(env: Env, u: URL, res: import("node:http").ServerResponse): Promise<void> {
+  // 0.35: full artifact text for the markdown renderer.
+  // R16.4: by id direct — artifacts.project_id is NOT NULL (db.ts:147).
+  // Ownership check: an authorized selection (flag/env/session/only) must
+  // match the artifact's project; unselected or cross-project → 404.
+  const id = u.searchParams.get("id") || "";
+  const row = id
+    ? env.db.get(
+        `SELECT a.id, a.kind, a.title, a.content, a.version, a.project_id, p.name AS project
+           FROM artifacts a JOIN projects p ON p.id = a.project_id WHERE a.id=?`,
+        [id]
+      )
+    : null;
+  const psel = resolveProject(env.db);
+  const authorized = psel.source === "flag" || psel.source === "env" || psel.source === "session" || psel.source === "only";
+  const owned = row && authorized && (psel as any).id === String((row as any).project_id);
+  if (!row || !owned) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end(
+      !id
+        ? "usage: /api/artifact?id=<id>"
+        : row
+          ? `artifact not accessible under current selection: ${id} (belongs to ${(row as any).project})`
+          : `artifact not found: ${id}`
+    );
+    return;
+  }
+  const { project_id, ...pub } = row as any;
+  sendJsonResponse(res, pub);
+}
+
 /** node detail payload for /api/node — deterministic evaluation only
  *  (op=eval gates surface as missing entries, like `node can` without --eval). */
 export function nodeDetail(env: Env, treeName: string, key: string): Record<string, any> | null {
@@ -330,7 +387,7 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
       .filter(Boolean),
   };
   // 启动时清掉上次异常退出留下的上传半截文件（fdc757f6 骑士②）。
-  try { pruneIncoming(join(env.home, "verify")); } catch { /* 没有 verify 目录就是没上传过 */ }
+  try { if (!env.pgUrl) pruneIncoming(join(env.home, "verify")); } catch { /* 没有 verify 目录就是没上传过 */ }
   const http = require("node:http");
   // 0.88 单3 (user ruling): React client (apps/web/dist) is the ONLY front
   // end. Dist missing → non-API routes answer an honest 503 with the build
@@ -348,19 +405,20 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     "claims", "claim_evidence", "evidence", "sources", "queries", "kb_notes",
     "kb_links", "relations", "skills", "projects", "jobs", "runs",
   ];
-  const fingerprint = (): string => {
+  const fingerprint = (db: any): string => {
     const parts: string[] = [];
     for (const t of FP_TABLES) {
       let n = "?";
       try {
-        const r = env.db.get(`SELECT COUNT(*) AS n FROM ${t}`) as any;
+        const r = db.get(`SELECT COUNT(*) AS n FROM ${t}`) as any;
         n = String(r?.n ?? 0);
       } catch { /* table absent — keep the marker, identity unaffected */ }
       parts.push(`${t}:${n}`);
     }
     return parts.join("|");
   };
-  let lastFp = fingerprint();
+  let lastFp = env.pgUrl ? "" : fingerprint(env.db);
+  let ticking = false;
   const push = (event: string, data: unknown) => {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const c of sseClients) {
@@ -368,18 +426,17 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     }
   };
   const tick = async () => {
-    if (!sseClients.size) return;
-    // 0.90.1 P1-2 (review direct-a35d58ae): concurrent CLI writes can raise
-    // SQLITE_BUSY on this read connection mid-gather — a failed frame is
-    // DROPPED, never fatal: serve exists precisely because other processes
-    // write while the panel stays alive.
+    if (!sseClients.size || ticking) return;
+    ticking = true;
     try {
-      const fp = fingerprint();
-      if (fp !== lastFp) {
+      const fp = env.pgUrl ? await pgDashboardFingerprint(env, FP_TABLES) : fingerprint(env.db);
+      if (fp !== lastFp && !stopping && sseClients.size) {
+        const data = await dashboardData(env);
         lastFp = fp;
-        push("data", await gatherData(env));
+        push("data", data);
       }
-    } catch { /* skip this frame */ }
+    } catch { /* retry on the next tick, including after transient DB errors */ }
+    finally { ticking = false; }
   };
   // lifecycle-managed when the timer plugin is loaded (vendor ammo), else raw
   const timerCtx: any = (env as any).cordis;
@@ -401,14 +458,14 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     // 0.90.1 P1-2: same isolation as tick — one bad gather must not kill serve
     try {
       // Event received — push immediately (no polling delay)
-      push("data", await gatherData(env));
+      push("data", await dashboardData(env));
       // Also push the event itself as a named SSE event for fine-grained consumers
       push(String(evt.kind || "ygl").replace(/\//g, "-"), evt);
     } catch { /* skip this frame */ }
   };
-  if (typeof cordisCtx?.on === "function") {
+  if (!env.pgUrl && typeof cordisCtx?.on === "function") {
     unsubBus = cordisCtx.on("ygl", (event: any) => { if (!stopping) void requests.run(() => onYglEvent(event)).catch(() => {}); }) as unknown as () => void;
-  } else {
+  } else if (!env.pgUrl) {
     // 0.91a review (direct-55b4ca85): static import — the old require() form
     // silently died under ESM hosts, leaving only the fingerprint tick.
     try {
@@ -416,34 +473,35 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     } catch { /* eventbus optional — fingerprint tick still covers */ }
   }
 
-  const listWatch = watchListIndex(env.home);
+  const listWatch = env.pgUrl ? null : watchListIndex(env.home);
   // #298: keep the two readiness stages observable on their own. #298 could not attribute a slow `list-ready`
   // to either stage because the combined promise reported one number; the stages are recorded here as they run,
   // so a test can read both from the same run without re-running (and without pre-warming) either of them.
   const listStageMs: { prepare?: number; watchSettled?: number } = {};
-  const listReady = requests.run(async () => {
+  const listReady = listWatch ? requests.run(async () => {
     const prepareStarted = performance.now();
     await prepareListIndex(env.home);
     listStageMs.prepare = Math.round(performance.now() - prepareStarted);
     const watchStarted = performance.now();
     await listWatch.settled();
     listStageMs.watchSettled = Math.round(performance.now() - watchStarted);
-  });
+  }) : Promise.resolve();
   // Keep initialization failures observable without an unhandled rejection before the first request.
   listReady.catch(() => {});
   const handleRequest = async (req: any, res: any) => {
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const url = u.pathname;
     if (url === "/api/events") {
+      const initial = await dashboardData(env);
+      if (res.destroyed) return;
+      if (stopping) { res.writeHead(503); res.end(); return; }
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache",
         connection: "keep-alive",
       });
       res.write("retry: 3000\n\n");
-      // Own the live socket before awaiting the initial snapshot so shutdown can quiesce it.
       sseClients.add(res);
-      const initial = await gatherData(env);
       if (!stopping && !res.writableEnded) res.write(`event: data\ndata: ${JSON.stringify(initial)}\n\n`);
       const drop = () => { sseClients.delete(res); };
       req.on("close", drop);
@@ -479,54 +537,32 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
       return;
     }
     if (url === "/api/data") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(await gatherData(env)));
-    } else if (url === "/api/node") {
-      // R16.4: tree param falls back to the RESOLVED selection (session-aware)
-      const tree = u.searchParams.get("tree") || resolveTree(env.db).name || "";
-      const key = u.searchParams.get("key") || "";
-      if (!tree || !key) {
-        res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
-        res.end("usage: /api/node?tree=<name>&key=<key>");
-        return;
-      }
-      const detail = nodeDetail(env, tree, key);
-      if (!detail) {
-        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-        res.end(`node not found: ${tree}/${key}`);
-        return;
-      }
-      sendJsonResponse(res, detail);
-    } else if (url === "/api/artifact") {
-      // 0.35: full artifact text for the markdown renderer.
-      // R16.4: by id direct — artifacts.project_id is NOT NULL (db.ts:147).
-      // Ownership check: an authorized selection (flag/env/session/only) must
-      // match the artifact's project; unselected or cross-project → 404.
-      const id = u.searchParams.get("id") || "";
-      const row = id
-        ? env.db.get(
-            `SELECT a.id, a.kind, a.title, a.content, a.version, a.project_id, p.name AS project
-               FROM artifacts a JOIN projects p ON p.id = a.project_id WHERE a.id=?`,
-            [id]
-          )
-        : null;
-      const psel = resolveProject(env.db);
-      const authorized = psel.source === "flag" || psel.source === "env" || psel.source === "session" || psel.source === "only";
-      const owned = row && authorized && (psel as any).id === String((row as any).project_id);
-      if (!row || !owned) {
-        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-        res.end(
-          !id
-            ? "usage: /api/artifact?id=<id>"
-            : row
-              ? `artifact not accessible under current selection: ${id} (belongs to ${(row as any).project})`
-              : `artifact not found: ${id}`
-        );
-        return;
-      }
-      const { project_id, ...pub } = row as any;
-      sendJsonResponse(res, pub);
+      sendJsonResponse(res, await dashboardData(env));
+    } else if (url === "/api/node" || url === "/api/artifact") {
+      await withDashboardSnapshot(env, async view => {
+        if (url === "/api/node") {
+          // R16.4: tree param falls back to the RESOLVED selection (session-aware)
+          const tree = u.searchParams.get("tree") || resolveTree(view.db).name || "";
+          const key = u.searchParams.get("key") || "";
+          if (!tree || !key) {
+            res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+            res.end("usage: /api/node?tree=<name>&key=<key>");
+            return;
+          }
+          const detail = nodeDetail(view, tree, key);
+          if (!detail) {
+            res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+            res.end(`node not found: ${tree}/${key}`);
+            return;
+          }
+          sendJsonResponse(res, detail);
+          return;
+        }
+        await artifactResponse(view, u, res);
+      });
     } else if (url === "/api/task" && req.method === "POST") {
+      // #176 W2-S6: a PG workspace is served from read-only snapshots; the write endpoints stay CLI-only.
+      if (env.pgUrl) { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify({ error: WEBUI_PG_WRITE_REFUSED })); return; }
       // R12: advance a task along its state machine from the dashboard.
       // 0.90.1 P1-1 (review direct-a35d58ae): write endpoints are fail-closed
       // like reads — ownership mirrors /api/artifact (authorized selection
@@ -618,6 +654,10 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
       };
       // 附件字节上传：内容寻址仓的唯一 HTTP 入口。原始字节 PUT（不解析 multipart），
       // 边收边哈希落 .incoming/*.part，超限立刻断连——半截文件永远不会变成"完整附件"。
+      if (env.pgUrl) {
+        if (req.method !== "GET") return send(403, { error: WEBUI_PG_WRITE_REFUSED });
+        return send(501, { error: "the verifier HTTP routes require the SQLite workspace face" });
+      }
       if (url === "/api/verify/blob" && (req.method || "").toUpperCase() === "PUT") {
         if (!allowUpload) {
           return send(403, {
@@ -700,7 +740,7 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
       }
       try {
         await listReady;
-        await listWatch.settled();
+        await listWatch!.settled();
         const r = await handleVerifyApi(env, req.method || "GET", u);
         send(r.status, r.body);
       } catch { send(500, { error: "verify list unavailable" }); }
@@ -715,8 +755,14 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     connections.get(req.socket)!(1);
     res.once("close", () => connections.get(req.socket)?.(-1));
     if (stopping) { res.writeHead(503, { "content-type": "application/json" }); res.end(JSON.stringify({ error: "server is shutting down" })); return; }
-    void requests.run(() => handleRequest(req, res)).catch(() => {
+    void requests.run(() => handleRequest(req, res)).catch((error) => {
       if (res.destroyed || res.writableEnded) return;
+      // #176 W2-S6: a dashboard backend that cannot be read answers 503 with a redacted reason.
+      if (!res.headersSent && env.pgUrl) {
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: readFailureReason(error) }));
+        return;
+      }
       if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "request failed" }));
     });
@@ -752,7 +798,7 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     return networkClosed;
   };
   requests.own({ name: "http-listener", quiesce: () => { void stopNetwork(); }, close: stopNetwork });
-  requests.own({ name: "verify-list-watcher", close: async () => { await listWatch.close(); await listReady; } });
+  if (listWatch) requests.own({ name: "verify-list-watcher", close: async () => { await listWatch.close(); await listReady; } });
   const closeAsync = () => requests.close();
   if (env.invocation) env.invocation.own({ name: "dashboard-consumers", phase: "consumer", quiesce: () => { void closeAsync().catch(() => {}); }, close: closeAsync });
   server.close = (callback?: (error?: Error) => void) => {
@@ -812,7 +858,7 @@ function serve(env: Env, args: any): Promise<number> {
     server.on("error", onError);
     server.once("close", finish);
     const timer = (env as any).cordis?.timer;
-    if (timer) {
+    if (timer && !env.pgUrl) {
       const stop = timer.setInterval(() => {
         void (server as any).runBackground(async () => {
           try {

@@ -6,6 +6,7 @@
 import { HashRouter, Link, NavLink, Outlet, Route, Routes } from "react-router";
 import { Alert, Card, Layout, Typography } from "antd";
 import { useDashboard, DashboardProvider } from "./data";
+import type { DashboardRequestError } from "./api";
 import { ThemeProvider, ThemeToggle } from "./theme";
 import { ToneTag } from "./ToneTag";
 import { C } from "./tokens";
@@ -57,7 +58,7 @@ function ViewNav() {
 }
 
 function Shell() {
-  const { data, error } = useDashboard();
+  const { data, error, failure } = useDashboard();
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -84,15 +85,7 @@ function Shell() {
       <Content style={{ padding: 24, maxWidth: 1360, margin: "0 auto", width: "100%" }}>
         {/* Never hide an error behind loaded data: before the first payload it is
             "unreachable"; after it, the live channel broke and the view is stale. */}
-        {error && !data && (
-          <Alert
-            type="error"
-            title="API 不可达"
-            description={<Text code>ygl-trees webui serve --port 8642</Text>}
-            showIcon
-            style={{ marginBottom: 16 }}
-          />
-        )}
+        {error && !data && <FirstLoadError error={error} failure={failure ?? null} />}
         {error && data && (
           <Alert
             type="warning"
@@ -106,6 +99,44 @@ function Shell() {
         <Outlet />
       </Content>
     </Layout>
+  );
+}
+
+/** Before the first payload there are two different faults and the user must be able to tell them apart:
+ *  the WebUI is not running (nothing answered, or a proxy answered instead of it), or the WebUI is up and
+ *  the workspace behind it cannot be read. A PG workspace answers 503 with a redacted reason. Only a reason
+ *  the server put in its own response is shown; the server is what redacts it. */
+export function FirstLoadError({ error, failure }: { error: string; failure: DashboardRequestError | null }) {
+  if (failure?.reason) {
+    return (
+      <Alert
+        type="error"
+        title={`后端读取失败（HTTP ${failure.status}）`}
+        description={
+          <div>
+            <div>WebUI 在运行，但读不到工作区的数据。服务端给出的原因（已脱敏）：</div>
+            <Text code>{failure.reason}</Text>
+          </div>
+        }
+        showIcon
+        style={{ marginBottom: 16 }}
+      />
+    );
+  }
+  return (
+    <Alert
+      type="error"
+      title="API 不可达"
+      description={
+        <div>
+          <div>没有拿到 WebUI 的数据。确认它已启动：</div>
+          <Text code>ygl-trees webui serve --port 8642</Text>
+          <div>{error}</div>
+        </div>
+      }
+      showIcon
+      style={{ marginBottom: 16 }}
+    />
   );
 }
 

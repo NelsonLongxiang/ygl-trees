@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router";
 import { THEME_KEY, normalizeMode, readMode, resolveTheme, ThemeProvider, ThemeToggle } from "../src/theme";
 import { AppRoutes } from "../src/App";
 import { DashboardContext } from "../src/data";
-import type { DashboardData } from "../src/api";
+import { DashboardRequestError, type DashboardData } from "../src/api";
 
 /**
  * Theme switch + routed shell (review of 66d10ab): render the real provider,
@@ -93,7 +93,7 @@ const data = {
   timeline: [],
 } as unknown as DashboardData;
 
-const renderAt = (path: string, state: { data: DashboardData | null; error: string | null }) =>
+const renderAt = (path: string, state: React.ContextType<typeof DashboardContext>) =>
   renderToStaticMarkup(
     h(ThemeProvider, null,
       h(DashboardContext.Provider, { value: state },
@@ -128,5 +128,49 @@ describe("routed shell", () => {
     expect(stale).toContain("实时更新中断");
     expect(stale).toContain("event parse: Unexpected token");
     expect(stale).not.toContain("API 不可达");
+  });
+});
+
+/**
+ * First load failure (review of c58259e2): the server answers a PG workspace it cannot read with a redacted
+ * 503. The user must see that reason and be able to tell it from a WebUI that is not running at all.
+ * The shell here is the real routed App shell with the state the real subscription hands it: the
+ * transport half (fetch doubling) lives in api.test.ts, which pins that a 503 with a reason arrives as a
+ * structured failure; this file pins what the shell renders for each state it can be handed.
+ */
+describe("first load: a backend failure is told apart from a WebUI that is not running", () => {
+  const failed = (status: number, why: string | null) => new DashboardRequestError(status, why);
+
+  it("a 503 from a PG workspace the server cannot read shows the server's redacted reason", () => {
+    const html = renderAt("/", { data: null, error: "api/data 503: " + "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback", failure: failed(503, "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback") });
+    expect(html).toContain("后端读取失败（HTTP 503）");
+    expect(html).toContain("WebUI 在运行，但读不到工作区的数据");
+    expect(html).toContain("PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback");
+    expect(html).not.toContain("API 不可达");
+    expect(html).not.toContain("ygl-trees webui serve --port 8642");
+  });
+
+  it("an error status without a reason keeps the unreachable guidance and names the status", () => {
+    const html = renderAt("/", { data: null, error: "api/data 502", failure: failed(502, null) });
+    expect(html).toContain("API 不可达");
+    expect(html).toContain("ygl-trees webui serve --port 8642");
+    expect(html).toContain("api/data 502");
+    expect(html).not.toContain("后端读取失败");
+  });
+
+  it("a request that never reached the WebUI is reported as unreachable, not as a backend failure", () => {
+    const html = renderAt("/", { data: null, error: "Failed to fetch", failure: null });
+    expect(html).toContain("API 不可达");
+    expect(html).toContain("ygl-trees webui serve --port 8642");
+    expect(html).toContain("Failed to fetch");
+    expect(html).not.toContain("后端读取失败");
+  });
+
+  it("a stale-view error over loaded data still shows only the live-channel notice", () => {
+    const html = renderAt("/", { data, error: "api/data 503: " + "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback", failure: failed(503, "PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback") });
+    expect(html).toContain("实时更新中断");
+    expect(html).toContain("PG operation failed (connection/schema/transaction); check the configured target and migrated schema; no SQLite fallback");
+    expect(html).not.toContain("后端读取失败（HTTP");
+    expect(html).not.toContain("API 不可达");
   });
 });

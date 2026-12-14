@@ -317,10 +317,11 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
     expect(checks.filter((c: any) => /N\/A in PG mode/.test(c.detail)).length).toBeGreaterThanOrEqual(8);
   });
 
-  it("webui in PG mode → named refusal (sync dashboard face), rc1", () => {
+  it("webui export against unavailable PG → redacted connection failure, rc1", () => {
     const r = run(["webui", "export", "--json"], { YGL_DB_URL: PG });
     expect(r.rc).toBe(1);
-    expect(r.raw).toMatch(/requires the SQLite workspace face/);
+    expect(r.raw).toMatch(/PG operation failed/);
+    expect(r.raw).not.toContain("secret");
   });
 
   it("db init still works without PG env (no regression)", () => {
