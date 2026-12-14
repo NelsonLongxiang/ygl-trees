@@ -1,7 +1,7 @@
-/** #176 W1-P1: predict list/score on real PG. Supply an isolated admin URL: the suite creates/drops its own random database. */
+/** #176 W1-P1: predict list/score/audit on real PG. Supply an isolated admin URL: the suite creates/drops its own random database. */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -9,7 +9,7 @@ import { migrateToPg } from "../src/pgsync";
 const ROOT = resolve(__dirname, "../../../..");
 const BIN = join(ROOT, "dist/bundle/bin.cjs");
 const adminUrl = process.env.B8_TEST_PG_ADMIN_URL || "";
-let dir = "", home = "", target = "", dbName = "";
+let dir = "", home = "", sqHome = "", target = "", dbName = "";
 let admin: any, client: any;
 
 const cleanEnv = () => {
@@ -36,7 +36,8 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
     admin = new Client({ connectionString: adminUrl }); await admin.connect();
     await admin.query('CREATE DATABASE "' + dbName + '"');
     const u = new URL(adminUrl); u.pathname = "/" + dbName; target = u.toString();
-    const seed = new DB(join(dir, "seed.sqlite"), { lock: false });
+    sqHome = join(dir, "sq-home"); mkdirSync(sqHome, { recursive: true });
+    const seed = new DB(join(sqHome, "ygl-trees.db"), { lock: false });
     try {
       seed.exec("INSERT INTO projects (id,name,question,status,created,updated) VALUES ('p1','pred','q','active','2026-01-01','2026-01-01')");
       // 一条未结算 + 一条已结算（evidence note 带 outcome/brier/settler，覆盖 Brier 汇总与 confidence 数值类型）
@@ -45,6 +46,12 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
       seed.exec("INSERT INTO sources (id,project_id,url,title,url_hash,retrieved_at,created) VALUES ('s1','p1','https://example.test/x','src','uh1','2026-01-01','2026-01-01')");
       seed.exec("INSERT INTO evidence (id,project_id,source_id,quote,note,created) VALUES ('e1','p1','s1','quote','outcome=1, brier=0.04, settler=resource-seat','2026-01-02')");
       seed.exec("INSERT INTO claim_evidence (claim_id,evidence_id,stance) VALUES ('c_settled','e1','supports')");
+      seed.exec("INSERT INTO projects (id,name,question,status,created,updated) VALUES ('p2','other','q','active','2026-01-01','2026-01-01')");
+      seed.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_foreign','p2','[预测·7天] 2000-01-01 前 树≥0','unverified',0.7,'h_foreign','2026-01-03','2026-01-03','github-issues','')");
+      seed.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_counts','p1','[预测·7天] 2000-01-01 前 树≥1 且 kb≥2 且 imported≥2','unverified',0.7,'h_counts','2026-01-04','2026-01-04','github-issues','')");
+      seed.exec("INSERT INTO trees (id,project_id,name,created) VALUES ('t1','p2','workspace tree','2026-01-01')");
+      seed.exec("INSERT INTO kb_notes (id,title,content_hash,created,updated) VALUES ('k1','note one','hk1','2026-01-01','2026-01-01'), ('k2','note two','hk2','2026-01-01','2026-01-01')");
+      seed.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_future','p1','[预测·7天] 2099-01-01 前 树≥1','unverified',0.7,'h_future','2026-01-05','2026-01-05','github-issues','')");
       await migrateToPg(seed, target);
     } finally { seed.close(); }
     client = new Client({ connectionString: target }); await client.connect();
@@ -65,9 +72,9 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
   const json = (r: ReturnType<typeof cli>) => { expect(r.rc, r.text).toBe(0); return JSON.parse(r.out); };
 
   it("predict list returns the same VALUES from PG (not just the key set)", () => {
-    const rows = json(cli(["research", "predict", "list", "--all", "--json"], { YGL_PROJECT: "pred" }));
+    const rows = json(cli(["research", "predict", "list", "--json"], { YGL_PROJECT: "pred" }));
     const byId = Object.fromEntries(rows.map((r: any) => [r.claim_id, r]));
-    expect(Object.keys(byId).sort()).toEqual(["c_open", "c_settled"]);
+    expect(Object.keys(byId).sort()).toEqual(["c_counts", "c_future", "c_open", "c_settled"]);
     expect(byId.c_open).toMatchObject({ status: "unverified", outcome: "未结算", channel: "github-issues" });
     expect(byId.c_settled).toMatchObject({ status: "supported", outcome: "1", brier: "0.04", settler: "resource-seat", channel: "review-rounds" });
     expect(typeof byId.c_settled.p).toBe("number");
@@ -75,18 +82,6 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
 
   it("predict score matches the SQLite summary value-for-value", () => {
     const pgSum = json(cli(["research", "predict", "score", "--json"], { YGL_PROJECT: "pred" }));
-    // 独立 SQLite 工作区（独立 home + 同一份种子）：不能复用已绑定 PG 的 home
-    const sqHome = join(dir, "sq-home"); mkdirSync(sqHome, { recursive: true });
-    const sqDb = join(sqHome, "ygl-trees.db");
-    const sq = new DB(sqDb, { lock: false });
-    try {
-      sq.exec("INSERT INTO projects (id,name,question,status,created,updated) VALUES ('p1','pred','q','active','2026-01-01','2026-01-01')");
-      sq.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_open','p1','[预测·7天] open prediction','unverified',0.7,'h_open','2026-01-01','2026-01-01','github-issues','')");
-      sq.exec("INSERT INTO claims (id,project_id,text,status,confidence,content_hash,created,updated,channel,scope) VALUES ('c_settled','p1','[预测·3天] settled prediction','supported',0.8,'h_settled','2026-01-01','2026-01-01','review-rounds','')");
-      sq.exec("INSERT INTO sources (id,project_id,url,title,url_hash,retrieved_at,created) VALUES ('s1','p1','https://example.test/x','src','uh1','2026-01-01','2026-01-01')");
-      sq.exec("INSERT INTO evidence (id,project_id,source_id,quote,note,created) VALUES ('e1','p1','s1','quote','outcome=1, brier=0.04, settler=resource-seat','2026-01-02')");
-      sq.exec("INSERT INTO claim_evidence (claim_id,evidence_id,stance) VALUES ('c_settled','e1','supports')");
-    } finally { sq.close(); }
     const sqSum = json(cli(["research", "predict", "score", "--json"], { YGL_HOME: sqHome, YGL_DB_URL: undefined as any, YGL_PROJECT: "pred" }));
     expect(pgSum).toEqual(sqSum);
   });
@@ -97,9 +92,26 @@ describe.skipIf(!adminUrl)("B8 W1-P1 predict list/score on PG (official migratio
     for (const r of rows) expect(r.days_left).toBeLessThanOrEqual(0);
   });
 
-  it("predict audit stays refused on PG with the explicit reason", () => {
-    const r = cli(["research", "predict", "audit"], { YGL_PROJECT: "pred" });
-    expect(r.rc, r.text).toBe(2);
-    expect(r.text).toContain("predict list/score (no audit)");
+  it("predict audit matches SQLite for workspace counts, external state, and project scoping without writes", async () => {
+    const state = join(dir, "state.json");
+    writeFileSync(state, JSON.stringify({ 树: 99, kb: 99, counts: { imported: 3 } }));
+    const readState = async () => (await client.query("SELECT (SELECT COUNT(*) FROM events) AS events, (SELECT json_agg(c ORDER BY id) FROM claims c) AS claims")).rows;
+    const dbBefore = await readState();
+    const binding = join(home, "pg-binding.json");
+    const bindingBefore = existsSync(binding) ? readFileSync(binding, "utf8") : null;
+    for (const option of ["--all", "--due"]) {
+      const args = ["research", "predict", "audit", "--offline", "--state", state, option, "--json"];
+      const rows = json(cli(args, { YGL_PROJECT: "pred" }));
+      const sqRows = json(cli(args, { YGL_HOME: sqHome, YGL_DB_URL: undefined as any, YGL_PROJECT: "pred" }));
+      expect(rows).toEqual(sqRows);
+      const due = ["c_counts", "c_open", "c_settled"];
+      expect(rows.map((row: any) => row.claim_id).sort()).toEqual(option === "--due" ? due : [...due, "c_future"].sort());
+      expect(rows.find((row: any) => row.claim_id === "c_counts")).toMatchObject({
+        actual: "trees=1/1 · kb=2/2 · imported=3/2 (counts.imported)", verdict: "hit", bucket: "due",
+      });
+      expect(rows.find((row: any) => row.claim_id === "c_settled")).toMatchObject({ verdict: "resolved" });
+    }
+    expect(await readState()).toEqual(dbBefore);
+    expect(existsSync(binding) ? readFileSync(binding, "utf8") : null).toBe(bindingBefore);
   });
 });

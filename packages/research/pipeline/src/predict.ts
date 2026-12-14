@@ -70,10 +70,13 @@ export async function loadStateSource(src: string, fetchImpl: typeof fetch = fet
   } catch { return null; }
 }
 
+type WorkspaceCounts = { trees: number; kb: number };
+type AuditMetrics = { get(sql: string): { c: number } | null } | WorkspaceCounts;
+
 /** Complete key≥integer clauses, optionally joined by a uniform 或/且 operator.
  * Workspace 树/kb take precedence over exact/shallowest-suffix --state counters.
  * Any prose, fraction or unmeasurable clause keeps the whole criterion manual. */
-export function measureCriterion(crit: string, db: any, state?: Record<string, number> | null): Measure {
+export function measureCriterion(crit: string, metricsSource: AuditMetrics, state?: Record<string, number> | null): Measure {
   const operators = [...crit.matchAll(/\s+(或|且)\s+/g)].map(m => m[1]);
   if (new Set(operators).size > 1) return null;
   const metrics = crit.trim().split(/\s+(?:或|且)\s+/).map(term =>
@@ -84,8 +87,11 @@ export function measureCriterion(crit: string, db: any, state?: Record<string, n
   for (const m of metrics) {
     const key = m![1], need = +m![2];
     if (key === "树" || key === "kb") {
-      const n = db.get(key === "树" ? "SELECT COUNT(*) c FROM trees" : "SELECT COUNT(*) c FROM kb_notes").c;
-      parts.push((key === "树" ? "trees" : "kb") + "=" + n + "/" + need);
+      const metric = key === "树" ? "trees" : "kb";
+      const n = "get" in metricsSource
+        ? metricsSource.get(key === "树" ? "SELECT COUNT(*) c FROM trees" : "SELECT COUNT(*) c FROM kb_notes")!.c
+        : metricsSource[metric];
+      parts.push(metric + "=" + n + "/" + need);
       hits.push(n >= need);
     } else {
       let stateKey: string | null = state && Object.hasOwn(state, key) ? key : null;
@@ -122,7 +128,7 @@ export async function measureNpmVersions(pkg: string, since: string, fetchImpl: 
 
 export interface AuditInput {
   claims: { id: string; text: string; status: string; created?: string }[];
-  db: any;
+  db: AuditMetrics;
   today?: string;             // ISO date for testability
   npmProbe?: boolean;         // enable registry probe (default true)
   fetchImpl?: typeof fetch;
