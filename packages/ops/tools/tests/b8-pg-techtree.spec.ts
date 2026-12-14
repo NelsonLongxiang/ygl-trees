@@ -210,18 +210,67 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
   });
 
-  it("faces outside T1–T6 stay refused on PG with rc 2: --eval (incl. cond --due --eval), node search, --global", () => {
+  it("faces outside T1–T6 stay refused on PG with rc 2: --eval (incl. cond --due --eval), --global", () => {
     const evalR = cli("pg", ["node", "can", "B", "--eval", "--json"]);
     expect(evalR.rc).toBe(2);
     expect(JSON.parse(evalR.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
     const dueEval = cli("pg", ["node", "cond", "--due", "--eval", "--json"]);
     expect(dueEval.rc).toBe(2);
     expect(JSON.parse(dueEval.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
-    const other = cli("pg", ["node", "search", "q", "--json"]);
-    expect(other.rc, other.text).toBe(2);
-    expect(JSON.parse(other.out).error).toMatch(/node add\/list\/show\/link\/unlink\/rm\/move\/index\/validate\/cond\/unlock\/lock\/can\/ready\/path\/parents\/children\/ancestors\/descendants\/export\/import\/timeline \(no --eval, no search\)/);
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
   });
+
+  it("W4: node search matches SQLite on PG for Chinese, English and compound tokens, scopes to the tree and stays read-only", () => {
+    // Distinct names per node so that equal-hit ties are broken by relevance, not by insertion order.
+    expect(both(["tree", "new", "w4-tree"]).rc).toBe(0);
+    both(["tree", "use", "w4-tree"]);
+    for (const n of [
+      ["w4_zh", "账单核对"], ["w4_en", "invoice review"], ["w4_mix", "账单 invoice 对照"],
+      ["w4_zh2", "账单摘要"], ["w4_en2", "invoice export"], ["w4_other", "独立计划"],
+    ] as const) expect(both(["node", "add", n[0], "--name", n[1]]).rc, n[0]).toBe(0);
+    // A same-text node in another tree must never leak into the results.
+    expect(both(["tree", "new", "w4-other-tree"]).rc).toBe(0);
+    both(["tree", "use", "w4-other-tree"]);
+    expect(both(["node", "add", "outside", "--name", "账单 invoice"]).rc).toBe(0);
+    both(["tree", "use", "w4-tree"]);
+    // Parity contract (pg-compat-drift #11): hit set, per-row matched/title_matched and the
+    // (matched DESC, title_matched DESC) tier order are identical. Rows tied on both counters may
+    // come out in a different order because SQLite ranks ties by bm25 and PG by ts_rank_cd.
+    const rankTiers = (rows: any[]) => rows.map((r) => [r.matched, r.title_matched]);
+    const byKey = (rows: any[]) => [...rows].sort((a, b) => a.key.localeCompare(b.key));
+    for (const q of ["账单", "invoice", "账单 invoice"]) {
+      const args = ["node", "search", q, "--limit", "5", "--json"];
+      const p = cli("pg", args);
+      const s = cli("sqlite", args);
+      expect(p.rc, q + ": " + p.text).toBe(0);
+      expect(s.rc, q + ": " + s.text).toBe(0);
+      const pg = JSON.parse(p.out) as any[];
+      const sq = JSON.parse(s.out) as any[];
+      expect(pg.length, q).toBeGreaterThan(0);
+      expect(pg.length, q).toBe(sq.length);
+      expect(pg.every((row) => row.key !== "outside"), q).toBe(true); // scoped to the tree
+      for (const row of [...pg, ...sq]) expect(Object.keys(row).sort(), q).toEqual(["key", "matched", "name", "tier", "title_matched"]);
+      expect(byKey(pg), q).toEqual(byKey(sq)); // same rows, same projection values
+      expect(rankTiers(pg), q).toEqual(rankTiers(sq)); // same tier order, ties may permute
+    }
+    // Zero-result reads: a CJK token that is absent from the fixture returns [] on both backends.
+    // (A pure-ASCII query yields no ngram tokens at all; both backends are recorded for parity too.)
+    for (const q of ["未收录词", "zzzz-no-such-token"]) {
+      const p0 = cli("pg", ["node", "search", q, "--json"]);
+      const s0 = cli("sqlite", ["node", "search", q, "--json"]);
+      expect({ rc: p0.rc, out: p0.out.trim() }, "pg " + q + ": " + p0.text).toEqual({ rc: s0.rc, out: s0.out.trim() });
+      expect(s0.rc, q + ": " + s0.text).toBe(0);
+      expect(JSON.parse(s0.out), q).toEqual([]);
+    }
+    const unboundHome = join(dir, "pg-search-unbound-home");
+    const unbound = spawnSync(process.execPath, [BIN, "node", "search", "invoice", "--json"], {
+      cwd: ROOT, encoding: "utf8", timeout: 30000,
+      env: { ...cleanEnv(), YGL_HOME: unboundHome, YGL_DB_URL: target, YGL_SESSION: "b8-tree", YGL_NO_UPDATE_CHECK: "1" },
+    });
+    expect(unbound.status, (unbound.stdout || "") + (unbound.stderr || "")).toBe(0);
+    expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
+    both(["tree", "use", "w1-tree"]);
+  }, 180000);
 
   it("concurrent links into one tree serialise on the tree lock: no errors, closure stays valid", async () => {
     for (const k of ["p0", "p1", "p2", "p3", "p4", "p5"]) expect(cli("pg", ["node", "add", k, "--json"]).rc).toBe(0);

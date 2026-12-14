@@ -29,6 +29,8 @@ kind: 参考
 | 8 | 2026-10-25 | `rowid` 排序 | SQLite 隐式 rowid | PG 无 rowid（需显式序列列） | `events` 用 `ts DESC`（有索引，等价排序） | 已修（#77②） |
 | 9 | 2026-10-25 | 同步委托面 | 委托层直接调同步 `Store`/`TreeStore`（SQLite 同步 API） | PG 驱动全异步——同步调用无法到达 | `AsyncDb.dialect` 标记；非 sqlite 方言调用同步委托 **fail-closed 抛错**（`assertSyncDelegationAllowed`） | 已修（#77③） |
 | 10 | 2026-11-03 | 科技树 `buildIndex` 节点读取顺序（`node index` / `node validate` 产出的 topo_order、tiers 数组顺序） | 无 `ORDER BY`，返回 rowid（插入）顺序 | 无 rowid；显式 `ORDER BY created, id` | 计数、门槛、解锁判定与 tier 值两端一致；仅当多个节点在**同一毫秒**创建时，数组内并列项的先后可能不同。SQLite 侧不改（避免改动既有输出），golden 用例只用跨进程逐个创建的节点（无同毫秒并列） | 已登记（#176 W1-T2） |
+| 11 | 2026-12-14 | `node search` 等分结果内部顺序（`matched` 与 `title_matched` 均相同的行） | 并列时按 `bm25(nodes_fts)` **升序**（越小越相关） | 并列时按 `ts_rank_cd(nodes.ngram_tsv, …)` **降序**（越大越相关） | 两个打分函数量纲不同，并列行的先后两端可不同。召回集合、每行的 `matched`/`title_matched`、以及 `(matched DESC, title_matched DESC)` 的层序两端一致；这两层相同的行不保证先后。真 PG 对照见 `b8-pg-techtree.spec.ts`（中文、英文、复合词）。修复前 PG 该命令因绑定参数缺失恒 rc1，见 #176 | 已登记（#176 W4） |
+| 12 | 2026-12-14 | `kb search` / `node search` / `skill match` 的带标点查询词（如 `invoice-review`） | token 经 `ngram` 保留整词，连字符等标点不参与分词；无命中时返回 `[]`，rc 0 | 清洗步骤把标点替换为空格后直接作为 `to_tsquery('simple', …)` 实参，裸空格是 tsquery 语法错误，命令 rc 1（`syntax error in tsquery`） | 已修：三处共用 `pgTsQuery`（`core/text`），标点只作词项分隔，多词项以 `&` 连接（`invoice-review` → `invoice & review`），无可用词项时跳过该 token。带连字符查询在两端均为 rc 0 | 已修（#176 W4） |
 
 ## 纪律
 

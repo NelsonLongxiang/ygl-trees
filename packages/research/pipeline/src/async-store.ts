@@ -6,7 +6,7 @@
  * @module @ygl/research-pipeline/async-store
  */
 import { DB } from "../../../core/database/src/db";
-import { ngram } from "../../../core/text/src/text";
+import { ngram, pgTsQuery } from "../../../core/text/src/text";
 import { AsyncDb, getAsyncDb, assertSyncDelegationAllowed } from "../../../core/database/src/asyncdb";
 import { Store, Row } from "./reads";
 
@@ -155,7 +155,10 @@ export class AsyncResearchStore {
     const conds = [where, `f.ngram_tsv @@ to_tsquery('simple', ?)`].filter(Boolean).join(" AND ");
     const out: Array<{ id: string; rank: number; row: Row }> = [];
     for (const t of tokens) {
-      const clean = t.replace(/[^A-Za-z0-9_\u4e00-\u9fa5]/g, " ").trim() || " ";
+      // One token may carry punctuation (invoice-review); pgTsQuery turns it into a
+      // legal tsquery and returns "" when nothing searchable is left.
+      const clean = pgTsQuery(t);
+      if (!clean) continue;
       const rows = await this.adb.all(
         `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, to_tsquery('simple', ?)) AS rank${boostExpr ? `, lower(${boostExpr}) AS boost` : ""}${table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier"}`
           + ` FROM ${table} f JOIN ${join} WHERE ${conds} ORDER BY rank DESC LIMIT ?`,

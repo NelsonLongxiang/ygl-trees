@@ -16,7 +16,7 @@
  *
  * @module @ygl/core/database/search
  */
-import { ngram } from "../../text/src/text";
+import { ngram, pgTsQuery } from "../../text/src/text";
 
 export interface SearchHit {
   id: string;
@@ -104,11 +104,15 @@ export class PgTsvectorBackend implements SearchBackend {
     const pgWhere = [this.where, "_tsv @@ to_tsquery('simple', ?)"].filter(Boolean).join(" AND ");
     const agg = new Map<string, SearchHit>();
     for (const t of tokens) {
+      // queryFn numbers `?` in SQL order: SELECT rank, caller predicates,
+      // WHERE match, then LIMIT.
+      const query = pgTsQuery(t);
+      if (!query) continue;
       const rows = await this.queryFn(
         `SELECT f.id AS id, ts_rank_cd(_tsv, to_tsquery('simple', ?)) AS rank
            FROM ${this.table} f JOIN ${this.join}
           WHERE ${pgWhere} ORDER BY rank DESC LIMIT ?`,
-        [...this.params, t.replace(/[^A-Za-z0-9_\u4e00-\u9fa5]/g, " ").trim(), limit],
+        [query, ...this.params, query, limit],
       );
       for (const r of rows) {
         const id = String(r.id);
