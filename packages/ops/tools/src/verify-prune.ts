@@ -31,7 +31,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Ctx } from "../../../core/database/src/types";
 import { emitJson, bad, C, head, out, paint, table } from "../../../core/text/src/fmt";
 import { dropFromListIndex } from "./verify-list-index";
@@ -498,7 +498,7 @@ export interface PruneResult {
 }
 
 type PruneFiles = Record<keyof PruneResult["deleted"], string[]>;
-type PruneTarget = { plan: PrunePlan; history?: HistoryPlan | null };
+type PruneTarget = { plan: PrunePlan; history?: HistoryPlan | null; repo?: string | null };
 type PruneJournal = {
   path: string;
   fd: number;
@@ -516,6 +516,54 @@ function writePruneRecord(journal: PruneJournal, record: Record<string, unknown>
     journal.bytesWritten += Buffer.byteLength(line);
   } catch (e) {
     throw new Error(`prune journal write failed for ${journal.path}: ${String(e)}`, { cause: e });
+  }
+}
+
+type PendingDeletion = { attempt_id: string; kind: keyof PruneFiles; path: string };
+
+function pendingPruneDeletions(log: string): PendingDeletion[] {
+  const pending = new Map<string, PendingDeletion>();
+  for (const line of log.split("\n")) {
+    if (!line.trim()) continue;
+    let record;
+    try { record = JSON.parse(line); } catch { continue; } // An interrupted append can leave a torn line.
+    if (typeof record?.attempt_id !== "string" || typeof record.path !== "string") continue;
+    const key = JSON.stringify([record.attempt_id, record.kind, record.path]);
+    switch (record.event) {
+      case "deleting":
+        pending.set(key, { attempt_id: record.attempt_id, kind: record.kind, path: record.path });
+        break;
+      case "deleted":
+      case "delete_failed":
+      case "reconciled":
+        pending.delete(key);
+        break;
+    }
+  }
+  return [...pending.values()];
+}
+
+function reconcilePruneJournal(target: PruneTarget, journal: PruneJournal, pending: PendingDeletion[], at: string): void {
+  if (!pending.length) return;
+  const { root } = target.plan;
+  const dirs = new Map<keyof PruneFiles, string>([
+    ["reports", join(root, "reports")],
+    ["sidecars", join(root, "archives")],
+    ["zips", join(root, "archives")],
+    ["snapshots", join(root, "snapshots")],
+  ]);
+  if (target.repo) dirs.set("selfcheck_history", join(target.repo, "work", "results"));
+  for (const entry of pending) {
+    const dir = dirs.get(entry.kind);
+    if (!dir || !isAbsolute(entry.path)) continue;
+    let directory = dir;
+    try { directory = realpathSync(dir); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+    let parent = dirname(entry.path);
+    try { parent = realpathSync(parent); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+    const rel = relative(directory, join(parent, basename(entry.path)));
+    if (!rel || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) continue;
+    const observed = lstatSync(entry.path, { throwIfNoEntry: false }) ? "present" : "missing";
+    writePruneRecord(journal, { event: "reconciled", ...entry, at, observed });
   }
 }
 
@@ -537,13 +585,15 @@ function withPruneJournals<T>(targets: PruneTarget[], now: Date, apply: (journal
       } });
       if (!fstatSync(fd).isFile()) throw new Error(`prune journal is not a regular file: ${path}`);
     }
-    for (const journal of journals) {
-      // A torn tail stays on its own line so the next plan can still be read as JSONL.
-      const size = fstatSync(journal.fd).size;
-      const last = Buffer.alloc(1);
-      const prefix = size > 0 && readSync(journal.fd, last, 0, 1, size - 1) === 1 && last[0] !== 10 ? "\n" : "";
-      writePruneRecord(journal, { event: "plan", at: now.toISOString(), files: journal.files }, prefix);
-    }
+    const at = now.toISOString();
+    const pending = journals.map((journal) => {
+      // Read before appending, which advances the descriptor's offset. Separate any torn tail from the new plan.
+      const previous = readFileSync(journal.fd, "utf8");
+      const prefix = previous && !previous.endsWith("\n") ? "\n" : "";
+      writePruneRecord(journal, { event: "plan", at, files: journal.files }, prefix);
+      return pendingPruneDeletions(previous);
+    });
+    for (const [i, target] of targets.entries()) reconcilePruneJournal(target, journals[i], pending[i], at);
     return apply(journals);
   } finally {
     for (const { fd } of journals) closeSync(fd);
@@ -564,16 +614,21 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, dro
   const failed: string[] = [];
   const gone: string[] = [];
   const rm = (kind: keyof PruneFiles, file: string): void => {
+    const entry = { kind, path: file };
+    // Sync the intent first so an interrupted unlink can be reconciled against the filesystem.
+    writePruneRecord(journal, { event: "deleting", ...entry });
     try {
       unlinkSync(file);
     } catch (e: any) {
-      if (e?.code !== "ENOENT") failed.push(`${file}: ${e?.code || e?.message || e}`);
+      const error = String(e?.code || e?.message || e);
+      if (e?.code !== "ENOENT") failed.push(file + ": " + error);
+      writePruneRecord(journal, { event: "delete_failed", ...entry, error });
       return;
     }
     deleted[kind]++;
     if (kind === "reports") gone.push(basename(file, ".json"));
     // Keep journal failures outside the unlink catch. They stop the command before any further unlink.
-    writePruneRecord(journal, { event: "deleted", kind, path: file });
+    writePruneRecord(journal, { event: "deleted", ...entry });
   };
   try {
     for (const file of files.zips) rm("zips", file);

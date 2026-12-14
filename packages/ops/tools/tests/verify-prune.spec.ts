@@ -254,9 +254,12 @@ describe("verify prune — what it deletes", () => {
     const [planned, ...entries] = pruneJournal(v);
     const entry = entries.pop();
     expect(planned).toMatchObject({ event: "plan", attempt_id: expect.any(String) });
-    expect(entries).toHaveLength(12);
-    expect(entries.map((e) => e.path).sort()).toEqual(Object.values(planned.files).flat().sort());
-    expect(entries.every((e) => e.event === "deleted" && e.attempt_id === planned.attempt_id)).toBe(true);
+    expect(entries).toHaveLength(24);
+    expect(entries.filter((e) => e.event === "deleted").map((e) => e.path).sort()).toEqual(Object.values(planned.files).flat().sort());
+    for (let i = 0; i < entries.length; i += 2) {
+      expect(entries[i]).toMatchObject({ event: "deleting", attempt_id: planned.attempt_id });
+      expect(entries[i + 1]).toEqual({ ...entries[i], event: "deleted" });
+    }
     expect(entry).toMatchObject({ event: "complete", attempt_id: planned.attempt_id });
     expect(entry).toMatchObject({ deleted: { reports: 3, sidecars: 3, zips: 3, snapshots: 3 }, failed: 0, specs: [{ spec_id: "spec_i", deleted: 3 }] });
     expect(entry.run_ids_sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -905,33 +908,51 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     if (phase !== "open") expect(pruneJournal(a.v).map((entry) => entry.event)).toEqual(["plan"]);
   });
 
-  it("a process stopped during prune leaves the synced plan and each completed deletion", () => {
+  it.each(["process exit", "append failure"])("reconciles the journal after unlink and before its result: %s", (fault) => {
     const h = home();
     const v = join(h, "verify");
-    series(v, "spec_interrupted", 1, 4);
+    const ids = series(v, "spec_interrupted", 1, 4);
     const preload = join(h, "interrupt.cjs");
     writeFileSync(preload, [
       'const fs = require("node:fs");',
-      'const path = require("node:path");',
-      'const unlink = fs.unlinkSync;',
-      'let count = 0;',
-      'fs.unlinkSync = function (p) {',
-      `  if (path.dirname(p) === ${JSON.stringify(join(v, "archives"))} && ++count === 2) process.exit(73);`,
-      '  return unlink(p);',
+      'const append = fs.appendFileSync;',
+      'fs.appendFileSync = function (fd, line, ...args) {',
+      '  if (typeof line === "string" && line.includes(\'"event":"deleted"\')) {',
+      '    ' + (fault === "process exit" ? 'process.exit(73);' : 'throw new Error("fixture deleted record write failure");'),
+      '  }',
+      '  return append(fd, line, ...args);',
       '};',
       'require("node:module").syncBuiltinESMExports();',
     ].join("\n"));
     const interrupted = runJournalFixture(h, [], preload);
-    expect(interrupted.status, interrupted.stdout + interrupted.stderr).toBe(73);
-    const [plan, deleted, ...rest] = pruneJournal(v);
+    expect(interrupted.status, interrupted.stdout + interrupted.stderr).toBe(fault === "process exit" ? 73 : 1);
+    if (fault === "append failure") expect(JSON.parse(interrupted.stdout).error).toContain("fixture deleted record write failure");
+    const [plan, intent, ...rest] = pruneJournal(v);
     expect(plan).toMatchObject({ event: "plan", attempt_id: expect.any(String), files: { zips: expect.any(Array) } });
     expect(plan.files.zips).toHaveLength(2);
-    expect(deleted).toEqual({ event: "deleted", kind: "zips", path: plan.files.zips[0], attempt_id: plan.attempt_id });
+    expect(intent).toEqual({ event: "deleting", kind: "zips", path: plan.files.zips[0], attempt_id: plan.attempt_id });
     expect(rest).toEqual([]);
-    expect(existsSync(deleted.path)).toBe(false);
-    expect(existsSync(plan.files.zips[1])).toBe(true);
-    expect(readdirSync(join(v, "reports"))).toHaveLength(4);
+    expect(Object.values(plan.files).flat().filter((file) => !existsSync(file as string))).toEqual([intent.path]);
     expect(measureVerifyStorage(v)).toMatchObject({ prune_log_entries: 0, last_pruned_at: null });
+
+    const resumed = runJournalFixture(h, []);
+    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+    const records = pruneJournal(v);
+    const [originalPlan, originalIntent, reconciled, ...extra] = records.filter((entry) => entry.attempt_id === plan.attempt_id);
+    expect([originalPlan, originalIntent]).toEqual([plan, intent]);
+    expect(reconciled).toEqual({ ...intent, event: "reconciled", observed: "missing", at: expect.any(String) });
+    expect(extra).toEqual([]);
+    expect(records.indexOf(reconciled)).toBeLessThan(records.findIndex((entry) => entry.event === "deleted"));
+    const resumedDeletes = records.filter((entry) => entry.event === "deleted").map((entry) => entry.path);
+    expect([...resumedDeletes, reconciled.path].sort()).toEqual(Object.values(plan.files).flat().sort());
+    expect(records.at(-1)).toMatchObject({ event: "complete" });
+    expect(records.at(-1).attempt_id).not.toBe(plan.attempt_id);
+    expect(readdirSync(join(v, "reports")).sort()).toEqual([ids[0] + ".json", ids[3] + ".json"]);
+    expect(measureVerifyStorage(v).prune_log_entries).toBe(1);
+
+    const retried = runJournalFixture(h, []);
+    expect(retried.status, retried.stdout + retried.stderr).toBe(0);
+    expect(pruneJournal(v).filter((entry) => entry.event === "reconciled")).toEqual([reconciled]);
   });
 
   it("applyPrune records exact storage_before and storage_after in result and prune-log.jsonl", () => {
