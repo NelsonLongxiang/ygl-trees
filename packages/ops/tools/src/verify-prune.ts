@@ -29,8 +29,8 @@
  * (`work/results/selfcheck-<case>--run_<id>.json`, one per run), which keeps its newest file per case. The repo's own
  * workspace database is never opened.
  */
-import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Ctx } from "../../../core/database/src/types";
 import { emitJson, bad, C, head, out, paint, table } from "../../../core/text/src/fmt";
@@ -497,34 +497,89 @@ export interface PruneResult {
   storage_after: VerifyStorageSnapshot;
 }
 
+type PruneFiles = Record<keyof PruneResult["deleted"], string[]>;
+type PruneTarget = { plan: PrunePlan; history?: HistoryPlan | null };
+type PruneJournal = {
+  path: string;
+  fd: number;
+  attempt_id: string;
+  storage_before: VerifyStorageSnapshot;
+  files: PruneFiles;
+  bytesWritten: number;
+};
+
+function writePruneRecord(journal: PruneJournal, record: Record<string, unknown>, prefix = ""): void {
+  const line = prefix + JSON.stringify({ attempt_id: journal.attempt_id, ...record }) + "\n";
+  try {
+    appendFileSync(journal.fd, line, "utf8");
+    fsyncSync(journal.fd);
+    journal.bytesWritten += Buffer.byteLength(line);
+  } catch (e) {
+    throw new Error(`prune journal write failed for ${journal.path}: ${String(e)}`, { cause: e });
+  }
+}
+
+function withPruneJournals<T>(targets: PruneTarget[], now: Date, apply: (journals: PruneJournal[]) => T): T {
+  const journals: PruneJournal[] = [];
+  try {
+    for (const { plan, history } of targets) {
+      const path = join(plan.root, "prune-log.jsonl");
+      const storage_before = snapshotVerifyStorage(plan.root);
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry && !entry.isFile()) throw new Error(`prune journal is not a regular file: ${path}`);
+      const fd = openSync(path, "a+");
+      journals.push({ path, fd, attempt_id: randomUUID(), storage_before, bytesWritten: 0, files: {
+        reports: plan.delete.map((id) => join(plan.root, "reports", id + ".json")),
+        sidecars: plan.archives.sidecars,
+        zips: plan.archives.zips,
+        snapshots: plan.snapshots.delete,
+        selfcheck_history: history?.delete ?? [],
+      } });
+      if (!fstatSync(fd).isFile()) throw new Error(`prune journal is not a regular file: ${path}`);
+    }
+    for (const journal of journals) {
+      // A torn tail stays on its own line so the next plan can still be read as JSONL.
+      const size = fstatSync(journal.fd).size;
+      const last = Buffer.alloc(1);
+      const prefix = size > 0 && readSync(journal.fd, last, 0, 1, size - 1) === 1 && last[0] !== 10 ? "\n" : "";
+      writePruneRecord(journal, { event: "plan", at: now.toISOString(), files: journal.files }, prefix);
+    }
+    return apply(journals);
+  } finally {
+    for (const { fd } of journals) closeSync(fd);
+  }
+}
+
 /** Carry out a plan. Reports that appeared after planning are never touched, and the snapshots they name stay. */
 export function applyPrune(plan: PrunePlan, dropFromIndex: (runIds: string[]) => void, history?: HistoryPlan, now = new Date()): PruneResult {
+  const target = { plan, history };
+  return withPruneJournals([target], now, ([journal]) => executePrune(target, journal, dropFromIndex, now));
+}
+
+function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, dropFromIndex: (runIds: string[]) => void, now: Date): PruneResult {
   const { root } = plan;
+  const { path: log, storage_before, files } = journal;
   const reportsDir = join(root, "reports");
-  const storage_before = snapshotVerifyStorage(root);
-  const log = join(root, "prune-log.jsonl");
-  // Open the journal before deleting anything for this target. Reuse the handle for the final entry.
-  const journal = openSync(log, "a");
+  const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
+  const failed: string[] = [];
+  const gone: string[] = [];
+  const rm = (kind: keyof PruneFiles, file: string): void => {
+    try {
+      unlinkSync(file);
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") failed.push(`${file}: ${e?.code || e?.message || e}`);
+      return;
+    }
+    deleted[kind]++;
+    if (kind === "reports") gone.push(basename(file, ".json"));
+    // Keep journal failures outside the unlink catch. They stop the command before any further unlink.
+    writePruneRecord(journal, { event: "deleted", kind, path: file });
+  };
   try {
-    // On Windows an append-mode open can return a handle for a directory.
-    if (!fstatSync(journal).isFile()) throw new Error(`prune journal is not a regular file: ${log}`);
-    const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
-    const failed: string[] = [];
-    const rm = (file: string): boolean => {
-      try {
-        unlinkSync(file);
-        return true;
-      } catch (e: any) {
-        if (e?.code !== "ENOENT") failed.push(`${file}: ${e?.code || e?.message || e}`);
-        return false;
-      }
-    };
-    for (const z of plan.archives.zips) if (rm(z)) deleted.zips++;
-    for (const s of plan.archives.sidecars) if (rm(s)) deleted.sidecars++;
-    const gone: string[] = [];
-    for (const id of plan.delete) if (rm(join(reportsDir, `${id}.json`))) (deleted.reports++, gone.push(id));
-    // snapshots go only when no report left on disk names them — read after the deletions, so a report that could not
-    // be deleted (or arrived after planning) keeps its snapshot and a rerun picks up where this one stopped
+    for (const file of files.zips) rm("zips", file);
+    for (const file of files.sidecars) rm("sidecars", file);
+    for (const file of files.reports) rm("reports", file);
+    // A report that could not be deleted or arrived after planning still protects its snapshot.
     const keptShas = new Set(plan.keptShas);
     for (const n of names(reportsDir).filter((f) => f.endsWith(".json"))) {
       const rec = readReport(join(reportsDir, n));
@@ -537,29 +592,31 @@ export function applyPrune(plan: PrunePlan, dropFromIndex: (runIds: string[]) =>
         }
     }
     const keptShort = new Set([...keptShas].map((s) => s.slice(0, 12)));
-    for (const f of plan.snapshots.delete) {
-      const stem = basename(f, ".sqlite");
+    for (const file of files.snapshots) {
+      const stem = basename(file, ".sqlite");
       if (stem.length === 64 ? keptShas.has(stem) : keptShort.has(stem)) continue;
-      if (rm(f)) deleted.snapshots++;
+      rm("snapshots", file);
     }
-    for (const f of history?.delete ?? []) if (rm(f)) deleted.selfcheck_history++;
-    dropFromIndex(gone);
-    const storage_after = snapshotVerifyStorage(root);
-    appendFileSync(journal, JSON.stringify({
-      at: now.toISOString(),
-      policy: { keep_last: plan.options.keepLast, keep_flips: plan.options.keepFlips, min_age_minutes: plan.options.minAgeMinutes, pins: plan.options.pins },
-      deleted,
-      bytes: plan.bytes.total + (history?.bytes ?? 0),
-      storage_before,
-      storage_after,
-      specs: plan.specs.filter((s) => s.delete).map(({ spec_id, delete: n, oldest_deleted, newest_deleted }) => ({ spec_id, deleted: n, oldest_deleted, newest_deleted })),
-      run_ids_sha256: createHash("sha256").update(gone.slice().sort().join("\n")).digest("hex"),
-      failed: failed.length,
-    }) + "\n", "utf8");
-    return { deleted, failed, log, storage_before, storage_after };
+    for (const file of files.selfcheck_history) rm("selfcheck_history", file);
   } finally {
-    closeSync(journal);
+    dropFromIndex(gone);
   }
+  const storage_after = snapshotVerifyStorage(root);
+  // Keep the cleaning delta comparable to earlier summaries by excluding this attempt's log growth.
+  storage_after.verify_bytes -= journal.bytesWritten;
+  writePruneRecord(journal, {
+    event: "complete",
+    at: now.toISOString(),
+    policy: { keep_last: plan.options.keepLast, keep_flips: plan.options.keepFlips, min_age_minutes: plan.options.minAgeMinutes, pins: plan.options.pins },
+    deleted,
+    bytes: plan.bytes.total + (history?.bytes ?? 0),
+    storage_before,
+    storage_after,
+    specs: plan.specs.filter((s) => s.delete).map(({ spec_id, delete: n, oldest_deleted, newest_deleted }) => ({ spec_id, deleted: n, oldest_deleted, newest_deleted })),
+    run_ids_sha256: createHash("sha256").update(gone.slice().sort().join("\n")).digest("hex"),
+    failed: failed.length,
+  });
+  return { deleted, failed, log, storage_before, storage_after };
 }
 
 /** The JSON face of a plan (sets and absolute file lists stay out; counts and bytes go in). */
@@ -739,14 +796,20 @@ function readPruneLogSummary(root: string): { entries: number; lastAt: string | 
   const file = join(root, "prune-log.jsonl");
   if (!existsSync(file)) return { entries: 0, lastAt: null };
   try {
-    const lines = readFileSync(file, "utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (!lines.length) return { entries: 0, lastAt: null };
+    let entries = 0;
     let lastAt: string | null = null;
-    try {
-      const parsed = JSON.parse(lines[lines.length - 1]);
-      if (typeof parsed?.at === "string" && parsed.at) lastAt = parsed.at;
-    } catch { /* leave lastAt null on malformed tail line */ }
-    return { entries: lines.length, lastAt };
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const record = JSON.parse(line);
+        // Older logs contain one untagged summary per completed prune.
+        if ((record?.event === undefined || record.event === "complete") && typeof record?.at === "string" && record.at) {
+          entries++;
+          lastAt = record.at;
+        }
+      } catch { /* An interrupted write may leave a partial record. */ }
+    }
+    return { entries, lastAt };
   } catch {
     return { entries: 0, lastAt: null };
   }
@@ -866,12 +929,14 @@ export function runPruneCommand(ctx: Ctx, home: string, rest: string[], flags: R
     bad(ctx, `verify prune: ${e?.message || e}`);
     return 1;
   }
-  const rows = targets.map((t) => {
+  const now = new Date();
+  const describeTargets = (journals?: PruneJournal[]) => targets.map((t, i) => {
     const view = planView(t.plan);
     const history = t.history ? { total: t.history.total, keep: t.history.keep, delete: t.history.delete.length, bytes: t.history.bytes } : null;
-    const result = opts.apply ? applyPrune(t.plan, (ids) => dropFromListIndex(t.plan.root, ids), t.history ?? undefined) : null;
+    const result = journals ? executePrune(t, journals[i], (ids) => dropFromListIndex(t.plan.root, ids), now) : null;
     return { repo: t.repo, view, history, result, bytes: view.bytes.total + (history?.bytes ?? 0) };
   });
+  const rows = opts.apply ? withPruneJournals(targets, now, describeTargets) : describeTargets();
   const failed = rows.some((r) => r.result?.failed.length);
   const face = (r: (typeof rows)[number]) => ({
     ...(r.repo ? { repo: r.repo } : {}),

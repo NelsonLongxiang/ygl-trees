@@ -53,6 +53,9 @@ function series(root: string, spec: string, from: number, count: number, fails: 
   return Array.from({ length: count }, (_, i) => addRun(root, from + i, spec, day(1 + i), fails.includes(i) ? "FAIL" : "PASS"));
 }
 
+const pruneJournal = (root: string) => readFileSync(join(root, "prune-log.jsonl"), "utf8")
+  .trim().split("\n").map((line) => JSON.parse(line));
+
 const tree = (dir: string): string[] => {
   const out: string[] = [];
   const walk = (d: string) => {
@@ -248,9 +251,13 @@ describe("verify prune — what it deletes", () => {
     const { dropFromListIndex } = await import("../src/verify-list-index");
     const r = applyPrune(plan, (gone) => dropFromListIndex(v, gone));
     expect(count()).toEqual({ reports: 3, archives: 3 });
-    const lines = readFileSync(r.log, "utf8").trim().split("\n");
-    expect(lines).toHaveLength(1);
-    const entry = JSON.parse(lines[0]);
+    const [planned, ...entries] = pruneJournal(v);
+    const entry = entries.pop();
+    expect(planned).toMatchObject({ event: "plan", attempt_id: expect.any(String) });
+    expect(entries).toHaveLength(12);
+    expect(entries.map((e) => e.path).sort()).toEqual(Object.values(planned.files).flat().sort());
+    expect(entries.every((e) => e.event === "deleted" && e.attempt_id === planned.attempt_id)).toBe(true);
+    expect(entry).toMatchObject({ event: "complete", attempt_id: planned.attempt_id });
     expect(entry).toMatchObject({ deleted: { reports: 3, sidecars: 3, zips: 3, snapshots: 3 }, failed: 0, specs: [{ spec_id: "spec_i", deleted: 3 }] });
     expect(entry.run_ids_sha256).toMatch(/^[0-9a-f]{64}$/);
     // a reconcile afterwards finds nothing new to drop
@@ -414,7 +421,8 @@ describe("verify prune --repo — verifier repositories on any node", () => {
     const applied = JSON.parse(spawnSync(process.execPath, [BIN, ...args, "--apply", "--json"], { cwd: ROOT, encoding: "utf8", env }).stdout);
     expect(applied.repos[0]).toMatchObject({ deleted: { reports: 6, selfcheck_history: 1 }, failed: [] });
     for (const n of [2, 3]) expect(existsSync(join(a.v, "reports", `${rid(n)}.json`)), `pinned ${n}`).toBe(true);
-    expect(readFileSync(join(a.v, "prune-log.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
+    expect(pruneJournal(a.v).filter((entry) => entry.event === "complete")).toHaveLength(1);
+    expect(pruneJournal(b.v).map((entry) => entry.event)).toEqual(["plan", "complete"]);
     expect(existsSync(join(a.results, `selfcheck-x--${rid(901)}.json`))).toBe(true);
     const bad = spawnSync(process.execPath, [BIN, "verify", "prune", "--repo", join(node, "nope"), "--json"], { cwd: ROOT, encoding: "utf8", env });
     expect(bad.status).toBe(2);
@@ -854,6 +862,78 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     expect(tree(v)).toEqual(before);
   });
 
+  function runJournalFixture(h: string, extra: string[], preload?: string) {
+    const args = [BIN, "verify", "prune", "--keep-last", "1", "--keep-flips", "0", "--min-age-minutes", "0", "--apply", "--json", ...extra];
+    return spawnSync(process.execPath, preload ? ["--require", preload, ...args] : args, {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: { ...process.env, YGL_HOME: h, YGL_DB_URL: "", YGL_PG_URL: "", YGL_NO_UPDATE_CHECK: "1" },
+    });
+  }
+
+  it.each(["open", "append", "sync"])("failure to %s the second journal prevents deletion in every target", (phase) => {
+    const h = home();
+    const a = repo(), b = repo();
+    for (const r of [a, b]) {
+      series(r.v, "spec_batch", 1, 3);
+      writeFileSync(join(r.results, "latest.json"), JSON.stringify({ contract: "ygl-verifier-latest/1" }));
+    }
+    const before = [tree(a.dir), tree(b.dir)];
+    const preload = join(h, "fault.cjs");
+    writeFileSync(preload, [
+      'const fs = require("node:fs");',
+      'let secondFd;',
+      'const open = fs.openSync, append = fs.appendFileSync, sync = fs.fsyncSync;',
+      'fs.openSync = function (path, flags, ...args) {',
+      `  const target = path === ${JSON.stringify(join(b.v, "prune-log.jsonl"))};`,
+      `  if (target && ${JSON.stringify(phase)} === "open") throw new Error("fixture journal open failure");`,
+      '  const fd = open(path, flags, ...args);',
+      '  if (target) secondFd = fd;',
+      '  return fd;',
+      '};',
+      `fs.appendFileSync = (fd, ...args) => { if (fd === secondFd && ${JSON.stringify(phase)} === "append") throw new Error("fixture journal append failure"); return append(fd, ...args); };`,
+      `fs.fsyncSync = (fd) => { if (fd === secondFd && ${JSON.stringify(phase)} === "sync") throw new Error("fixture journal sync failure"); return sync(fd); };`,
+      'require("node:module").syncBuiltinESMExports();',
+    ].join("\n"));
+    const result = runJournalFixture(h, ["--repo", a.dir, "--repo", b.dir], preload);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout).error).toContain("fixture journal " + phase + " failure");
+    for (const [i, r] of [a, b].entries()) {
+      expect(tree(r.dir).filter((file) => !file.startsWith(join(r.v, "prune-log.jsonl")))).toEqual(before[i]);
+      expect(measureVerifyStorage(r.v).prune_log_entries).toBe(0);
+    }
+    if (phase !== "open") expect(pruneJournal(a.v).map((entry) => entry.event)).toEqual(["plan"]);
+  });
+
+  it("a process stopped during prune leaves the synced plan and each completed deletion", () => {
+    const h = home();
+    const v = join(h, "verify");
+    series(v, "spec_interrupted", 1, 4);
+    const preload = join(h, "interrupt.cjs");
+    writeFileSync(preload, [
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      'const unlink = fs.unlinkSync;',
+      'let count = 0;',
+      'fs.unlinkSync = function (p) {',
+      `  if (path.dirname(p) === ${JSON.stringify(join(v, "archives"))} && ++count === 2) process.exit(73);`,
+      '  return unlink(p);',
+      '};',
+      'require("node:module").syncBuiltinESMExports();',
+    ].join("\n"));
+    const interrupted = runJournalFixture(h, [], preload);
+    expect(interrupted.status, interrupted.stdout + interrupted.stderr).toBe(73);
+    const [plan, deleted, ...rest] = pruneJournal(v);
+    expect(plan).toMatchObject({ event: "plan", attempt_id: expect.any(String), files: { zips: expect.any(Array) } });
+    expect(plan.files.zips).toHaveLength(2);
+    expect(deleted).toEqual({ event: "deleted", kind: "zips", path: plan.files.zips[0], attempt_id: plan.attempt_id });
+    expect(rest).toEqual([]);
+    expect(existsSync(deleted.path)).toBe(false);
+    expect(existsSync(plan.files.zips[1])).toBe(true);
+    expect(readdirSync(join(v, "reports"))).toHaveLength(4);
+    expect(measureVerifyStorage(v)).toMatchObject({ prune_log_entries: 0, last_pruned_at: null });
+  });
+
   it("applyPrune records exact storage_before and storage_after in result and prune-log.jsonl", () => {
     const h = home();
     const v = join(h, "verify");
@@ -870,10 +950,10 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     expect(res.storage_after.archives_files).toBe(6);
     expect(res.storage_after.verify_bytes).toBeLessThan(res.storage_before.verify_bytes);
 
-    const logEntry = JSON.parse(readFileSync(res.log, "utf8").trim());
+    const logEntry = pruneJournal(v).at(-1);
     expect(logEntry.storage_before).toEqual(res.storage_before);
     expect(logEntry.storage_after).toEqual(res.storage_after);
-    // storage_after was sampled before appending prune-log.jsonl, so post-log disk size >= storage_after
+    // The apply snapshots exclude this attempt’s journal growth. The on-disk budget includes it.
     expect(snapshotVerifyStorage(v).verify_bytes).toBeGreaterThan(res.storage_after.verify_bytes);
   });
 
@@ -887,7 +967,7 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     expect(res.deleted.reports).toBe(0);
     expect(res.storage_before).toEqual(snap);
     expect(res.storage_after).toEqual(snap);
-    const logEntry = JSON.parse(readFileSync(res.log, "utf8").trim());
+    const logEntry = pruneJournal(v).at(-1);
     expect(logEntry.storage_before).toEqual(snap);
     expect(logEntry.storage_after).toEqual(snap);
   });
@@ -918,7 +998,7 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     expect(row.storage_after.reports_files).toBe(2); // first + newest 1
     expect(row.storage_after.verify_bytes).toBeLessThan(row.storage_before.verify_bytes);
 
-    const logEntry = JSON.parse(readFileSync(join(r.v, "prune-log.jsonl"), "utf8").trim());
+    const logEntry = pruneJournal(r.v).at(-1);
     expect(logEntry.storage_before).toEqual(row.storage_before);
     expect(logEntry.storage_after).toEqual(row.storage_after);
 

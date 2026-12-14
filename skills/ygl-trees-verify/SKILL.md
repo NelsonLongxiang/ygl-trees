@@ -273,7 +273,7 @@ ygl-trees verify list --unarchived                   # 找漏归档的 run
 ```bash
 ygl-trees verify prune                                   # 本工作区试跑：只列保留/删除计数与可腾出的字节，不动任何文件
 ygl-trees verify prune --repo <verifier-repo>            # 验证器仓库试跑（可写多个 --repo，一次看完本节点所有验证器）
-ygl-trees verify prune --repo <verifier-repo> --apply    # 认可清单后真删；每个仓库在 verify/prune-log.jsonl 追加一行摘要（含清理前后 storage_before/storage_after）
+ygl-trees verify prune --repo <verifier-repo> --apply    # 认可清单后真删；在各仓库的 verify/prune-log.jsonl 留下计划、逐文件记录和完成摘要
 ygl-trees verify prune --check-budget --repo <verifier-repo> # 只读存储预算核查（reports ≤ 2000、verify/ ≤ 1 GiB；rc=0 PASS / rc=1 FAIL；有读不到的目录或文件也判 FAIL 并列出路径）
 ygl-trees verify prune --keep-last 20 --keep-flips 0     # 每个 spec 留最近 20 份，不额外保留结论翻转
 ygl-trees verify prune --keep-runs-in <pins-file>        # 额外钉住某个文件/目录内容里出现的每个 run id
@@ -284,7 +284,8 @@ ygl-trees verify prune --keep-runs-in <pins-file>        # 额外钉住某个文
 - **删什么**：被删运行的报告、归档侧车、侧车列出的 zip（**真实路径**——解开符号链接/junction 后——必须在 `archives/` 里；任何仍留着的侧车（含读不懂的报告与无主侧车）还列着的 zip 不删）、删完报告后磁盘上已无报告引用的快照（报告删失败时它的快照留着，重跑接着收）。无主快照只计数不删。
 - **`--repo` 认的仓库形状**（舰队约定）：`state/home/verify`（被清理的 verify 根）+ `work/results/latest.json`（契约 `ygl-verifier-latest/1`）+ 可选 `ledger/`。钉住来源是**整个仓库**：`state/`、`.git/`、`node_modules/` 之外的每个文件，任何类型（`ledger.sql`、账本库、`data/` 里的记录、结果、账本 zip 都算）；只排除自检的工作副本（`work/` 下 `selfcheck-*` 目录）和自检历史。自检历史 `work/results/selfcheck-<用例>--run_<id>.json` 每个用例留最新一份，其余一并列为可删。形状不对 rc=2，`latest.json` 契约不对 rc=1，都在删任何东西之前。
 - **钉住要钉对**：`--keep-runs-in` 扫的是文件内容里的 `run_…`（任何文件类型）；路径不存在 rc=2（打错路径会让本该钉住的运行被删，所以按用法错误先拒）。钉住范围里任何文件或目录读不了（没权限、断掉的链接）→ rc=1 点名该路径，**所有仓库都不删任何东西**；修好权限或移走它再重跑。
-- 先试跑看清单，再 `--apply`；`--apply` 会同步 `verify list` 索引。 每个目标在删除前先打开 `prune-log.jsonl` 并确认它是普通文件。打开或检查失败时退出 `rc=1`，该目标的文件均保留。
+- 先试跑看清单，再 `--apply`。命令先打开所有目标的 `prune-log.jsonl`，写入各自的 `plan` 清单并同步到磁盘。任一日志打开、写入或同步失败时退出 `rc=1`，所有目标保留待清理文件。开始清理后，每次成功删除追加并同步一条 `deleted` 记录。`attempt_id` 将清单、逐文件记录和 `complete` 汇总串起来。中断后，用计划清单与磁盘现状核对尚未记录的路径（删除和写日志是分开的操作）。
+- 完成汇总保留 `storage_before`、`storage_after` 等字段，并以本次日志增长前的体积计算清理差额。`--check-budget` 统计已完成的清理轮次和磁盘实占体积。`--apply` 会同步 `verify list` 索引。
 
 **节点落地三步**（任何机器、任何操作系统同样适用）：
 1. 装上含 `verify prune` 的 ygl-trees 版本，对本节点每个验证器仓库各带一个 `--repo` 试跑一次，看清单；
