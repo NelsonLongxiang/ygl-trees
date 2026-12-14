@@ -31,8 +31,8 @@ kind: 参考
 | 10 | 2026-11-03 | 科技树 `buildIndex` 节点读取顺序（`node index` / `node validate` 产出的 topo_order、tiers 数组顺序） | 无 `ORDER BY`，返回 rowid（插入）顺序 | 无 rowid；显式 `ORDER BY created, id` | 计数、门槛、解锁判定与 tier 值两端一致；仅当多个节点在**同一毫秒**创建时，数组内并列项的先后可能不同。SQLite 侧不改（避免改动既有输出），golden 用例只用跨进程逐个创建的节点（无同毫秒并列） | 已登记（#176 W1-T2） |
 | 11 | 2026-12-14 | `node search` 等分结果内部顺序（`matched` 与 `title_matched` 均相同的行） | 并列时按 `bm25(nodes_fts)` **升序**（越小越相关） | 并列时按 `ts_rank_cd(nodes.ngram_tsv, …)` **降序**（越大越相关） | 两个打分函数量纲不同，并列行的先后两端可不同。召回集合、每行的 `matched`/`title_matched`、以及 `(matched DESC, title_matched DESC)` 的层序两端一致；这两层相同的行不保证先后。真 PG 对照见 `b8-pg-techtree.spec.ts`（中文、英文、复合词）。修复前 PG 该命令因绑定参数缺失恒 rc1，见 #176 | 已登记（#176 W4） |
 | 12 | 2026-12-14 | `kb search` / `node search` / `skill match` 的带标点查询词（如 `invoice-review`） | token 经 `ngram` 保留整词，连字符等标点不参与分词；无命中时返回 `[]`，rc 0 | 清洗步骤把标点替换为空格后直接作为 `to_tsquery('simple', …)` 实参，裸空格是 tsquery 语法错误，命令 rc 1（`syntax error in tsquery`） | 已修：三处共用 `pgTsQuery`（`core/text`），标点只作词项分隔，多词项以 `&` 连接（`invoice-review` → `invoice & review`），无可用词项时跳过该 token。带连字符查询在两端均为 rc 0 | 已修（#176 W4） |
-
 | 13 | 2026-12-15 | `research claim evaluate` 未配置决策模型时的 `model_label` / `reasoning` | CLI 加载 Cordis `OpsPlugin`，`evalClaim` 无凭据返回 `model_label: "uncertain"`，reasoning 为「决策模型不可用（未配置 AI_GATEWAY_API_KEY）……」 | PG 分支跳过 SQLite Cordis boot（`bin.ts` B7），`ctx.ops` 不存在，走 `cmds.ts` 离线兜底：`model_label: "离线"`，reasoning 为「eval service unavailable (ops plugin not loaded)」；两端 `ok=false`、`model_confidence: null`、均不写事件 | **保留登记（不静默改）**：无模型时两端都不产生判定、不写审计事件，仅离线提示文案不同；配置模型凭据后 PG 由插件提供判定走同一 `evalClaim`。统一离线兜底文案归 #176 后续文案收敛 |
+| 14 | 2026-12-15 | `research source search` 的 `title_matched` 和排序（也适用于共用 `aggregateTsv` 的知识检索） | 按标题包含的不同查询词项数加权，末级按 `bm25` 升序 | 标题命中任一词项时，按该行的全文命中词项数加权，末级按 `ts_rank_cd` 降序 | `quarterly ledger totals reconcile` 的对照行在 SQLite 计为 1，在 PG 计为 4。等命中数的行可能换序。两个索引对标点的分词也可能不同（见 #12） | 已登记（#176 W1） |
 
 ## 纪律
 
