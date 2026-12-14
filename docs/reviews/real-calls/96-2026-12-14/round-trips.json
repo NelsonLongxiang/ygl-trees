@@ -6,11 +6,11 @@
     "project new g3-selected-project",
     "project new g3-default-project"
   ],
-  "projection": "Selected response fields only",
+  "projection": "Selected response fields only. Complete MCP stdin/stdout is retained in the scoped ygl-trees team KB.",
   "runs": [
     {
-      "started_at": "2026-12-14T00:41:25.691Z",
-      "finished_at": "2026-12-14T00:41:26.044Z",
+      "started_at": "2026-12-14T01:36:15.970Z",
+      "finished_at": "2026-12-14T01:36:16.272Z",
       "request": {
         "jsonrpc": "2.0",
         "id": 1,
@@ -36,11 +36,12 @@
           },
           "selection_source": "flag"
         }
-      }
+      },
+      "process_exit_code": 0
     },
     {
-      "started_at": "2026-12-14T00:41:26.044Z",
-      "finished_at": "2026-12-14T00:41:26.382Z",
+      "started_at": "2026-12-14T01:36:16.272Z",
+      "finished_at": "2026-12-14T01:36:16.565Z",
       "request": {
         "jsonrpc": "2.0",
         "id": 2,
@@ -63,7 +64,14 @@
           "rc": 1,
           "error": "project not found: g3-missing-project"
         }
-      }
+      },
+      "process_exit_code": 0
     }
-  ]
+  ],
+  "original_capture": {
+    "kind": "ygl-trees.kb",
+    "id": "1442596528",
+    "sha256": "9bda80e1551b78042d60f0613f99700d47a2bd2d8887128435485f99efc2b819",
+    "hash_input": "UTF-8 bytes of the KB body exactly as returned by kb show, without enclosing JSON or an added newline."
+  }
 }
