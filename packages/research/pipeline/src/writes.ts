@@ -710,6 +710,35 @@ export async function claimUnresolve(ds: DataSource, claimId: string): Promise<{
   });
 }
 
+/**
+ * #176 W1: persist one manual `claim evaluate` verdict as its `claim.eval` audit
+ * row. The verdict itself is decided by the caller (ctx.ops.evalClaim); this only
+ * records it, in the same transactional shape as the other claim mutations: on PG
+ * the write target guard and the project lock apply, and nothing is written when the
+ * claim is missing or lives in another project. Payload and actor match the SQLite
+ * path so `claim calibration` reads both backends alike.
+ */
+export async function claimEvaluateLog(
+  ds: DataSource,
+  projectId: string,
+  claimId: string,
+  verdict: { modelConfidence: number | null; label: string; humanStatus: string; humanConfidence?: unknown; evidenceCount: number },
+): Promise<void> {
+  await runTx(ds, async (mgr) => {
+    if (ormDialect(mgr) === "postgres") await preparePgClaimMutation(mgr, claimId);
+    const c = (await stateRows(mgr, `SELECT id FROM claims WHERE id=? AND project_id=?`, [claimId, projectId])) as any[];
+    if (!c.length) throw ormDialect(mgr) === "postgres" ? new PgWriteError(`claim not found: ${claimId}`) : new Error(`claim not found: ${claimId}`);
+    await logEvent(mgr, "claim.eval", "claim", claimId, {
+      model_confidence: verdict.modelConfidence,
+      label: verdict.label,
+      mode: "manual",
+      human_status: verdict.humanStatus,
+      human_confidence: verdict.humanConfidence,
+      evidence_count: verdict.evidenceCount,
+    });
+  });
+}
+
 export async function claimResolve(ds: DataSource, claimId: string, status: string, note = ""): Promise<void> {
   return runTx(ds, async (mgr) => {
     if (ormDialect(mgr) === "postgres") await preparePgClaimMutation(mgr, claimId);

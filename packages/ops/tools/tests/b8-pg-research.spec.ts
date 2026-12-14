@@ -140,7 +140,18 @@ describe.skipIf(!adminUrl)("B8 batch 2 real PG CLI (official migration)", () => 
     expect((await client.query("SELECT value FROM meta WHERE key='current_project@fresh'")).rows).toEqual([]);
   });
   it("out-of-scope verbs and global selection remain refused",()=>{
-    for(const args of [["research","claim","evaluate",claimId],["research","source","fetch","https://example.test"],["research","evidence","assess",evidenceId],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+    for(const args of [["research","source","fetch","https://example.test"],["research","evidence","assess",evidenceId],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+  });
+
+  // #176 W1: `claim evaluate` is no longer behind the PG gate. A missing id is a
+  // usage error (rc 2) and a foreign id is a named not-found (rc 1) with no event.
+  it("claim evaluate passes the PG gate: usage error and not-found are command outcomes",async()=>{
+    const usage=cli(["research","claim","evaluate","--json"]);
+    expect(usage.rc).toBe(2);expect(JSON.parse(usage.out).error).toContain("usage: research claim evaluate");
+    const before=(await client.query("SELECT COUNT(*)::int AS n FROM events WHERE kind='claim.eval'")).rows[0].n;
+    const missing=cli(["research","claim","evaluate","c_does_not_exist","--json"]);
+    expect(missing.rc).toBe(1);expect(JSON.parse(missing.out).error).toContain("claim not found: c_does_not_exist");
+    expect((await client.query("SELECT COUNT(*)::int AS n FROM events WHERE kind='claim.eval'")).rows[0].n).toBe(before);
   });
   it("missing generated source search column fails before any business insert",async()=>{
     await client.query("ALTER TABLE sources RENAME COLUMN ngram_tsv TO b8_saved_tsv");
