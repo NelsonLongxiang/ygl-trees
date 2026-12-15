@@ -643,6 +643,9 @@ describe.skipIf(!hasBundle)("verify 命令面（发布产物）", () => {
       expect(obj.archive).not.toBeNull();
       expect(obj.archive?.path).toBeTruthy();
       expect(archiveCount(rootDefault)).toBeGreaterThan(0);
+      const listed = run(["verify", "list", "--unarchived", "--json"], { YGL_HOME: rootDefault });
+      expect(listed.rc).toBe(0);
+      expect(JSON.parse(listed.out)).toEqual([]);
     } finally {
       rmSync(rootDefault, { recursive: true, force: true });
     }
@@ -653,9 +656,20 @@ describe.skipIf(!hasBundle)("verify 命令面（发布产物）", () => {
       seedSpec(rootNoArchive);
       const r = run(["verify", "run", spec.spec_id, "--db", dbFile, "--no-archive", "--json"], { YGL_HOME: rootNoArchive });
       expect(r.rc).toBe(0);
-      const obj = JSON.parse(r.out) as { overall: string; archive: unknown };
-      expect(obj.overall).toBe("FAIL");
-      expect(obj.archive).toBeNull();
+      const result = JSON.parse(r.out) as Pick<VerifyReport, "run_id" | "spec_id" | "overall" | "summary"> & { archive: null };
+      expect(result.overall).toBe("FAIL");
+      expect(result.archive).toBeNull();
+      const report = run(["verify", "report", result.run_id, "--json"], { YGL_HOME: rootNoArchive });
+      expect(report.rc).toBe(0);
+      const saved = JSON.parse(report.out) as VerifyReport;
+      expect(saved).toMatchObject({
+        run_id: result.run_id, spec_id: spec.spec_id, overall: "FAIL", summary: result.summary,
+      });
+      const listed = run(["verify", "list", "--unarchived", "--json"], { YGL_HOME: rootNoArchive });
+      expect(listed.rc).toBe(0);
+      expect(JSON.parse(listed.out)).toEqual([{
+        run_id: result.run_id, spec_id: spec.spec_id, overall: "FAIL", created: saved.finished,
+      }]);
       expect(archiveCount(rootNoArchive)).toBe(0);
     } finally {
       rmSync(rootNoArchive, { recursive: true, force: true });
