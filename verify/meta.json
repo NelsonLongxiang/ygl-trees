@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "aaf7d0dee482a132ed7d22ea4f2b2e64834db46fdf729b2bc1872ab70ae43653",
+      "sha256": "50fd9b6e211d4683d92c2279d710777fcd4d40e96df2842ffd6f49fd4ca8b0d5",
       "role": "gate"
     },
     {
@@ -2043,6 +2043,14 @@
       "reason": "PR #499 re-review clarifies the self-check corpus uses temporary SQLite",
       "actor": "t",
       "at": "2026-12-15T18:39:57.731Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "aaf7d0dee482a132ed7d22ea4f2b2e64834db46fdf729b2bc1872ab70ae43653",
+      "new_sha256": "50fd9b6e211d4683d92c2279d710777fcd4d40e96df2842ffd6f49fd4ca8b0d5",
+      "reason": "#176 W3.1: PG leg snapshots before corpus self-check",
+      "actor": "3bfee4b9",
+      "at": "2026-12-15T20:07:32.007Z"
     }
   ],
   "kind": "engine",

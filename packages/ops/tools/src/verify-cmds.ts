@@ -1068,12 +1068,19 @@ function resolveCorpus(explicit?: string): string | undefined {
 
 async function selfCheckCase(env: Env, root: string, args: any): Promise<number> {
   const { ctx } = env;
+  const snapshot = process.env.YGL_VERIFY_CORPUS_SNAPSHOT || undefined;
+  const corpusDir = resolveCorpus(args.flags.corpus ? String(args.flags.corpus) : undefined);
+  if (snapshot && (!corpusDir || !existsSync(snapshot) || args.flags.cases === false || args.flags["no-cases"] === true)) {
+    bad(ctx, "snapshot self-check requires a snapshot file, a corpus, and enabled cases");
+    return 1;
+  }
   const res = await selfCheck({
-    corpusDir: resolveCorpus(args.flags.corpus ? String(args.flags.corpus) : undefined),
+    corpusDir,
     archivesDir: join(root, "archives"),
     archiveVerifier: (zip: string) => verifyArchiveBytes(readFileSync(zip)),
     runCases: args.flags.cases !== false && args.flags["no-cases"] !== true,
     caseLimit: args.flags.limit ? Number(args.flags.limit) : undefined,
+    snapshot,
   });
   if (ctx.json) {
     emitJson(ctx, res, 2);

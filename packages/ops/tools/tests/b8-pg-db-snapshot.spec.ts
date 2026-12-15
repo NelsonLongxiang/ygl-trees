@@ -19,9 +19,11 @@ describe.skipIf(!adminUrl)("B8 real PG db snapshot (W2-S4, isolated database)", 
   const snapshots = () => join(home, "verify", "snapshots");
   const manifest = () => existsSync(snapshots()) ? readdirSync(snapshots()).sort() : [];
 
-  function cli(args: string[], workspace = home, url = target) {
+  function cli(args: string[], workspace = home, url = target, snapshot?: string) {
     const env = { ...process.env, YGL_HOME: workspace, YGL_SESSION: session, YGL_NO_UPDATE_CHECK: "1" };
     for (const key of ["YGL_PG_URL", "YGL_DB_URL", "YGL_PROJECT", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[key];
+    delete env.YGL_VERIFY_CORPUS_SNAPSHOT;
+    if (snapshot) Object.assign(env, { YGL_VERIFY_CORPUS_SNAPSHOT: snapshot });
     const r = spawnSync(process.execPath, [bin, ...args, "--json"], {
       cwd: root, env: url ? { ...env, YGL_DB_URL: url } : env, encoding: "utf8", timeout: 60_000,
     });
@@ -226,6 +228,11 @@ describe.skipIf(!adminUrl)("B8 real PG db snapshot (W2-S4, isolated database)", 
     }));
     const run = ok(["verify", "run", specId, "--db", snapshot.path], verifierHome, "");
     expect(run.overall).toBe("PASS");
+    const digestBefore = createHash("sha256").update(readFileSync(snapshot.path)).digest("hex");
+    const selfCheck = cli(["verify", "self-check"], verifierHome, "", snapshot.path);
+    expect(selfCheck.rc, selfCheck.output).toBe(0);
+    expect(selfCheck.json.items).toContainEqual(expect.objectContaining({ id: "corpus-cases", status: "ok", detail: expect.stringMatching(/^[1-9]/) }));
+    expect(createHash("sha256").update(readFileSync(snapshot.path)).digest("hex")).toBe(digestBefore);
     const archive = ok(["verify", "archive", run.run_id], verifierHome, "");
     expect(ok(["verify", "archive", "verify", String(archive.path ?? archive.filename)], verifierHome, "").ok).toBe(true);
   }, 180_000);

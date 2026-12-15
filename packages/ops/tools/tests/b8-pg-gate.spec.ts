@@ -30,7 +30,7 @@ describe("#124 B8 release gate wiring",()=>{
    'fs.mkdirSync=function(p,...args){if(String(p).startsWith(path.join(root,"tmp","dual-backend-matrix-"))){logs=String(p);return mkdir.call(this,path.join(dir,"logs"),...args);}return mkdir.call(this,p,...args);};',
    'fs.writeFileSync=function(p,...args){if(logs&&path.dirname(String(p))===logs)p=path.join(dir,"logs",path.basename(String(p)));return write.call(this,p,...args);};',
    'fs.mkdtempSync=function(prefix,...args){assert.equal(path.basename(String(prefix)),"ygl-b6-");return mkdtemp.call(this,path.join(dir,"home-"),...args);};',
-   'cp.spawnSync=function(cmd,argv,options){const env=options.env;fs.appendFileSync(path.join(dir,"children.jsonl"),JSON.stringify({cmd,argv,db:env.YGL_DB_URL,pg:env.YGL_PG_URL,sentinel:env.G7_ENV_SENTINEL})+"\\n");return {status:argv[1]==="db"&&argv[2]==="init"&&env.YGL_DB_URL?1:0,signal:null,stdout:"",stderr:""};};',
+   'cp.spawnSync=function(cmd,argv,options){const env=options.env;fs.appendFileSync(path.join(dir,"children.jsonl"),JSON.stringify({cmd,argv,db:env.YGL_DB_URL,pg:env.YGL_PG_URL,snapshot:env.YGL_VERIFY_CORPUS_SNAPSHOT,sentinel:env.G7_ENV_SENTINEL})+"\\n");return {status:argv[1]==="db"&&argv[2]==="init"&&env.YGL_DB_URL?1:0,signal:null,stdout:"",stderr:""};};',
    'require("node:module").syncBuiltinESMExports();',
   ].join("\n");
   writeFileSync(preload,capture);
@@ -44,14 +44,16 @@ describe("#124 B8 release gate wiring",()=>{
     });
     expect(r.error).toBeUndefined();expect(r.signal).toBeNull();expect(r.status,r.stdout+r.stderr).toBe(selected?0:1);
     const report=JSON.parse(r.stdout),children=readFileSync(join(fixture,"children.jsonl"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
-    expect(children).toHaveLength(selected?10:6);
+    expect(children).toHaveLength(selected?11:6);
     for(const child of children.slice(0,6))expect(child).toMatchObject({db:"",pg:"",sentinel:"keep-me"});
     expect(children[4].argv.slice(1)).toEqual(["db", "stats", "--json"]);
     expect(report.legs[0].status).toBe("pass");
     if(selected){
      for(const index of [6,8])expect(children[index]).toMatchObject({db:selected,pg:"",sentinel:"keep-me"});
-     for(const index of [7,9])expect(children[index]).toMatchObject({db:"",pg:"",sentinel:"keep-me"});
+     for(const index of [7,9,10])expect(children[index]).toMatchObject({db:"",pg:"",sentinel:"keep-me"});
      expect(children[6].argv.slice(1)).toEqual(["db", "stats", "--json"]);
+     expect(children[8].argv.slice(1,4)).toEqual(["db", "snapshot", "--out"]);
+     expect(children[9].snapshot).toBe(children[8].argv[4]);
      expect(report.legs[1].status).toBe("pass");expect(report.overall).toBe("pass");
     }else{expect(report.legs[1].status).toBe("skipped");expect(report.overall).toBe("fail");}
    }

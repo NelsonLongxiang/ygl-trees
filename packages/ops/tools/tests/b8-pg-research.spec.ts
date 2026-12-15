@@ -364,6 +364,6 @@ describe.skipIf(!adminUrl)("B8 batch 2 real PG CLI (official migration)", () => 
   });
 
   it("PG doctor passes applicable items and explicitly skips verify-on-PG",()=>{
-    const checks=json(cli(["doctor","--json"]));expect(checks.filter((r:any)=>r.status==="fail")).toEqual([]);expect(checks.find((r:any)=>r.name==="verify_on_pg").status).toBe("skip");
+    const checks=json(cli(["doctor","--json"]));expect(checks.filter((r:any)=>r.status==="fail")).toEqual([]);expect(checks.find((r:any)=>r.name==="verify_on_pg").status).toBe("pass");
   });
 });

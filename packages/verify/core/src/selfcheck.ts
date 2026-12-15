@@ -40,6 +40,8 @@ export interface SelfCheckReport {
 }
 
 export interface SelfCheckOptions {
+  /** Read-only seed copied separately for each corpus case. */
+  snapshot?: string;
   /** 语料目录（含 cases/ canonical/ manifest.json）。缺省 = 跳过语料相关三项。 */
   corpusDir?: string;
   /** 形状快照目录。缺省 = <corpusDir>/shapes。 */
@@ -207,7 +209,7 @@ export async function selfCheck(opts: SelfCheckOptions = {}): Promise<SelfCheckR
       const casesDir = join(corpusDir, "cases");
       try {
         const before = Date.now();
-        const runs = await runCorpus(casesDir);
+        const runs = await runCorpus(casesDir, opts.snapshot);
         const limited = opts.caseLimit ? runs.slice(0, opts.caseLimit) : runs;
         const failed = limited.filter((r) => r.diffs.length);
         items.push({
