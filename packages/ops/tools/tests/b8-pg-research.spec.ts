@@ -1,6 +1,7 @@
 /** Real PG acceptance. Supply an isolated admin URL: the suite creates/drops its own random database. */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
@@ -140,7 +141,70 @@ describe.skipIf(!adminUrl)("B8 batch 2 real PG CLI (official migration)", () => 
     expect((await client.query("SELECT value FROM meta WHERE key='current_project@fresh'")).rows).toEqual([]);
   });
   it("out-of-scope verbs and global selection remain refused",()=>{
-    for(const args of [["research","source","fetch","https://example.test"],["research","evidence","assess",evidenceId],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+    for(const args of [["kb","ingest","missing"],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+  });
+
+  // #176 W1: `research source fetch` and `research evidence assess` on real PG.
+  it("source fetch retrieves HTML via PG config, writes through sourceAdd (idempotent + ngram_tsv), and leaves zero rows on HTTP failure",async()=>{
+    const badUrl=cli(["research","source","fetch","ftp://invalid.test","--json"]);
+    expect(badUrl.rc).toBe(2);
+    expect(JSON.parse(badUrl.out).error).toContain("usage: research source fetch");
+
+    const srv=createServer((req,res)=>{
+      if(req.url==="/ok"){
+        res.writeHead(200,{"content-type":"text/html; charset=utf-8"});
+        res.end("<!doctype html><html><head><title>PG Fetch Fixture</title><meta name=\"description\" content=\"fixture summary\"></head><body><p>"+"detailed research text ".repeat(40)+"</p></body></html>");
+      }else{
+        res.writeHead(404,{"content-type":"text/html"});
+        res.end("not found");
+      }
+    });
+    await new Promise<void>(r=>srv.listen(0,"127.0.0.1",r));
+    const port=(srv.address() as any).port;
+    try{
+      const before=Number((await client.query("SELECT COUNT(*)::int AS n FROM sources")).rows[0].n);
+      const fail=cli(["research","source","fetch",`http://127.0.0.1:${port}/missing`,"--json"]);
+      expect(fail.rc).toBe(1);
+      expect(Number((await client.query("SELECT COUNT(*)::int AS n FROM sources")).rows[0].n)).toBe(before);
+
+      const url=`http://127.0.0.1:${port}/ok`;
+      const first=json(cli(["research","source","fetch",url,"--tags","fetched","--confidence","A","--json"]));
+      expect(first).toMatchObject({title:"PG Fetch Fixture",url,engine:"fetch",confidence:"A",tags:"fetched"});
+      const row=(await client.query("SELECT ngram,ngram_tsv::text AS tsv FROM sources WHERE id=$1",[first.id])).rows[0];
+      expect(row.ngram).toContain("pg fetch fixture");
+      expect(row.tsv.length).toBeGreaterThan(0);
+      expect((await client.query("SELECT COUNT(*)::int AS n FROM events WHERE kind='source.add' AND entity_id=$1",[first.id])).rows[0].n).toBe(1);
+
+      const dup=json(cli(["research","source","fetch",url,"--json"]));
+      expect(dup).toMatchObject({id:first.id,duplicate:true});
+    }finally{
+      await new Promise<void>(r=>srv.close(()=>r()));
+    }
+  });
+
+  it("evidence assess passes PG gate with SQLite-identical offline JSON, zero DB writes, and named cross-project errors",async()=>{
+    const usage=cli(["research","evidence","assess","--json"]);
+    expect(usage.rc).toBe(2);
+    expect(JSON.parse(usage.out).error).toContain("usage: research evidence assess");
+
+    const beforeEvents=Number((await client.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n);
+    const pgOut=json(cli(["research","evidence","assess",evidenceId,"--json"],{YGL_EVAL_OFFLINE:"1"}));
+    expect(pgOut).toEqual({
+      evidence_id:evidenceId,
+      quote:"searchable quote 中文",
+      source:"材料",
+      quality_score:null,
+      reliability:"uncertain",
+      reasoning:"决策模型不可用——回退手动评估",
+    });
+    expect(Number((await client.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n)).toBe(beforeEvents);
+
+    const foreign=cli(["research","evidence","assess",evidenceId,"-p","beta","--json"]);
+    expect(foreign.rc).toBe(1);
+    expect(JSON.parse(foreign.out).error).toContain("belongs to project 'alpha'");
+    const missing=cli(["research","evidence","assess","ev_missing_pg","--json"]);
+    expect(missing.rc).toBe(1);
+    expect(JSON.parse(missing.out).error).toContain("evidence not found: ev_missing_pg");
   });
 
   // #176 W1: `claim evaluate` is no longer behind the PG gate. A missing id is a

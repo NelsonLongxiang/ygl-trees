@@ -10,7 +10,7 @@
  * @module @ygl/ops/eval-enhance
  */
 import { evalToken, evalBoolean, evalScore } from "../../../techtree/eval/src/eval";
-import { unavailableClaimEvaluation } from "../../../research/pipeline/src/claim-eval-result";
+import { unavailableClaimEvaluation, unavailableEvidenceAssessment } from "../../../research/pipeline/src/claim-eval-result";
 
 // ================================================================
 // R15.1 — semantic search re-ranking
@@ -164,12 +164,7 @@ export async function assessEvidenceQuality(
 ): Promise<EvidenceAssessResult> {
   const t = token !== undefined ? token : evalToken();
   if (!t) {
-    return {
-      ok: false,
-      quality_score: null,
-      reliability: "uncertain",
-      reasoning: "决策模型不可用——回退手动评估",
-    };
+    return unavailableEvidenceAssessment();
   }
 
   const question = `证据引文："${ctx.quote.slice(0, 200)}"。
