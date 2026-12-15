@@ -769,7 +769,7 @@ export async function main(argv: string[]): Promise<number> {
           await requirePgColumns(ds, { sources: ["id", "project_id", "url", "title", "url_hash", "content_hash", "abstract", "content", "engine", "relevance", "confidence", "tags", "retrieved_at", "created", "ngram", "ngram_tsv"], projects: ["id", "name", "status"], config: ["key", "value"], events: eventColumns });
         }
         if (PG_RESEARCH && action === "evidence" && args._[2] === "assess") {
-          await requirePgColumns(ds, { evidence: ["id", "project_id", "source_id", "quote", "locator"], sources: ["id", "title", "url"], projects: ["id", "name", "status"] });
+          await requirePgColumns(ds, { evidence: ["id", "project_id", "source_id", "quote", "note", "locator"], sources: ["id", "title", "url"], projects: ["id", "name", "status"], events: eventColumns });
         }
         if (PG_RESEARCH && action === "claim" && ["link", "unlink", "resolve", "unresolve"].includes(args._[2] || "")) {
           await requirePgColumns(ds, { claims: ["id", "project_id", "text", "status", "updated", "channel"], evidence: ["id", "project_id", "source_id"], claim_evidence: ["claim_id", "evidence_id", "stance"], events: eventColumns });
@@ -853,7 +853,13 @@ export async function main(argv: string[]): Promise<number> {
           });
         }
         const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (["create", "retire", "state", "rebind"].includes(args._[2] || "") || (["patrol", "retention"].includes(args._[2] || "") && args.flags?.apply === true))) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || "")) || (PG_VERIFY_PACK && ["register", "retire"].includes(args._[2] || "")) || PG_VERIFY_RUN;
-        if (PG_VERIFY_WRITE || (PG_TASK && PG_TASK_WRITES.includes(action || "")) || PG_CONFIG_W || PG_REL_WRITES || (PG_SKILL && PG_SKILL_WRITES.has(action || "")) || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "fetch", "attach", "done", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope", "promote"].includes(action || "")) || (group === "project" && ["new", "use", "rm", "restore"].includes(action || ""))) {
+        const PG_DEFERRED_BIND = PG_RESEARCH && ((action === "source" && args._[2] === "fetch") || (action === "evidence" && args._[2] === "assess"));
+        if (PG_DEFERRED_BIND) {
+          // Verify any existing binding read-only; defer bindPgWorkspace() until fetch/parse or model assessment actually succeeds so failures and offline fallbacks leave zero DB/file writes.
+          await checkBoundPgSchema(ds, home, pgUrl);
+          const existing = await ds.query("SELECT value FROM meta WHERE key=$1", ["backend_binding"]);
+          if (existing[0]?.value) await verifyPgBinding(ds, pgUrl);
+        } else if (PG_VERIFY_WRITE || (PG_TASK && PG_TASK_WRITES.includes(action || "")) || PG_CONFIG_W || PG_REL_WRITES || (PG_SKILL && PG_SKILL_WRITES.has(action || "")) || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "done", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope", "promote"].includes(action || "")) || (group === "project" && ["new", "use", "rm", "restore"].includes(action || ""))) {
           await bindPgWorkspace(ds, home, pgUrl, appVersion());
         } else {
           // Read commands do not create/update metadata or workspace files.
@@ -1072,6 +1078,7 @@ export async function main(argv: string[]): Promise<number> {
     asyncStore,  // B1 facade；B7: PG 直连形态
     plugins: { loaded: loadedPlugins, commands: Object.keys(pluginCommands) },
     args, home, group, pgUrl: pgUrl || undefined,
+    ...(pgUrl ? { bindPgWorkspace: async () => { const ds = await orm.getPgOrm(pgUrl); await bindPgWorkspace(ds, home, pgUrl, appVersion()); } } : {}),
     dbFile: file,   // resolved --db (or workspace default) for the brief payload
     version: appVersion(), // diagnostics surface (doctor update_hint; never gates)
   };

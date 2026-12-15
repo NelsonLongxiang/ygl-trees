@@ -12,7 +12,7 @@ import { validateScope } from "../../../core/text/src/scope";
 
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { resolveProject, ambiguousProject, projectSample, projectCount, currentSelectionVia, selectionChangeWarning, idNotFound, ownerProjectName } from "../../../core/database/src/selection";
-import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, claimEvaluateLog as writes_claimEvaluateLog, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
+import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, claimEvaluateLog as writes_claimEvaluateLog, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceAssessRecord as writes_evidenceAssessRecord, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
 import { run as runPredictions } from "./predict-cmds";
 import { configGet, configGetNumber, specOf } from "../../../core/database/src/config";
 // 0.91a: bare claim.eval INSERTs gain bus emission — static import per
@@ -603,6 +603,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         return 1;
       }
       try {
+        if (env.pgUrl) await env.bindPgWorkspace?.();
         const ds = await workspaceOrm(env);
         const r = await writes_sourceAdd(ds, project.id, {
           title,
@@ -842,7 +843,20 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
             source_url: ev.source_url,
           })
         : Promise.resolve(unavailableEvidenceAssessment());
-      return assess.then((result: any) => {
+      return assess.then(async (result: any) => {
+      if (result.quality_score !== null && result.quality_score !== undefined) {
+        try {
+          if (env.pgUrl) await env.bindPgWorkspace?.();
+          const ds = await workspaceOrm(env);
+          await writes_evidenceAssessRecord(ds, project.id, id, {
+            quality_score: Number(result.quality_score),
+            reliability: String(result.reliability ?? "uncertain"),
+            reasoning: String(result.reasoning ?? ""),
+          });
+        } catch (e: any) {
+          return reportFailure(env, writeError(env, e));
+        }
+      }
       if (ctx.json) {
         emitJson(ctx, {
           evidence_id: id,
