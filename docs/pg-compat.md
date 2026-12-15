@@ -207,7 +207,7 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 
 | 命令 | PG 行为 |
 |---|---|
-| `job add/rm/enable/disable/run/tick` | 拒绝（rc=2）。`job list/show/logs` 保留只读。PG 调度交给外部 cron 等调度器。将来若需接入内置调度，另开 issue 并采用 B4 的 advisory lock。 |
+| `job` 调度与执行 | PG 只放行 `job list/show/logs`，其余子命令均拒绝（rc=2）。现行其余子命令逐项为 `job add`、`job retire`、`job prune-runs`（dry-run 也拒绝）、`job enable`、`job disable`、`job run`、`job tick`；空子命令同样拒绝。PG 调度交给外部 cron 等调度器。将来若需接入内置调度，另开 issue 并采用 B4 的 advisory lock。 |
 | `project use --global`、`tree use --global` | 永久拒绝（rc=2）。按 D4 只写入当前会话的选择，防止共享 PG 中不同会话相互覆盖。 |
 | `project rm --force` | 永久拒绝（rc=2），避免在共享库中级联物理删除。`project rm` 软归档，`project restore` 可恢复。 |
 
@@ -217,7 +217,7 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 
 ## W3.1 官方 PG 验证链
 
-1. 在已绑定的 PG 工作区中，用 `YGL_DB_URL` 选定目标，执行 `ygl-trees db snapshot [--out <file>]`。记录返回的 SQLite 快照路径和 SHA-256。
+1. 在已绑定的 PG 工作区中，用 `YGL_DB_URL` 选定目标，执行 `ygl-trees db snapshot [--out <file>] --json`。从 JSON 回执读取 `path`（快照路径）和 `sha256`（带 `sha256:` 前缀的完整摘要）并一并记录；不要依赖普通输出里的摘要前缀或 `--out` 路径推算摘要。
 2. 切换到独立的 SQLite 验证工作区并取消设置 `YGL_DB_URL`，执行 `ygl-trees verify run <spec-id> --db <快照路径>`。`--db` 指向上一步生成的业务快照。
 3. 用本次运行回执的 `run_id` 执行 `ygl-trees verify archive <run-id>` 生成验证封包，再执行 `ygl-trees verify archive verify <封包路径>` 检查封包。
 
