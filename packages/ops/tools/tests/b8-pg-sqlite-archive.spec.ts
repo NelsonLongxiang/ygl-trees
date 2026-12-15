@@ -14,8 +14,15 @@ const NativeDatabase = require("better-sqlite3");
 let home: string;
 let file: string;
 
-function cli(args: string[], migrationUrl = "") {
-  const env = { ...process.env, YGL_HOME: home, YGL_SESSION: "w2s5", YGL_DB_URL: "", YGL_PG_URL: migrationUrl, YGL_NO_UPDATE_CHECK: "1" };
+function cli(args: string[], migrationUrl = "", pgHome?: string) {
+  const env = {
+    ...process.env,
+    YGL_HOME: pgHome ?? home,
+    YGL_SESSION: "w2s5",
+    YGL_DB_URL: pgHome ? migrationUrl : "",
+    YGL_PG_URL: pgHome ? "" : migrationUrl,
+    YGL_NO_UPDATE_CHECK: "1",
+  };
   const result = spawnSync(process.execPath, [bin, ...args, "--json"], { cwd: root, env, encoding: "utf8", timeout: 90_000 });
   if (result.error) throw result.error;
   return { rc: result.status, data: JSON.parse(result.stdout), output: result.stdout + result.stderr };
@@ -121,32 +128,65 @@ describe.skipIf(!adminUrl)("real PG migration and source archive", () => {
     finally { untouched.close(); }
   });
 
-  it("preserves signed 64-bit event sequences before archiving SQLite", async () => {
-    const expected = [
-      { id: "hi", seq: "9223372036854775807" },
-      { id: "lo", seq: "-9223372036854775808" },
-      { id: "odd", seq: "9007199254740993" },
+  it("round-trips integer sequences, boolean flags and offset timestamps through a PG snapshot", async () => {
+    const timestamp = "2026-12-13T23:59:59.987654+05:30";
+    const events = [
+      { id: "hi", seq: "9223372036854775807", ts: timestamp },
+      { id: "lo", seq: "-9223372036854775808", ts: timestamp },
+      { id: "nil", seq: null, ts: timestamp },
+      { id: "odd", seq: "9007199254740993", ts: timestamp },
     ];
+    const jobs = [
+      { id: "disabled", enabled: 0, created: timestamp },
+      { id: "enabled", enabled: 1, created: timestamp },
+    ];
+    const sqliteEvents = events.map(row => ({ ...row, seq_type: row.seq === null ? "null" : "integer", ts_type: "text" }));
+    const typedJobs = jobs.map(row => ({ ...row, flag_type: "integer", created_type: "text" }));
+    const expectSqliteRows = (db: any) => {
+      expect(db.prepare(`SELECT id, CAST(seq AS TEXT) AS seq, ts, typeof(seq) AS seq_type, typeof(ts) AS ts_type
+        FROM events WHERE kind='int64-fixture' ORDER BY id`).all()).toEqual(sqliteEvents);
+      expect(db.prepare(`SELECT id, enabled, created, typeof(enabled) AS flag_type, typeof(created) AS created_type
+        FROM jobs ORDER BY id`).all()).toEqual(typedJobs);
+    };
     const before = new NativeDatabase(file);
-    const readSqlite = (db: any) => db.prepare("SELECT id, CAST(seq AS TEXT) AS seq FROM events WHERE kind='int64-fixture' ORDER BY id").all();
     try {
-      const insert = before.prepare("INSERT INTO events(id, ts, kind, seq) VALUES (?, ?, 'int64-fixture', CAST(? AS INTEGER))");
-      for (const { id, seq } of expected) insert.run(id, new Date().toISOString(), seq);
-      expect(readSqlite(before)).toEqual(expected);
+      const insertEvent = before.prepare("INSERT INTO events(id, ts, kind, seq) VALUES (?, ?, 'int64-fixture', CAST(? AS INTEGER))");
+      for (const { id, seq, ts } of events) insertEvent.run(id, ts, seq);
+      // SQLite assigns a sequence on insert when it is missing, so seed the legacy NULL explicitly.
+      before.prepare("UPDATE events SET seq=NULL WHERE id='nil'").run();
+      const insertJob = before.prepare("INSERT INTO jobs(id, title, command, enabled, created) VALUES (?, 'fixture', 'fixture', ?, ?)");
+      for (const { id, enabled, created } of jobs) insertJob.run(id, enabled, created);
+      expectSqliteRows(before);
     } finally { before.close(); }
-    const result = cli(["db", "migrate", "pg"], targetUrl);
-    expect(result.rc, result.output).toBe(0);
-    expect(result.data.source_archived).toBe(true);
+
+    const migration = cli(["db", "migrate", "pg"], targetUrl);
+    expect(migration.rc, migration.output).toBe(0);
+    expect(migration.data.source_archived).toBe(true);
     const source = new NativeDatabase(file, { readonly: true });
     try {
-      expect(readSqlite(source)).toEqual(expected);
+      expectSqliteRows(source);
       expect(archiveState(source).marker).toEqual(expect.any(String));
     } finally { source.close(); }
+
     const pg = new Client({ connectionString: targetUrl });
     try {
       await pg.connect();
-      expect((await pg.query("SELECT id, seq::text AS seq FROM events WHERE kind='int64-fixture' ORDER BY id")).rows).toEqual(expected);
+      const pgEvents = await pg.query(`SELECT id, seq::text AS seq, ts, pg_typeof(seq)::text AS seq_type, pg_typeof(ts)::text AS ts_type
+        FROM events WHERE kind='int64-fixture' ORDER BY id`);
+      expect(pgEvents.rows).toEqual(events.map(row => ({ ...row, seq_type: "bigint", ts_type: "text" })));
+      const pgJobs = await pg.query(`SELECT id, enabled, created, pg_typeof(enabled)::text AS flag_type, pg_typeof(created)::text AS created_type
+        FROM jobs ORDER BY id`);
+      expect(pgJobs.rows).toEqual(typedJobs);
     } finally { await pg.end(); }
+
+    const pgHome = mkdtempSync(join(home, "pg-home-"));
+    const snapshotFile = join(pgHome, "round-trip.sqlite");
+    const snapshot = cli(["db", "snapshot", "--out", snapshotFile], targetUrl, pgHome);
+    expect(snapshot.rc, snapshot.output).toBe(0);
+    expect(snapshot.data.source.kind).toBe("pg-workspace");
+    const restored = new NativeDatabase(snapshotFile, { readonly: true });
+    try { expectSqliteRows(restored); }
+    finally { restored.close(); }
   });
 
   it("preserves historical run generations in the refreshable PG mirror", async () => {
