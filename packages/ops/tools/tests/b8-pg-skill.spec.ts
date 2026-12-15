@@ -219,8 +219,8 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
 
     // Complete frontmatter + scope note promotes cleanly with SQLite-identical output shape.
     const fmBody = "---\ncue: when running on pg\nlesson: write ngram inside the same transaction\nevidence: real pg b8 verification\n---\nFull procedure.";
-    const pgNote = json(cli(["kb", "add", "--title", "w1 scoped lesson", "--body", fmBody, "--scope", "dept:eng", "--tags", "pg", "--json"]));
-    const sqNote = json(sq(["kb", "add", "--title", "w1 scoped lesson", "--body", fmBody, "--scope", "dept:eng", "--tags", "pg", "--json"]));
+    const pgNote = json(cli(["kb", "add", "--title", "w1 scoped lesson", `--body=${fmBody}`, "--scope", "dept:eng", "--tags", "pg", "--json"]));
+    const sqNote = json(sq(["kb", "add", "--title", "w1 scoped lesson", `--body=${fmBody}`, "--scope", "dept:eng", "--tags", "pg", "--json"]));
     const pgProm = json(cli(["kb", "promote", pgNote.id, "--name", "w1-promoted", "--json"]));
     const sqProm = json(sq(["kb", "promote", sqNote.id, "--name", "w1-promoted", "--json"]));
     expect(keys(pgProm)).toEqual(keys(sqProm));
