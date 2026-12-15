@@ -29,10 +29,16 @@ kind: 参考
 | 8 | 2026-10-25 | `rowid` 排序 | SQLite 隐式 rowid | PG 无 rowid（需显式序列列） | `events` 用 `ts DESC`（有索引，等价排序） | 已修（#77②） |
 | 9 | 2026-10-25 | 同步委托面 | 委托层直接调同步 `Store`/`TreeStore`（SQLite 同步 API） | PG 驱动全异步——同步调用无法到达 | `AsyncDb.dialect` 标记；非 sqlite 方言调用同步委托 **fail-closed 抛错**（`assertSyncDelegationAllowed`） | 已修（#77③） |
 | 10 | 2026-11-03 | 科技树 `buildIndex` 节点读取顺序（`node index` / `node validate` 产出的 topo_order、tiers 数组顺序） | 无 `ORDER BY`，返回 rowid（插入）顺序 | 无 rowid；显式 `ORDER BY created, id` | 计数、门槛、解锁判定与 tier 值两端一致；仅当多个节点在**同一毫秒**创建时，数组内并列项的先后可能不同。SQLite 侧不改（避免改动既有输出），golden 用例只用跨进程逐个创建的节点（无同毫秒并列） | 已登记（#176 W1-T2） |
-| 11 | 2026-12-14 | `node search` 等分结果内部顺序（`matched` 与 `title_matched` 均相同的行） | 并列时按 `bm25(nodes_fts)` **升序**（越小越相关） | 并列时按 `ts_rank_cd(nodes.ngram_tsv, …)` **降序**（越大越相关） | 两个打分函数量纲不同，并列行的先后两端可不同。召回集合、每行的 `matched`/`title_matched`、以及 `(matched DESC, title_matched DESC)` 的层序两端一致；这两层相同的行不保证先后。真 PG 对照见 `b8-pg-techtree.spec.ts`（中文、英文、复合词）。修复前 PG 该命令因绑定参数缺失恒 rc1，见 #176 | 已登记（#176 W4） |
+| 11 | 2026-12-14 | `node search` 等分结果内部顺序（`matched` 与 `title_matched` 均相同的行） | 并列时按 `bm25(nodes_fts)` **升序**（越小越相关） | 并列时按 `ts_rank_cd(nodes.ngram_tsv, …)` **降序**（越大越相关） | 两个打分函数量纲不同，并列行的先后两端可不同。召回集合、投影键、每行的 `matched`/`title_matched`、以及 `(matched DESC, title_matched DESC)` 的层序两端一致；这两层相同的行不保证先后。真 PG 对照见 `b8-pg-techtree.spec.ts`（中文、英文、复合词）。修复前 PG 该命令因绑定参数缺失恒 rc1，见 #176 | 最终口径（#176 W4） |
 | 12 | 2026-12-14 | `kb search` / `node search` / `skill match` 的带标点查询词（如 `invoice-review`） | token 经 `ngram` 保留整词，连字符等标点不参与分词；无命中时返回 `[]`，rc 0 | 清洗步骤把标点替换为空格后直接作为 `to_tsquery('simple', …)` 实参，裸空格是 tsquery 语法错误，命令 rc 1（`syntax error in tsquery`） | 已修：三处共用 `pgTsQuery`（`core/text`），标点只作词项分隔，多词项以 `&` 连接（`invoice-review` → `invoice & review`），无可用词项时跳过该 token。带连字符查询在两端均为 rc 0 | 已修（#176 W4） |
 | 13 | 2026-12-15 | `research claim evaluate` 决策模型不可用时的 `model_label` / `reasoning` | 原先返回 `uncertain` 与缺少凭据的提示 | 原先返回 `离线` 与插件未加载的提示 | 共用回退结果。两端返回 `model_label: "uncertain"`、`model_confidence: null` 和「决策模型不可用，使用手动置信度」，断言、证据和 `claim.eval` 审计保持原值 | 已修（#176 W1） |
-| 14 | 2026-12-15 | `research source search` 的 `title_matched` 与末级排序（共用 `aggregateTsv` 的检索也采用同一标题加权） | 每个候选按标题匹配的不同查询词项数加权，末级按 `bm25` 升序 | 标题加权原先随全文候选重复累加，现按 SQLite 规则计数，末级按 `ts_rank_cd` 降序 | 已修标题计数。`quarterly ledger totals reconcile` 对照中，同一来源的全文命中数在两端均为 4，标题计数均为 1。同层结果的末级相关性排序仍可能不同；索引对标点的分词差异见 #12 | 标题计数已修，末级排序差异保留（#176 W1） |
+| 14 | 2026-12-15 | `research source search` 的 `title_matched` 与末级排序（共用 `aggregateTsv` 的检索也采用同一标题加权） | 每个候选按标题匹配的不同查询词项数加权，末级按 `bm25` 升序 | 标题加权原先随全文候选重复累加，现按 SQLite 规则计数，末级按 `ts_rank_cd` 降序 | 已修标题计数。`quarterly ledger totals reconcile` 对照中，同一来源的全文命中数在两端均为 4，标题计数均为 1。召回集合、投影键和 `(matched DESC, title_matched DESC)` 层序相同，同层结果的末级相关性排序保留差异；索引对标点的分词差异见 #12 | 最终口径（#176 W4） |
+
+## #176 已裁定的边界
+
+[统筹裁定](https://github.com/NelsonLongxiang/ygl-trees/issues/176#issuecomment-7743470978) 采纳 #11 与 #14 为 W4.1 的最终口径。验收按召回集合、投影键和 `(matched DESC, title_matched DESC)` 层序比较，保留同层的末级相关性排序差异。
+
+W1 的 `job` 调度与执行拒绝面、`--global` 会话选择边界和 `project rm --force` 安全边界见 [W1 永久边界](pg-compat.md#w1-永久边界)。W3.1 的验证入口见 [官方 PG 验证链](pg-compat.md#w31-官方-pg-验证链)，`--db` 永久拒收 PostgreSQL URL。
 
 ## 纪律
 

@@ -95,7 +95,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 ## 7. 建议与下一步
 
 1. ~~批准 L1~~（已交付）——sync（可刷新镜像）与 migrate（一次性毕业）覆盖单向导出全部场景
-2. 定时镜像一行即达：`job add pg-mirror -- "ygl-trees db sync pg \$YGL_PG_URL" --every 60`（tick 锁已防双跑）
+2. SQLite 工作区可用 `job` 定时镜像。PG 业务工作区的定时任务由外部调度，见 [W1 永久边界](#w1-永久边界)。
 3. L2 已取消（§5）；若未来需要"PG 为唯一事实源"，作为独立工具重新立项
 
 ## B8 单一 PG 业务后端
@@ -201,9 +201,31 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 |---|---|
 | 事务隔离级别 | **READ COMMITTED**（SQLite 默认行为等价；PG 显式声明）——不声称可串行化，跨事务读写以「写服务事务内幂等判定」为准 |
 | 幂等写 | `INSERT ... ON CONFLICT(...) DO NOTHING RETURNING *`（`packages/core/database/src/upsert.ts`）——判重+写入单条原子语句；RETURNING 有行=本次创建，无行=已存在（duplicate:true）。双端同 SQL（差异仅占位符） |
-| job tick 单执行 | PG：`pg_try_advisory_lock(hashtext('ygl:job-tick'))` 会话级非阻塞锁（`advisory-lock.ts`）；SQLite：单机文件写锁串行化，无跨机面 |
+| job tick 单执行 | SQLite 使用单机文件锁。PG 已有会话级非阻塞锁原语 `pg_try_advisory_lock(hashtext('ygl:job-tick'))`（`advisory-lock.ts`）。PG 命令中的调度与执行维持拒绝，未来启用须另立 issue。 |
 | 会话选择 | PG 业务命令必须带 `YGL_SESSION` 或 `DSH_SESSION_ID`；缺失即 rc2，不落全局键。`project use` 仅更新 `current_project@<session>` 并返回 prior；`--global` 明确拒绝 |
-| 并发验收 | N 进程同内容并发写 → 恰好一行 + 其余 duplicate:true rc0（`b4-upsert.spec` 8 进程实证）；双机 tick → 只有一个执行（advisory lock，B6 真库矩阵验证） |
+| 并发验收 | N 进程同内容并发写 → 恰好一行 + 其余 `duplicate:true`、rc=0（`b4-upsert.spec` 8 进程实证）。PG 锁原语的验证见 B6 真库矩阵。 |
+
+## W1 永久边界
+
+[统筹裁定](https://github.com/NelsonLongxiang/ygl-trees/issues/176#issuecomment-7743470978) 选择 C，以下边界作为 #176 的收口口径。
+
+| 命令 | PG 行为 |
+|---|---|
+| `job` 调度与执行 | PG 只放行 `job list/show/logs`，其余子命令均拒绝（rc=2）。现行其余子命令逐项为 `job add`、`job retire`、`job prune-runs`（dry-run 也拒绝）、`job enable`、`job disable`、`job run`、`job tick`；空子命令同样拒绝。PG 调度交给外部 cron 等调度器。将来若需接入内置调度，另开 issue 并采用 B4 的 advisory lock。 |
+| `project use --global`、`tree use --global` | 永久拒绝（rc=2）。按 D4 只写入当前会话的选择，防止共享 PG 中不同会话相互覆盖。 |
+| `project rm --force` | 永久拒绝（rc=2），避免在共享库中级联物理删除。`project rm` 软归档，`project restore` 可恢复。 |
+
+## W4.1 检索验收口径
+
+双端验收检查召回集合、投影键及 `(matched DESC, title_matched DESC)` 的层序一致。两项都相同的结果由各后端按原生相关性分数排序，保留 SQLite `bm25` 升序和 PG `ts_rank_cd` 降序的差异。标题计数采用每个候选标题命中的不同查询词项数。最终口径见 [漂移登记 #11、#14](pg-compat-drift.md#已登记项) 和 [统筹裁定](https://github.com/NelsonLongxiang/ygl-trees/issues/176#issuecomment-7743470978)。
+
+## W3.1 官方 PG 验证链
+
+1. 在已绑定的 PG 工作区中，用 `YGL_DB_URL` 选定目标，执行 `ygl-trees db snapshot [--out <file>] --json`。从 JSON 回执读取 `path`（快照路径）和 `sha256`（带 `sha256:` 前缀的完整摘要）并一并记录；不要依赖普通输出里的摘要前缀或 `--out` 路径推算摘要。
+2. 切换到独立的 SQLite 验证工作区并取消设置 `YGL_DB_URL`，执行 `ygl-trees verify run <spec-id> --db <快照路径>`。`--db` 指向上一步生成的业务快照。
+3. 用本次运行回执的 `run_id` 执行 `ygl-trees verify archive <run-id>` 生成验证封包，再执行 `ygl-trees verify archive verify <封包路径>` 检查封包。
+
+`--db postgres://…` 和 `--db postgresql://…` 永久拒绝（rc=2），防止连接凭据进入命令行参数历史。快照链的 Linux 真库用例覆盖从快照生成到封包验证的往返。PG 腿 `self-check` 和 `doctor.verify_on_pg` 的实探针按裁定后续实施。[真库用例](../packages/ops/tools/tests/b8-pg-db-snapshot.spec.ts) · [统筹裁定](https://github.com/NelsonLongxiang/ygl-trees/issues/176#issuecomment-7743470978)
 
 ## W2：运维面放行进度（2026-12-10 起，最小片制）
 
@@ -214,5 +236,5 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | W2-S1 | `db export <file>` | **已接入（本片）** | PG-direct 下把镜像物化进携带权威 schema 的内存 SQLite（同 [B8/T4a materialize 先例](https://github.com/NelsonLongxiang/ygl-trees/issues/176)），再用与 SQLite 路同一组装形状出 .sql——产物可 `sqlite3 new.db < dump.sql` 回放，逐表行集与 SQLite 侧导出等价，有符号 64 位整数按精确十进制字面量回放为 SQLite `integer`（**仅后端溯源行豁免**：`schema_migrations` 整表、`meta.verifier.registry_*` 的登记身份、`events` 中 export 自身那条 `cmd.run`）。只读；`--lean` 同义。真 PG 验收：[B8 db export](../packages/ops/tools/tests/b8-pg-db-export.spec.ts)（缺 `B8_TEST_PG_ADMIN_URL` 即 skip）。 |
 | W2-S2 | `db import <file.sql>` | **已接入（本片）** | 将当前版本 `db export` 产物的数据载入权威 schema 的内存 SQLite，经 `db migrate pg` 的迁移事务写入空 PG。仅接受导出格式中的字面量行，输入文件中的 DDL 不执行。目标自行生成绑定和验证器登记身份。往返验收见 [B8 db import](../packages/ops/tools/tests/b8-pg-db-import.spec.ts)。 |
 | W2-S3 | `db init` | **已接入（本片）** | 在 PostgreSQL 12+ 的空 schema 原子引导工作区，提交后发布本地绑定。隔离验收见 [B8 db init](../packages/ops/tools/tests/b8-pg-db-init.spec.ts)。 |
-| W2-S4 | `db snapshot [--out <file>]` | **已接入** | 用 `YGL_DB_URL` 和独立 `YGL_HOME`，在同一 `REPEATABLE READ READ ONLY` 事务中核对目标、schema 与版本，读取业务表，生成 SQLite 验证快照。必需表或列缺失即拒绝。产物含 SHA-256 与脱敏来源，过滤机密配置、机密配置审计值和会话选择键。用 SQLite 验证工作区运行 `verify run --db <file>` 和 `verify archive verify`。见 [B8 db snapshot](../packages/ops/tools/tests/b8-pg-db-snapshot.spec.ts)。 |
+| W2-S4 | `db snapshot [--out <file>]` | **已接入** | 用 `YGL_DB_URL` 和独立 `YGL_HOME`，在同一 `REPEATABLE READ READ ONLY` 事务中核对目标、schema 与版本，读取业务表，生成 SQLite 验证快照。必需表或列缺失即拒绝。产物含 SHA-256 与脱敏来源，过滤机密配置、机密配置审计值和会话选择键。验证与封包步骤见 [W3.1 官方 PG 验证链](#w31-官方-pg-验证链)。见 [B8 db snapshot](../packages/ops/tools/tests/b8-pg-db-snapshot.spec.ts)。 |
 | W2-S6 | `webui serve/export` | **已接入（只读）** | 仪表盘 JSON、节点和工件详情从 PG 只读事务生成临时内存投影。SSE 有订阅时检查数据变化，再刷新载荷。任务及验证器 HTTP 写入返回 403。验证器 GET 使用与 SQLite 工作区相同的本地工件与分页，PG 下首次查询时建立可重建的 `verify/.list-index.sqlite` 缓存。见 [B8 webui](../packages/ops/tools/tests/b8-pg-webui.spec.ts)。 |
