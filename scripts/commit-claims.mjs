@@ -8,15 +8,16 @@
  * 豁免面（#96 复核 comment 6440944943）：
  *   ① message 里的 `reads:<path>` 行显式声明「只读不称」——该 path 豁免；
  *   ② 命令行 --allow <path>[,<path>] 显式豁免（发版区间跑批用，须在发布记录注明理由，可重复传入）；
- *   ③ 不含 / 的普通词不检查（避免英文句子误报）。
+ *   ③ --allow-at <full-sha>:<path> 只豁免指定提交中的该路径，可重复传入；
+ *   ④ 不含 / 的普通词不检查（避免英文句子误报）。
  *
- * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-empty] [--json] [--record <file>]
+ * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-at <sha>:<path>]... [--allow-empty] [--json] [--record <file>]
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-const USAGE = "usage: node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-empty] [--json] [--record <file>]";
+const USAGE = "usage: node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-at <sha>:<path>]... [--allow-empty] [--json] [--record <file>]";
 
 function normRule(raw) {
   return String(raw || "")
@@ -30,6 +31,7 @@ function parseCli(argv) {
   let asJson = false;
   let allowEmpty = false;
   const allow = [];
+  const allowAt = new Set();
   const positionals = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -64,6 +66,17 @@ function parseCli(argv) {
       allow.push(...parts);
       continue;
     }
+    if (a === "--allow-at") {
+      const v = argv[++i] ?? "";
+      const match = /^([0-9a-f]{40}|[0-9a-f]{64}):(.+)$/i.exec(v);
+      const path = match?.[2];
+      if (!path || path !== path.trim() || !path.includes("/") || /[\x00-\x1f\x7f:\\]/.test(path)
+        || path.split("/").some((part) => part === "" || part === "." || part === "..")) {
+        return { error: "commit-claims: --allow-at requires <full commit SHA>:<exact repo-relative path>" };
+      }
+      allowAt.add(match[1].toLowerCase() + ":" + path);
+      continue;
+    }
     if (a.startsWith("--")) {
       return { error: `commit-claims: unknown option '${a}'` };
     }
@@ -80,6 +93,7 @@ function parseCli(argv) {
     asJson,
     allowEmpty,
     allow: [...new Set(allow)],
+    allowAt,
   };
 }
 
@@ -97,10 +111,11 @@ if (parsed.error) {
   process.exit(2);
 }
 
-const { target, root, record, asJson, allowEmpty, allow } = parsed;
+const { target, root, record, asJson, allowEmpty, allow, allowAt } = parsed;
 const git = (a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 function emit(payload, rc) {
+  if (allowAt.size) payload.allow_at = [...allowAt];
   if (record) {
     const outPath = resolve(record);
     mkdirSync(dirname(outPath), { recursive: true });
@@ -136,6 +151,15 @@ try {
 } catch (err) {
   const msg = String(err?.stderr || err?.message || err).trim().split("\n")[0] || `invalid git ref: ${target}`;
   emit({ gate: "G4", ok: false, target, commits: 0, allow, allow_empty: allowEmpty, misses: [], exempted: [], error: msg, at: new Date().toISOString() }, 2);
+}
+
+if (allowAt.size) {
+  const inRange = new Set(revs);
+  const outside = [...allowAt].find((rule) => !inRange.has(rule.split(":", 1)[0]));
+  if (outside) {
+    emit({ gate: "G4", ok: false, target, commits: revs.length, allow, misses: [], exempted: [],
+      error: `--allow-at commit is outside the audit range: ${outside}`, at: new Date().toISOString() }, 2);
+  }
 }
 
 if (revs.length === 0) {
@@ -202,6 +226,10 @@ for (const rev of revs) {
     if (norm.startsWith("--")) continue;
     const hit = changed.some((f) => f === norm || f.startsWith(norm + "/") || f.startsWith(norm) || norm.startsWith(f + "/"));
     if (hit) continue;
+    if (allowAt.has(rev + ":" + norm)) {
+      exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "allow-at", matched: norm });
+      continue;
+    }
     const allowHit = matchExemption(norm, allow);
     if (allowHit) {
       exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "allow", matched: allowHit });

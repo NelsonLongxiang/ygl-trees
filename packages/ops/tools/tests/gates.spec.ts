@@ -172,6 +172,60 @@ describe("#96 G4 commit-claims", () => {
     }
   });
 
+  it("G4 --allow-at exempts only the exact commit and path and records its use", () => {
+    const scratch = join(REPO, "tmp");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "ygl-g4-allow-at-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-q");
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "t");
+      mkdirSync(join(root, "docs"));
+      writeFileSync(join(root, "docs/index.md"), "index\n");
+      writeFileSync(join(root, "README.md"), "base\n");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      const base = git("rev-parse", "HEAD");
+      const write = (content: string, msg: string) => {
+        writeFileSync(join(root, "README.md"), content);
+        git("commit", "-qam", msg);
+        return git("rev-parse", "HEAD");
+      };
+      const reference = write("reference\n", "docs: follow docs/guide and cite docs/index.md");
+      const claim = write("claim\n", "docs: update docs/guide");
+      const nestedClaim = write("nested\n", "docs: follow docs/guide and update docs/guide/detail.md");
+      const rule = reference + ":docs/guide";
+      const nestedRule = nestedClaim + ":docs/guide";
+      const receipt = join(root, "g4.json");
+      const audit = run(["scripts/commit-claims.mjs", base + "..HEAD", "--root", root,
+        "--allow-at", rule, "--allow-at", nestedRule, "--json", "--record", receipt]);
+      expect(audit.status, audit.stdout + audit.stderr).toBe(1);
+      const result = JSON.parse(audit.stdout);
+      expect(result).toMatchObject({
+        ok: false, allow_at: [rule, nestedRule],
+        misses: [{ commit: nestedClaim, path: "docs/guide/detail.md" }, { commit: claim, path: "docs/guide" },
+          { commit: reference, path: "docs/index.md" }],
+        exempted: [
+          { commit: nestedClaim, path: "docs/guide", via: "allow-at", matched: "docs/guide" },
+          { commit: reference, path: "docs/guide", via: "allow-at", matched: "docs/guide" },
+        ],
+      });
+      expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual(result);
+
+      const outside = run(["scripts/commit-claims.mjs", claim, "--allow-at", rule, "--root", root, "--json"]);
+      expect(outside.status, outside.stdout + outside.stderr).toBe(2);
+      expect(JSON.parse(outside.stdout)).toMatchObject({ ok: false, error: expect.stringContaining("outside the audit range") });
+      for (const invalid of ["HEAD:docs/guide", reference + ":", reference + ":/docs/guide", reference + ":docs/../guide"]) {
+        const bad = run(["scripts/commit-claims.mjs", claim, "--allow-at", invalid, "--root", root]);
+        expect(bad.status, bad.stdout + bad.stderr).toBe(2);
+        expect(bad.stderr).toContain("--allow-at");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
   it("G4 --json and --record emit auditable evidence, handle empty ranges cleanly, and fail cleanly on invalid refs", () => {
     const root = mkdtempSync(join(tmpdir(), "ygl-g4-rec-"));
     try {

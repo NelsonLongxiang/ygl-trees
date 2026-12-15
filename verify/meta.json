@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "db03ba6c5b73a906709cf331f33cc3418093f06e799e28ca8ac200bd5195e0fb",
+      "sha256": "456e62366d222093ee04391796990900ace58e80777a0743585b2a440474103c",
       "role": "gate"
     },
     {
@@ -1947,6 +1947,14 @@
       "reason": "#96 G4 match both paths of a rename",
       "actor": "maintainer-agent",
       "at": "2026-12-15T02:09:08.639Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "db03ba6c5b73a906709cf331f33cc3418093f06e799e28ca8ac200bd5195e0fb",
+      "new_sha256": "456e62366d222093ee04391796990900ace58e80777a0743585b2a440474103c",
+      "reason": "#96 bind G4 exemption to one commit and path",
+      "actor": "maintainer-agent",
+      "at": "2026-12-15T07:55:55.732Z"
     }
   ],
   "kind": "engine",
