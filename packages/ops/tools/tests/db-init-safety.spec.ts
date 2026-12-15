@@ -28,6 +28,12 @@ describe("#115 db init fail-closed",()=>{
  it("PG init never alters an existing workspace or explicit DB sentinel",()=>{const h=home(),file=join(dir,"sentinel.sqlite");mkdirSync(h);writeFileSync(join(h,"ygl-trees.db"),"original-home-bytes");writeFileSync(file,"explicit-db-bytes");refusal(run(["db","init","--db",file,"--json"],h,pg));expect(readFileSync(file,"utf8")).toBe("explicit-db-bytes");expect(readFileSync(join(h,"ygl-trees.db"),"utf8")).toBe("original-home-bytes");expect(readdirSync(h)).toEqual(["ygl-trees.db"]);});
  it("PG/SQLite conflict identifies the SQLite artifact but never its PG credentials",()=>{const h=home();mkdirSync(h);const file=join(h,"ygl-trees.db");writeFileSync(file,"sentinel");const r=run(["kb","add","--title","refuse","--body","x","--json"],h,pg);refusal(r);expect(r.text).toContain("SQLite file");expect(JSON.parse(r.out).error).toContain(file);expect(readFileSync(file,"utf8")).toBe("sentinel");});
  it("PG refusal advertises db init among the PG-direct faces",()=>{const r=run(["plugin","list","--json"],home(),pg);refusal(r);expect(r.text).toContain("PG-direct faces");expect(r.text).toContain("db import | db init |");});
- it("matrix expects masked PG init failure and still validates real PG stats",()=>{const source=readFileSync(join(ROOT,"scripts/dual-backend-matrix.mjs"),"utf8");const init=source.split("\n").find(l=>l.includes('["init-pg-refused"'));expect(init).toContain("expectedRc: 1");expect(init).toContain("noFilesUnder: pgHome");expect(init).toContain("YGL_DB_URL: pgUrl");const stats=source.split("\n").find(l=>l.includes('["pg-stats"'));expect(stats).toContain("YGL_DB_URL: pgUrl");expect(stats).not.toContain("expectedRc: 2");expect(source).toContain('YGL_DB_URL: "", ...(opts.env || {})');});
+ it("matrix probes both backends without attempting PostgreSQL initialization", () => {
+   const source = readFileSync(join(ROOT, "scripts/dual-backend-matrix.mjs"), "utf8");
+   expect(source).not.toContain('"init-pg-refused"');
+   expect(source).toContain('["sqlite-stats", ["node", "dist/bundle/bin.cjs", "db", "stats", "--json"]');
+   expect(source.split("\n").find(line => line.includes('["pg-stats"'))).toContain("YGL_DB_URL: pgUrl");
+   expect(source).toContain('name !== "pg-stats" || !existsSync(pgHome)');
+ });
  it("help remains DB-free even under a PG environment",()=>{const h=home();const r=run(["db","init","--help","--json"],h,pg);expect(r.rc,r.text).toBe(0);expect(JSON.parse(r.out).help).toBeTypeOf("string");expect(existsSync(h)).toBe(false);});
 });
