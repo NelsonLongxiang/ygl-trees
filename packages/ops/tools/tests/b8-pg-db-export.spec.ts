@@ -3,7 +3,7 @@
  * random database, builds one workspace on SQLite, migrates it to PG, dumps
  * BOTH and requires the PG-side dump to replay into a BARE sqlite with the
  * same per-table row sets as the SQLite-side dump. Skips without the URL. */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -61,7 +61,7 @@ function replayTableRows(dumpPath: string): Record<string, any[]> {
 }
 
 describe.skipIf(!adminUrl)("B8 real PG db export (W2-S1, isolated database)", () => {
-  beforeAll(async () => {
+  beforeEach(async () => {
     dir = mkdtempSync(join(require("node:os").tmpdir(), "w2-db-export-"));
     home = join(dir, "home"); mkdirSync(home, { recursive: true });
     admin = new Client({ connectionString: adminUrl });
@@ -73,7 +73,7 @@ describe.skipIf(!adminUrl)("B8 real PG db export (W2-S1, isolated database)", ()
     u.pathname = "/" + dbName;
     target = u.toString();
   });
-  afterAll(async () => {
+  afterEach(async () => {
     try { if (dbName) await admin.query("DROP DATABASE IF EXISTS " + dbName); } catch { /* best effort */ }
     try { await admin.end(); } catch { /* */ }
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* */ }
@@ -107,6 +107,51 @@ describe.skipIf(!adminUrl)("B8 real PG db export (W2-S1, isolated database)", ()
       expect(onlyPg, t + ": rows only the PG dump has that are not provenance").toEqual([]);
       const onlySq = (a[t] || []).filter((row) => !bKeys.has(key(row)));
       expect(onlySq, t + ": rows the PG dump lost").toEqual([]);
+    }
+  });
+
+  it("replays signed 64-bit event sequences exactly from both database backends", async () => {
+    const expected = [
+      { id: "max", seq: "9223372036854775807", storage: "integer" },
+      { id: "min", seq: "-9223372036854775808", storage: "integer" },
+      { id: "odd", seq: "9007199254740993", storage: "integer" },
+    ];
+    const timestamp = "2026-12-13T23:59:59.987654+05:30";
+    const pgEnv = { YGL_DB_URL: target, YGL_HOME: join(dir, "pg-home") };
+    const pgInit = cli(["db", "init"], pgEnv);
+    expect(pgInit.rc, pgInit.text).toBe(0);
+    const pg = new Client({ connectionString: target });
+    try {
+      await pg.connect();
+      for (const { id, seq } of expected) {
+        await pg.query("INSERT INTO events(id, ts, kind, seq) VALUES ($1, $2, 'export-int64', $3::bigint)", [id, timestamp, seq]);
+      }
+      const actual = await pg.query("SELECT id, seq::text AS seq, pg_typeof(seq)::text AS storage FROM events WHERE kind='export-int64' ORDER BY id");
+      expect(actual.rows).toEqual(expected.map(row => ({ ...row, storage: "bigint" })));
+    } finally { await pg.end(); }
+
+    const sqliteInit = cli(["db", "init"]);
+    expect(sqliteInit.rc, sqliteInit.text).toBe(0);
+    const Database = require("better-sqlite3");
+    const readEvents = (db: any) => db.prepare(
+      "SELECT id, CAST(seq AS TEXT) AS seq, typeof(seq) AS storage FROM events WHERE kind='export-int64' ORDER BY id",
+    ).all();
+    const sqlite = new Database(join(home, "ygl-trees.db"));
+    try {
+      const insert = sqlite.prepare("INSERT INTO events(id, ts, kind, seq) VALUES (?, ?, 'export-int64', CAST(? AS INTEGER))");
+      for (const { id, seq } of expected) insert.run(id, timestamp, seq);
+      expect(readEvents(sqlite)).toEqual(expected);
+    } finally { sqlite.close(); }
+
+    for (const [backend, env] of [["postgres", pgEnv], ["sqlite", {}]] as const) {
+      const path = join(dir, backend + "-int64.sql");
+      const exported = cli(["db", "export", path], env);
+      expect(exported.rc, exported.text).toBe(0);
+      const restored = new Database(":memory:");
+      try {
+        restored.exec(readFileSync(path, "utf8"));
+        expect(readEvents(restored), backend).toEqual(expected);
+      } finally { restored.close(); }
     }
   });
 });

@@ -58,8 +58,8 @@ class SqliteDatabase {
       throw wrapNativeAbiError(e);
     }
   }
-  prepare(sql: string): StmtAdapter {
-    return new StmtAdapter(this.db.prepare(sql));
+  prepare(sql: string, safeIntegers = false): StmtAdapter {
+    return new StmtAdapter(this.db.prepare(sql).safeIntegers(safeIntegers));
   }
   exec(sql: string): void {
     this.db.exec(sql);
@@ -614,8 +614,8 @@ export class DB {
   }
 
   // -- low level -------------------------------------------------------
-  all<T = any>(sql: string, params: any[] = []): T[] {
-    const st = this.db.prepare(sql);
+  all<T = any>(sql: string, params: any[] = [], options?: { safeIntegers?: boolean }): T[] {
+    const st = this.db.prepare(sql, options?.safeIntegers);
     try {
       return st.all(params) as T[];
     } finally {
