@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -28,8 +28,9 @@ const cleanEnv = () => {
   return env;
 };
 
-function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string, string> = {}) {
-  const r = spawnSync(process.execPath, [BIN, ...args], {
+function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string, string> = {}, frozenAt?: number) {
+  const preload = frozenAt === undefined ? [] : ["--require", join(dir, "frozen-clock.cjs")];
+  const r = spawnSync(process.execPath, [...preload, BIN, ...args], {
     cwd: exportDir,
     encoding: "utf8",
     timeout: 20_000,
@@ -41,6 +42,7 @@ function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string,
       YGL_PROJECT: "alpha",
       YGL_NO_UPDATE_CHECK: "1",
       ...overrides,
+      ...(frozenAt === undefined ? {} : { B8_PRODUCE_FROZEN_MS: String(frozenAt) }),
     },
   });
   return { rc: r.status ?? -1, out: r.stdout || "", err: r.stderr || "", text: (r.stdout || "") + (r.stderr || "") };
@@ -115,6 +117,22 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
     pgHome = join(dir, "pg-home"); mkdirSync(pgHome, { recursive: true });
     sqHome = join(dir, "sq-home"); mkdirSync(sqHome, { recursive: true });
     exportDir = join(dir, "exports"); mkdirSync(exportDir, { recursive: true });
+    // Preload the clock only in the CLI children that generate reports for the parity check.
+    writeFileSync(join(dir, "frozen-clock.cjs"), `
+const frozenAt = Number(process.env.B8_PRODUCE_FROZEN_MS);
+if (!Number.isSafeInteger(frozenAt)) throw new Error("missing frozen CLI clock");
+globalThis.Date = new Proxy(Date, {
+  construct(RealDate, args, newTarget) {
+    return Reflect.construct(RealDate, args.length ? args : [frozenAt], newTarget);
+  },
+  apply(RealDate) {
+    return new RealDate(frozenAt).toString();
+  },
+  get(RealDate, property, receiver) {
+    return property === "now" ? () => frozenAt : Reflect.get(RealDate, property, receiver);
+  },
+});
+`);
 
     dbName = "b8_prod_w_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
     admin = new Client({ connectionString: adminUrl }); await admin.connect();
@@ -282,8 +300,11 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
     expect(readdirSync(pgHome).filter((f) => f.endsWith(".db"))).toEqual([]);
   });
 
-  it("compares and versions report content with only the header clock normalized on PG and SQLite", async () => {
-    // Each CLI run records its own UTC wall time. Preserve all Markdown except that value.
+  it("compares raw reports at the same instant and isolates the timestamp across a second boundary", async () => {
+    const boundary = Date.parse("2026-12-15T10:30:00.000Z");
+    const beforeBoundary = boundary - 1;
+    const afterBoundary = boundary + 1;
+    // Preserve all Markdown except the runtime value on the third line for the cross-second check.
     const normalizeGeneratedAt = (markdown: string) => {
       const lines = markdown.split("\n");
       const header = /^_generated \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC by ygl-trees_$/;
@@ -297,7 +318,8 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
       json(cli(backend, ["produce", "section", "报告方法", "--body", "method body", "--json"]));
       json(cli(backend, ["produce", "section", "报告背景", "--body", "current body", "--json"]));
       for (const version of [1, 2]) {
-        const report = json(cli(backend, ["produce", "report", "--json"]));
+        const frozenAt = version === 2 && backend === "sqlite" ? afterBoundary : beforeBoundary;
+        const report = json(cli(backend, ["produce", "report", "--json"], {}, frozenAt));
         expect(report).toMatchObject({ project_id: "p-alpha", title: "alpha report", kind: "report", format: "markdown", version });
         expect(json(cli(backend, ["produce", "show", report.id, "--json"]))).toEqual({ ...report, updated: "" });
         reports[backend].push(report);
@@ -323,7 +345,16 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
       const { content: pgContent, ...pgFields } = clockFree(pgReport);
       const { content: sqliteContent, ...sqliteFields } = clockFree(reports.sqlite[i]);
       expect(pgFields).toEqual(sqliteFields);
-      expect(normalizeGeneratedAt(pgContent)).toBe(normalizeGeneratedAt(sqliteContent));
+      const before = "_generated 2026-12-15 10:29:59 UTC by ygl-trees_";
+      const after = "_generated 2026-12-15 10:30:00 UTC by ygl-trees_";
+      expect(pgContent.split("\n")[2]).toBe(before);
+      if (i === 0) {
+        expect(pgContent).toBe(sqliteContent);
+      } else {
+        expect(sqliteContent.split("\n")[2]).toBe(after);
+        expect(pgContent).not.toBe(sqliteContent);
+        expect(normalizeGeneratedAt(pgContent)).toBe(normalizeGeneratedAt(sqliteContent));
+      }
     }
     expect(readdirSync(pgHome).filter((file) => file.endsWith(".db"))).toEqual([]);
   });
