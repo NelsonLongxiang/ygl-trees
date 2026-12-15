@@ -377,6 +377,23 @@ describe("#96 G6 ratchet attribution", () => {
     });
   });
 
+  it("rejects a misspelled write selector even when all three metrics can run", () => {
+    withAttributionFixture((script, baselinePath, _original, root) => {
+      for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, "dist/bundle/bin.cjs"), 'console.log("fixture-version");');
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "123456");
+      const original = Buffer.from(JSON.stringify({
+        version: 1,
+        metrics: { bundle_bytes: { value: 1 }, web_dist_bytes: { value: 1 }, cold_start_ms: { value: 1 } },
+      }) + "\n");
+      writeFileSync(baselinePath, original);
+      const r = run([script, "--write", "--reason", "#96: fixture relock", "--metirc", "web_dist_bytes"]);
+      expect(r.status, r.stdout + r.stderr).toBe(2);
+      expect(r.stderr).toContain("--metirc");
+      expect(readFileSync(baselinePath)).toEqual(original);
+    });
+  });
+
   it("invalid --write attribution exits rc2 before loading the bundle and leaves baseline untouched", () => {
     withAttributionFixture((script, baselinePath, original) => {
       for (const flags of [[], ["--reason"], ["--reason", "   "], ["--reason", "bundle grew"],

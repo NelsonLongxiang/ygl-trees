@@ -156,6 +156,21 @@ if (args.some((arg) => arg.startsWith("--metric=")) ||
   process.exit(2);
 }
 
+// A typo must not broaden a scoped relock into a full baseline write.
+if (write) {
+  const flags = new Set(["--write", "--json"]);
+  const options = new Set(["--reason", "--platform", "--metric"]);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (options.has(arg)) {
+      i++; // The recognized option and its value have already been validated above.
+    } else if (!flags.has(arg)) {
+      console.error(`ratchet: unrecognized argument with --write: ${arg}`);
+      process.exit(2);
+    }
+  }
+}
+
 if (selectedMetric?.key !== "web_dist_bytes" && !existsSync(BIN)) {
   console.error("ratchet: 缺少 dist/bundle/bin.cjs —— 先 pnpm build");
   process.exit(1);
