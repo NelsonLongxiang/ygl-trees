@@ -200,6 +200,7 @@ const home = mkdtempSync(join(tmpdir(), "ygl-b6-"));
     ["contract", ["bash", "scripts/contract-audit.sh"], { timeoutMs: 15 * 60_000 }],
     ["demo", ["bash", "examples/demo.sh"], { timeoutMs: 20 * 60_000, env: { YGL_HOME: sqliteHome } }],
     ["self-check-init", ["node", "dist/bundle/bin.cjs", "db", "init", "--json"], { env: { YGL_HOME: sqliteHome } }],
+    ["sqlite-stats", ["node", "dist/bundle/bin.cjs", "db", "stats", "--json"], { timeoutMs: 30_000, env: { YGL_HOME: sqliteHome } }],
     ["self-check", ["node", "dist/bundle/bin.cjs", "verify", "self-check", "--json"], { timeoutMs: 20 * 60_000, env: { YGL_HOME: sqliteHome } }],
   ];
   const results = [];
@@ -223,7 +224,7 @@ if (!pgUrl) {
 } else {
   const pgHome = join(home, "pg-home");
   const steps = [
-    ["init-pg-refused", ["node", "dist/bundle/bin.cjs", "db", "init", "--json"], { expectedRc: 1, noFilesUnder: pgHome, env: { YGL_HOME: pgHome, YGL_DB_URL: pgUrl } }],
+    // Probe the supplied PG workspace without initializing or binding it.
     // #93-①（评审席 6431183774 重述标准 a）：PG 腿必须含一步**真正需要 PG** 的面——
     // db stats 在 PG env 下直连 PG（不可达 → rc1 → 腿红 → --strict rc≠0）。
     // 死 PG 下全绿的「名存实亡」从这里断根。
@@ -238,9 +239,8 @@ if (!pgUrl) {
   const results = [];
   for (const [name, cmd, opts] of steps) {
     const r = sh(cmd[0], cmd.slice(1), { ...opts, leg: "pg", name });
-    const expected = opts.expectedRc ?? 0;
-    const untouched = !opts.noFilesUnder || !existsSync(opts.noFilesUnder);
-    results.push({ step: name, status: r.status === expected && untouched ? "pass" : "fail", ms: r.ms, rc: r.status, signal: r.signal, error: r.error, log: r.log, tail: r.out.slice(-4000) });
+    const untouched = name !== "pg-stats" || !existsSync(pgHome);
+    results.push({ step: name, status: r.status === 0 && untouched ? "pass" : "fail", ms: r.ms, rc: r.status, signal: r.signal, error: r.error, log: r.log, tail: r.out.slice(-4000) });
   }
   legs.push({ backend: "pg", status: results.every((r) => r.status === "pass") ? "pass" : "fail", steps: results });
 }

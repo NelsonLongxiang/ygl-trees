@@ -44,12 +44,14 @@ describe("#124 B8 release gate wiring",()=>{
     });
     expect(r.error).toBeUndefined();expect(r.signal).toBeNull();expect(r.status,r.stdout+r.stderr).toBe(selected?0:1);
     const report=JSON.parse(r.stdout),children=readFileSync(join(fixture,"children.jsonl"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
-    expect(children).toHaveLength(selected?10:5);
-    for(const child of children.slice(0,5))expect(child).toMatchObject({db:"",pg:"",sentinel:"keep-me"});
+    expect(children).toHaveLength(selected?10:6);
+    for(const child of children.slice(0,6))expect(child).toMatchObject({db:"",pg:"",sentinel:"keep-me"});
+    expect(children[4].argv.slice(1)).toEqual(["db", "stats", "--json"]);
     expect(report.legs[0].status).toBe("pass");
     if(selected){
-     for(const index of [5,6,8])expect(children[index]).toMatchObject({db:selected,pg:"",sentinel:"keep-me"});
+     for(const index of [6,8])expect(children[index]).toMatchObject({db:selected,pg:"",sentinel:"keep-me"});
      for(const index of [7,9])expect(children[index]).toMatchObject({db:"",pg:"",sentinel:"keep-me"});
+     expect(children[6].argv.slice(1)).toEqual(["db", "stats", "--json"]);
      expect(report.legs[1].status).toBe("pass");expect(report.overall).toBe("pass");
     }else{expect(report.legs[1].status).toBe("skipped");expect(report.overall).toBe("fail");}
    }
