@@ -75,7 +75,7 @@ describe.skipIf(!adminUrl)("B8 real PG node export (isolated database)", () => {
     expect(a.edges.map((e: any) => `${e.parent}>${e.child}:${e.rel}`)).toEqual(["root>a:prereq", "root>a:unlock", ...CHILDREN.slice(1).map((c) => `root>${c}:prereq`)]);
     expect(a.conditions.map((c: any) => c.name)).toEqual(["alpha", "bravo", "charlie", "level", "promo", "runs"]);
     expect((require("node:fs") as typeof import("node:fs")).existsSync(join(home, "ygl-trees.db"))).toBe(false); // the PG workspace never grows a SQLite file
-  });
+  }, 150_000); // This fixture starts 55 CLI processes across two backends.
   it("--out writes the definition and the receipt carries the counts", () => {
     const file = join(dir, "out.json");
     const r = cli(["node", "export", "--out", file]);

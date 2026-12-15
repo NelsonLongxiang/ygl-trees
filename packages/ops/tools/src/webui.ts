@@ -473,21 +473,27 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     } catch { /* eventbus optional — fingerprint tick still covers */ }
   }
 
-  const listWatch = env.pgUrl ? null : watchListIndex(env.home);
-  // #298: keep the two readiness stages observable on their own. #298 could not attribute a slow `list-ready`
-  // to either stage because the combined promise reported one number; the stages are recorded here as they run,
-  // so a test can read both from the same run without re-running (and without pre-warming) either of them.
+  // #298: measure index preparation and watcher settlement separately.
   const listStageMs: { prepare?: number; watchSettled?: number } = {};
-  const listReady = listWatch ? requests.run(async () => {
-    const prepareStarted = performance.now();
-    await prepareListIndex(env.home);
-    listStageMs.prepare = Math.round(performance.now() - prepareStarted);
-    const watchStarted = performance.now();
-    await listWatch.settled();
-    listStageMs.watchSettled = Math.round(performance.now() - watchStarted);
-  }) : Promise.resolve();
-  // Keep initialization failures observable without an unhandled rejection before the first request.
-  listReady.catch(() => {});
+  let listIndex: { watch: ReturnType<typeof watchListIndex>; ready: Promise<void> } | undefined;
+  const startVerifyListIndex = () => {
+    if (listIndex) return listIndex;
+    const watch = watchListIndex(env.home);
+    const ready = requests.run(async () => {
+      const prepareStarted = performance.now();
+      await prepareListIndex(env.home);
+      listStageMs.prepare = Math.round(performance.now() - prepareStarted);
+      const watchStarted = performance.now();
+      await watch.settled();
+      listStageMs.watchSettled = Math.round(performance.now() - watchStarted);
+    });
+    // Keep initialization failures observable without an unhandled rejection before the first request.
+    void ready.catch(() => {});
+    listIndex = { watch, ready };
+    return listIndex;
+  };
+  // The verifier cache indexes local files. PG dashboard clients only need it when they open verifier views.
+  const listReady = env.pgUrl ? Promise.resolve() : startVerifyListIndex().ready;
   const handleRequest = async (req: any, res: any) => {
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const url = u.pathname;
@@ -654,9 +660,8 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
       };
       // 附件字节上传：内容寻址仓的唯一 HTTP 入口。原始字节 PUT（不解析 multipart），
       // 边收边哈希落 .incoming/*.part，超限立刻断连——半截文件永远不会变成"完整附件"。
-      if (env.pgUrl) {
-        if (req.method !== "GET") return send(403, { error: WEBUI_PG_WRITE_REFUSED });
-        return send(501, { error: "the verifier HTTP routes require the SQLite workspace face" });
+      if (env.pgUrl && req.method !== "GET") {
+        return send(403, { error: WEBUI_PG_WRITE_REFUSED });
       }
       if (url === "/api/verify/blob" && (req.method || "").toUpperCase() === "PUT") {
         if (!allowUpload) {
@@ -739,8 +744,9 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
         return;
       }
       try {
-        await listReady;
-        await listWatch!.settled();
+        const { ready, watch } = startVerifyListIndex();
+        await ready;
+        await watch.settled();
         const r = await handleVerifyApi(env, req.method || "GET", u);
         send(r.status, r.body);
       } catch { send(500, { error: "verify list unavailable" }); }
@@ -798,7 +804,12 @@ export function createDashboardServer(env: Env, opts: { allowUpload?: boolean; e
     return networkClosed;
   };
   requests.own({ name: "http-listener", quiesce: () => { void stopNetwork(); }, close: stopNetwork });
-  if (listWatch) requests.own({ name: "verify-list-watcher", close: async () => { await listWatch.close(); await listReady; } });
+  requests.own({ name: "verify-list-watcher", close: async () => {
+    if (listIndex) {
+      await listIndex.watch.close();
+      await listIndex.ready;
+    }
+  } });
   const closeAsync = () => requests.close();
   if (env.invocation) env.invocation.own({ name: "dashboard-consumers", phase: "consumer", quiesce: () => { void closeAsync().catch(() => {}); }, close: closeAsync });
   server.close = (callback?: (error?: Error) => void) => {
