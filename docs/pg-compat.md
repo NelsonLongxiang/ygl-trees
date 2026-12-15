@@ -2,6 +2,10 @@
 
 日期：2026-10-15 ｜ 状态：**L1 同步 + L1.5 迁移已交付（0.6.0/0.7.0）；L2 双后端 2026-10-15 取消；2026-10-25 属主重新立项单写后端（D1=是，SQLite 默认/PG 可选，永不双写）** ｜ 关联：[research.md](research.md) · [spec.md](spec.md) · [plan.md](plan.md)
 
+## 巡检（#176 W1）
+
+PG 模式的 `patrol add/rm/ack/fp/fix` 在 PG 事务中更新检查或处置队列并记录审计。`patrol run` 使用 `db snapshot` 的捕获逻辑生成内存 SQLite 快照，按 SQLite 方言运行检查，再将发现写回 PG。`patrol list/findings` 直接读取 PG。
+
 ## 0. 决策上下文
 
 项目身份是"单一 SQLite 文件就是全部状态、零运行时依赖"。PG 兼容有三种层级，代价差一个数量级。本文档是 L0（方案层）：盘点真实依赖面、给出分层路线与设计，**不动代码**；批准后按 L1 → L2 逐层实施。

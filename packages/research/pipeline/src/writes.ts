@@ -1954,6 +1954,10 @@ export async function verifierInstanceRetire(ds: DataSource, id: string, reason:
 
 // ================================================================ patrol (v12, 0.93-T2)
 
+async function lockPatrolPg(mgr: EntityManager): Promise<void> {
+  if (ormDialect(mgr) === "postgres") await mgr.query("SELECT pg_advisory_xact_lock(176, 1)");
+}
+
 /** Register a boundary assertion. `sql` must be a SELECT that returns
  *  VIOLATING rows (empty = pass) — the command layer enforces the shape,
  *  this layer trusts it (writes.ts is the write surface, not validation). */
@@ -1962,12 +1966,13 @@ export async function patrolAdd(
   o: { name: string; sql: string; severity?: string; description?: string }
 ): Promise<WriteResult> {
   return runTx(ds, async (mgr) => {
-    const ex = (await mgr.query(`SELECT * FROM patrol_checks WHERE name=?`, [o.name])) as any[];
+    await lockPatrolPg(mgr);
+    const ex = (await stateRows(mgr, `SELECT * FROM patrol_checks WHERE name=?`, [o.name])) as any[];
     if (ex.length) return { row: ex[0], dup: true };
     const id = shortId(["patrol", o.name], 10);
     const now = nowIso();
     const sev = o.severity || "S2";
-    await mgr.query(
+    await stateRows(mgr,
       `INSERT INTO patrol_checks(id,name,description,sql,severity,enabled,created,updated)
        VALUES(?,?,?,?,?,1,?,?)`,
       [id, o.name, o.description || "", o.sql, sev, now, now]
@@ -1983,12 +1988,13 @@ export async function patrolAdd(
 /** Remove a check (CASCADE clears its findings). */
 export async function patrolRm(ds: DataSource, nameOrId: string): Promise<{ name: string; findings: number }> {
   return runTx(ds, async (mgr) => {
-    const rows = (await mgr.query(`SELECT * FROM patrol_checks WHERE id=? OR name=?`, [nameOrId, nameOrId])) as any[];
+    await lockPatrolPg(mgr);
+    const rows = (await stateRows(mgr, `SELECT * FROM patrol_checks WHERE id=? OR name=?`, [nameOrId, nameOrId])) as any[];
     if (!rows.length) throw new Error(`patrol check not found: ${nameOrId}`);
     const c = rows[0];
-    const n = (await mgr.query(`SELECT count(*) AS n FROM patrol_findings WHERE check_id=?`, [c.id])) as any[];
-    await mgr.query(`DELETE FROM patrol_findings WHERE check_id=?`, [c.id]);
-    await mgr.query(`DELETE FROM patrol_checks WHERE id=?`, [c.id]);
+    const n = (await stateRows(mgr, `SELECT count(*) AS n FROM patrol_findings WHERE check_id=?`, [c.id])) as any[];
+    await stateRows(mgr, `DELETE FROM patrol_findings WHERE check_id=?`, [c.id]);
+    await stateRows(mgr, `DELETE FROM patrol_checks WHERE id=?`, [c.id]);
     await logEvent(mgr, "patrol.rm", "patrol", c.id, c.name);
     return { name: c.name, findings: Number(n?.[0]?.n ?? 0) };
   });
@@ -2011,7 +2017,8 @@ export async function patrolRecord(
 ): Promise<{ violations: number; fresh: number; reopened: number; auto_fixed: number }> {
   const now = nowIso();
   return runTx(ds, async (mgr) => {
-    const prior = (await mgr.query(`SELECT * FROM patrol_findings WHERE check_id=?`, [checkId])) as any[];
+    await lockPatrolPg(mgr);
+    const prior = (await stateRows(mgr, `SELECT * FROM patrol_findings WHERE check_id=?`, [checkId])) as any[];
     const byKey = new Map(prior.map((f: any) => [String(f.row_key), f]));
     const seen = new Set<string>();
     let fresh = 0, reopened = 0;
@@ -2023,7 +2030,7 @@ export async function patrolRecord(
       const ex = byKey.get(rowKey);
       if (!ex) {
         const id = shortId(["pf", checkId, rowKey], 10);
-        await mgr.query(
+        await stateRows(mgr,
           `INSERT INTO patrol_findings(id,check_id,row_key,detail,severity,status,first_seen,last_seen,resolved,note)
            VALUES(?,?,?,?,?,'open',?,?,NULL,'')`,
           [id, checkId, rowKey, detail, severity, now, now]
@@ -2036,13 +2043,13 @@ export async function patrolRecord(
         // keeps its lane: ack means "seen, being worked" and survives reruns
         // while the violation persists.
         const wasResolved = ex.status === "fixed" || ex.status === "fp";
-        await mgr.query(
+        await stateRows(mgr,
           `UPDATE patrol_findings SET last_seen=?, detail=?,
            status=CASE WHEN ? THEN 'open' ELSE status END,
            first_seen=CASE WHEN ? THEN ? ELSE first_seen END,
            resolved=CASE WHEN ? THEN NULL ELSE resolved END
            WHERE id=?`,
-          [now, detail, wasResolved ? 1 : 0, wasResolved ? 1 : 0, now, wasResolved ? 1 : 0, ex.id]
+          [now, detail, wasResolved, wasResolved, now, wasResolved, ex.id]
         );
         if (wasResolved) reopened++;
       }
@@ -2051,7 +2058,7 @@ export async function patrolRecord(
     for (const f of prior) {
       if (seen.has(String(f.row_key))) continue;
       if (f.status === "open" || f.status === "ack") {
-        await mgr.query(`UPDATE patrol_findings SET status='fixed', resolved=? WHERE id=?`, [now, f.id]);
+        await stateRows(mgr, `UPDATE patrol_findings SET status='fixed', resolved=? WHERE id=?`, [now, f.id]);
         autoFixed++;
       }
     }
@@ -2069,11 +2076,11 @@ export async function patrolDisposition(
   note: string
 ): Promise<Record<string, any>> {
   return runTx(ds, async (mgr) => {
-    const rows = (await mgr.query(`SELECT * FROM patrol_findings WHERE id=?`, [findingId])) as any[];
+    const rows = (await stateRows(mgr, `SELECT * FROM patrol_findings WHERE id=?`, [findingId])) as any[];
     if (!rows.length) throw new Error(`patrol finding not found: ${findingId}`);
     const f = rows[0];
     const now = nowIso();
-    await mgr.query(
+    await stateRows(mgr,
       `UPDATE patrol_findings SET status=?, note=?, resolved=CASE WHEN ?='ack' THEN NULL ELSE ? END WHERE id=?`,
       [status === "fix" ? "fixed" : status, note || f.note, status, now, findingId]
     );

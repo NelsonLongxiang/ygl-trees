@@ -643,8 +643,9 @@ export async function main(argv: string[]): Promise<number> {
   const PG_AGENT_MATCH = group === "agent" && action === "match";
   // #176 W1: predict list, score, and audit are read-only workspace projections.
   const PG_PREDICT = group === "research" && args._[1] === "predict" && ["list", "score", "audit"].includes(args._[2] || "");
-  // #176 W1-PT1: read-only patrol projections on PG (list/findings; add/rm/run/ack/fp/fix stay rc2).
-  const PG_PATROL = group === "patrol" && ["list", "findings"].includes(action || "");
+  // #176 W1: PG owns the queue; run evaluates checks on a SQLite snapshot.
+  const PG_PATROL = group === "patrol" && ["list", "findings", "add", "rm", "run", "ack", "fp", "fix"].includes(action || "");
+  const PG_PATROL_WRITE = PG_PATROL && !["list", "findings"].includes(action || "");
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_PATROL || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "search", "link", "import", "rescope", "promote"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show", "rm", "restore"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_AGENT_BRIEF = group === "agent" && action === "brief";
@@ -859,7 +860,7 @@ export async function main(argv: string[]): Promise<number> {
           await checkBoundPgSchema(ds, home, pgUrl);
           const existing = await ds.query("SELECT value FROM meta WHERE key=$1", ["backend_binding"]);
           if (existing[0]?.value) await verifyPgBinding(ds, pgUrl);
-        } else if (PG_VERIFY_WRITE || (PG_TASK && PG_TASK_WRITES.includes(action || "")) || PG_CONFIG_W || PG_REL_WRITES || (PG_SKILL && PG_SKILL_WRITES.has(action || "")) || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "done", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope", "promote"].includes(action || "")) || (group === "project" && ["new", "use", "rm", "restore"].includes(action || ""))) {
+        } else if (PG_PATROL_WRITE || PG_VERIFY_WRITE || (PG_TASK && PG_TASK_WRITES.includes(action || "")) || PG_CONFIG_W || PG_REL_WRITES || (PG_SKILL && PG_SKILL_WRITES.has(action || "")) || (PG_TECHTREE && ((group === "tree" && ["new", "use"].includes(action || "")) || (group === "node" && (PG_TECHTREE_WRITES.includes(action || "") || PG_TECHTREE_COND_WRITE)))) || (PG_RESEARCH && ["add", "attach", "done", "link", "unlink", "resolve", "unresolve", "rescope", "rm"].includes(args._[2] || "")) || (group === "kb" && ["add", "link", "import", "rescope", "promote"].includes(action || "")) || (group === "project" && ["new", "use", "rm", "restore"].includes(action || ""))) {
           await bindPgWorkspace(ds, home, pgUrl, appVersion());
         } else {
           // Read commands do not create/update metadata or workspace files.
