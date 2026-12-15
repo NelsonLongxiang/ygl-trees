@@ -121,31 +121,54 @@ describe.skipIf(!adminUrl)("real PG migration and source archive", () => {
     finally { untouched.close(); }
   });
 
-  it("refuses to archive when a row value changed during copy although counts match", async () => {
+  it("preserves signed 64-bit event sequences before archiving SQLite", async () => {
+    const expected = [
+      { id: "hi", seq: "9223372036854775807" },
+      { id: "lo", seq: "-9223372036854775808" },
+      { id: "odd", seq: "9007199254740993" },
+    ];
     const before = new NativeDatabase(file);
-    before.defaultSafeIntegers(true);
+    const readSqlite = (db: any) => db.prepare("SELECT id, CAST(seq AS TEXT) AS seq FROM events WHERE kind='int64-fixture' ORDER BY id").all();
     try {
-      before.prepare("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload) VALUES(?,?,?,?,?,?,?)").run(
-        "large-seq", new Date().toISOString(), "w2s5", "custom", "fixture", "large-seq", "before-archive",
-      );
-      before.prepare("UPDATE events SET seq=9007199254740993 WHERE id=?").run("large-seq");
-      expect(before.prepare("SELECT seq FROM events WHERE id=?").pluck().get("large-seq")).toBe(BigInt(2) ** BigInt(53) + BigInt(1));
+      const insert = before.prepare("INSERT INTO events(id, ts, kind, seq) VALUES (?, ?, 'int64-fixture', CAST(? AS INTEGER))");
+      for (const { id, seq } of expected) insert.run(id, new Date().toISOString(), seq);
+      expect(readSqlite(before)).toEqual(expected);
     } finally { before.close(); }
     const result = cli(["db", "migrate", "pg"], targetUrl);
-    expect(result.rc).toBe(1);
-    expect(result.data.error).toContain("Migration row values differ from the SQLite source (table events)");
-    expect(result.data.error).toContain("SQLite archive not published");
-    expect(result.output).not.toContain(dbName);
+    expect(result.rc, result.output).toBe(0);
+    expect(result.data.source_archived).toBe(true);
     const source = new NativeDatabase(file, { readonly: true });
     try {
-        expect(source.prepare("SELECT CAST(seq AS TEXT) FROM events WHERE id=?").pluck().get("large-seq")).toBe("9007199254740993");
-      expect(archiveState(source)).toEqual({ marker: undefined, guards: 0 });
+      expect(readSqlite(source)).toEqual(expected);
+      expect(archiveState(source).marker).toEqual(expect.any(String));
     } finally { source.close(); }
-    expect(cli(["project", "new", "after-value-mismatch"]).rc).toBe(0);
     const pg = new Client({ connectionString: targetUrl });
     try {
       await pg.connect();
-      expect((await pg.query("SELECT to_regclass('public.events') AS events")).rows).toEqual([{ events: null }]);
+      expect((await pg.query("SELECT id, seq::text AS seq FROM events WHERE kind='int64-fixture' ORDER BY id")).rows).toEqual(expected);
+    } finally { await pg.end(); }
+  });
+
+  it("preserves historical run generations in the refreshable PG mirror", async () => {
+    const generation = "9223372036854775807";
+    const source = new NativeDatabase(file);
+    try {
+      source.exec(`
+        INSERT INTO verifier_instances(id,identity_sha256,pack,pack_version,binding,owner,created,updated)
+        VALUES ('instance','fixture-hash','fixture','1','{}','fixture','2026-01-01','2026-01-01');
+      `);
+      source.prepare(`
+        INSERT INTO verifier_runs(id,instance_id,verdict,judged_at,created,lease_generation)
+        VALUES ('run','instance','PASS','2026-01-01','2026-01-01',CAST(? AS INTEGER));
+      `).run(generation);
+      expect(source.prepare("SELECT CAST(lease_generation AS TEXT) FROM verifier_runs WHERE id='run'").pluck().get()).toBe(generation);
+    } finally { source.close(); }
+    const result = cli(["db", "sync", "pg", "--tables", "verifier_instances,verifier_runs,schema_migrations"], targetUrl);
+    expect(result.rc, result.output).toBe(0);
+    const pg = new Client({ connectionString: targetUrl });
+    try {
+      await pg.connect();
+      expect((await pg.query("SELECT lease_generation::text AS generation FROM verifier_runs WHERE id='run'")).rows).toEqual([{ generation }]);
     } finally { await pg.end(); }
   });
 

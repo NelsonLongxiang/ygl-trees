@@ -85,7 +85,8 @@ export interface SyncResult {
 
 /** Copy one table (batched, 500/insert) into an open PG client. */
 async function copyTable(client: any, db: DB, t: string, keepSecretConfig = false): Promise<number> {
-  const rows = exportableRows(db, t, keepSecretConfig);
+  // Read SQLite integers as bigint before pg serializes each parameter to decimal text.
+  const rows = exportableRows(db, t, keepSecretConfig, { safeIntegers: true });
   if (rows.length) {
     const baseCols = Object.keys(rows[0]);
     const cols = NGRAM_INPUT[t] ? [...baseCols, "ngram"] : baseCols;
