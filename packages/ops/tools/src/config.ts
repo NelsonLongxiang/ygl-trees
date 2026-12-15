@@ -8,7 +8,7 @@
  * config table value > registry default.
  */
 import type { DB } from "../../../core/database/src/db";
-import { CONFIG_REGISTRY, specOf, isSecretKey } from "../../../core/database/src/config";
+import { CONFIG_REGISTRY, specOf, isSecretKey, configGetPg } from "../../../core/database/src/config";
 import type { ConfigSpec } from "../../../core/database/src/config";
 import { verifyPgBinding } from "../../../core/database/src/pg-workspace";
 
@@ -142,11 +142,7 @@ export const configPg = {
     const byKey = new Map((await db.query("SELECT key, value FROM config")).map((r: any) => [String(r.key), String(r.value ?? "")]));
     return mapConfig((k) => byKey.get(k) ?? "");
   },
-  async get(db: PgQueryable, key: string): Promise<string> {
-    const spec = requireSpec(key);
-    const raw = String((await db.query(toPg(SQL_VAL), [key]))[0]?.value ?? "");
-    return raw === "" ? spec.def : raw;
-  },
+  get: configGetPg,
   async set(ds: PgDataSourceLike, key: string, value: string): Promise<{ key: string; value: string }> {
     const { spec, v } = validateConfigWrite(key, value);
     await pgTx(ds, spec.secret, async (mgr) => {

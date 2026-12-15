@@ -31,11 +31,40 @@ import {
   DEFAULT_ENDPOINT, evalBoolean, evalChoice, evalMixed, evalScore, evalToken,
   mapChoiceOutcome, mapOutcome, mapScoreOutcome, packEvalChoiceSpec, packEvalScoreSpec, parseEvalSpec,
 } from "../../eval/src/eval";
-import { configGet, configGetBool, configGetNumber } from "../../../core/database/src/config";
+import { configGet, configGetBool, configGetNumber, configGetPg, specOf } from "../../../core/database/src/config";
 import { clip, nowIso, shortId } from "../../../core/text/src/text";
 // 0.91a: selection/eval bare INSERTs gain bus emission — static import per
 // direct-032bf3b4 (require-in-catch silently dies under ESM hosts).
 import { emitEvent } from "../../../core/text/src/eventbus";
+
+interface EvalConfig { token: string; endpoint: string; passT: number; failT: number }
+
+async function loadEvalConfig(env: Env): Promise<EvalConfig> {
+  const { db } = env;
+  if (!env.pgUrl) {
+    const offline = !!process.env.YGL_EVAL_OFFLINE || configGetBool(db, "eval.offline");
+    return {
+      token: offline ? "" : configGet(db, "decision_model_llm_token").trim() || evalToken(),
+      endpoint: configGet(db, "decision_model_llm_api_base").trim() || DEFAULT_ENDPOINT,
+      passT: configGetNumber(db, "eval.pass_threshold"),
+      failT: configGetNumber(db, "eval.fail_threshold"),
+    };
+  }
+  const pg = await pgOrm(env);
+  const get = (key: string) => configGetPg(pg, key);
+  const offline = !!process.env.YGL_EVAL_OFFLINE || /^(true|1|yes)$/i.test(await get("eval.offline"));
+  if (offline) return { token: "", endpoint: DEFAULT_ENDPOINT, passT: 0.7, failT: 0.4 };
+  const number = async (key: string) => {
+    const n = Number(await get(key));
+    return Number.isFinite(n) ? n : Number(specOf(key)!.def);
+  };
+  return {
+    token: (await get("decision_model_llm_token")).trim() || evalToken(),
+    endpoint: (await get("decision_model_llm_api_base")).trim() || DEFAULT_ENDPOINT,
+    passT: await number("eval.pass_threshold"),
+    failT: await number("eval.fail_threshold"),
+  };
+}
 
 async function runPgExport(env: Env, url: string, flags: Env["args"]["flags"]): Promise<number> {
   const { ctx, invocation, stagePublication } = env;
@@ -382,16 +411,12 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
   // (default 7). --eval runs the decision model on each; judgment only —
   // resolve/unlock stay human (same discipline as predict audit). Pre-tree-
   // resolution like ready --all: --due is inherently cross-tree.
-  // #176 W1-T6: read-only cross-tree sweep works on both SQLite and PG (--eval stays SQLite-only).
+  // #176 W1-T6: read-only cross-tree sweep works on both SQLite and PG; #176 W1 (ruling A) opens --eval on PG too.
   if (env.group === "node" && action === "cond" && ((env.pgUrl && args?.flags?.due !== undefined) || args?.flags?.due === true)) {
     if (env.pgUrl) {
       const usageProblem = preflightCondDue(rest, args?.flags);
       if (usageProblem) {
         bad(ctx, usageProblem);
-        return 2;
-      }
-      if (args?.flags?.eval !== undefined) {
-        bad(ctx, "PG mode: node --eval (decision model) needs the SQLite workspace face; drop --eval or YGL_DB_URL");
         return 2;
       }
     }
@@ -414,12 +439,7 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
       return 0;
     }
     // --eval: one decision-model request per due cond (ready --eval wiring)
-    const offline = !!process.env.YGL_EVAL_OFFLINE || configGetBool(env.db, "eval.offline");
-    const cfgToken = configGet(env.db, "decision_model_llm_token").trim();
-    const token = offline ? "" : cfgToken || evalToken();
-    const endpoint = configGet(env.db, "decision_model_llm_api_base").trim() || DEFAULT_ENDPOINT;
-    const passT = configGetNumber(env.db, "eval.pass_threshold");
-    const failT = configGetNumber(env.db, "eval.fail_threshold");
+    const { token, endpoint, passT, failT } = await loadEvalConfig(env);
     return (async (): Promise<number> => {
       const rows: any[] = [];
       for (const d of due) {
@@ -829,19 +849,12 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
         perKeyBags ? (perKeyBags[k] && typeof perKeyBags[k] === "object" && !Array.isArray(perKeyBags[k]) ? perKeyBags[k] : {}) : sharedState;
       const ctxName = flagStr("context", "default");
       // eval-family config read once per run, and only when a node has eval conditions (R8 credential priority:
-      // config decision_model_llm_* first, then env AI_GATEWAY_API_KEY). It lives on the SQLite face: #176 W1-T3
-      // refuses --eval on PG, so a plain `node can` on PG must never touch it.
-      let evalCfg: { token: string; endpoint: string; passT: number; failT: number } | null = null;
-      const loadEvalCfg = () => {
+      // config decision_model_llm_* first, then env AI_GATEWAY_API_KEY). #176 W1: resolved per backend —
+      // SQLite via the sync readers, PG via the async store — so a plain `node can` never touches it either way.
+      let evalCfg: EvalConfig | null = null;
+      const loadEvalCfg = async (): Promise<EvalConfig> => {
         if (evalCfg) return evalCfg;
-        const offline = !!process.env.YGL_EVAL_OFFLINE || configGetBool(env.db, "eval.offline");
-        const cfgToken = configGet(env.db, "decision_model_llm_token").trim();
-        evalCfg = {
-          token: offline ? "" : cfgToken || evalToken(),
-          endpoint: configGet(env.db, "decision_model_llm_api_base").trim() || DEFAULT_ENDPOINT,
-          passT: configGetNumber(env.db, "eval.pass_threshold"),
-          failT: configGetNumber(env.db, "eval.fail_threshold"),
-        };
+        evalCfg = await loadEvalConfig(env);
         return evalCfg;
       };
       /** Judge one node: canUnlock (+ eval gates when --eval). Never throws —
@@ -858,7 +871,7 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
           ? (await trees.condList(tid, k)).filter((c: any) => /^eval(-choice|-score)?$/.test(String(c.op)))
           : [];
         if (!evalConds.length) return r;
-        const { token, endpoint, passT, failT } = loadEvalCfg();
+        const { token, endpoint, passT, failT } = await loadEvalCfg();
         // R8: decision-model evaluation for op=eval conditions.
         // Offline-safe: no token / network failure → pending (rc=0).
         const contextPkg = await trees.evalContext(tid, k, state, ctxName);
@@ -908,7 +921,7 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
         const atts = (contextPkg as any).attachments;
         if (Array.isArray(atts) && atts.length) r.eval_attachments = atts;
         r.ok = (r.missing_required as string[]).length === 0 && (r.blocked_by as string[]).length === 0 && pendingList.length === 0;
-        try {
+        if (!env.pgUrl) try {
           const run = process.env.YGL_RUN_ID || "";
           const evTs = nowIso();
           const evPayload = JSON.stringify({
@@ -1051,12 +1064,7 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
         }
         return 0;
       }
-      const offline = !!process.env.YGL_EVAL_OFFLINE || configGetBool(env.db, "eval.offline");
-      const cfgToken = configGet(env.db, "decision_model_llm_token").trim();
-      const token = offline ? "" : cfgToken || evalToken();
-      const endpoint = configGet(env.db, "decision_model_llm_api_base").trim() || DEFAULT_ENDPOINT;
-      const passT = configGetNumber(env.db, "eval.pass_threshold");
-      const failT = configGetNumber(env.db, "eval.fail_threshold");
+      const { token, endpoint, passT, failT } = await loadEvalConfig(env);
       return (async (): Promise<number> => {
         const promoted: any[] = [];
         const evalPending: any[] = [];
@@ -1100,7 +1108,7 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
           }
         }
         const all = [...rows, ...promoted];
-        try {
+        if (!env.pgUrl) try {
           const run = process.env.YGL_RUN_ID || "";
           const evTs = nowIso();
           const evPayload = JSON.stringify({

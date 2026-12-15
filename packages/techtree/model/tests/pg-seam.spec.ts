@@ -63,10 +63,11 @@ describe.skipIf(!existsSync(BIN))("#176 W1-T1 PG boot gate for techtree (unreach
       expect(r.text).not.toMatch(/127\.0\.0\.1:1/);
     }, 60_000);
   it.each([["node", "can", "a", "--eval"], ["node", "ready", "--eval"], ["node", "cond", "--due", "--eval"]])(
-    "%s %s %s: decision-model --eval stays rc2 on PG before any connection", (...args) => {
+    "%s %s %s: decision-model --eval reaches PG and masks a connection failure", (...args) => {
       const r = run(args);
-      expect(r.rc, r.text).toBe(2);
-      expect(JSON.parse(r.out).error).toMatch(/PG mode: node --eval/);
+      expect(r.rc, r.text).toBe(1);
+      expect(JSON.parse(r.out).error).not.toMatch(/needs the SQLite workspace face/);
+      expect(r.text).not.toContain("127.0.0.1:1");
     }, 60_000);
 
   it("tree use --global is a usage error on PG before any connection", () => {

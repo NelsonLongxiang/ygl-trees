@@ -52,6 +52,14 @@ export function configGet(db: DB, key: string): string {
   return v === "" ? spec.def : v;
 }
 
+/** Resolve a registered key on the PostgreSQL workspace without a write. */
+export async function configGetPg(db: { query(sql: string, params: string[]): Promise<{ value: unknown }[]> }, key: string): Promise<string> {
+  const spec = BY_KEY.get(key);
+  if (!spec) throw new Error(`unknown config key: ${key} (config list 查看全部)`);
+  const raw = String((await db.query("SELECT value FROM config WHERE key=$1", [key]))[0]?.value ?? "");
+  return raw === "" ? spec.def : raw;
+}
+
 export function configGetNumber(db: DB, key: string): number {
   const n = Number(configGet(db, key));
   return Number.isFinite(n) ? n : Number(BY_KEY.get(key)!.def);

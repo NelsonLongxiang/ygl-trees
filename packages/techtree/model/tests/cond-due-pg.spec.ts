@@ -3,7 +3,7 @@
  * Covers:
  *  - AsyncTreeStore.dueEvalConditions() dual-dialect parity (SQLite vs PG AsyncDb mock with COLLATE "C" SQL pin)
  *  - runWith() end-to-end PG & SQLite output equivalence (JSON + human text, overdue / in-window / out-of-window / non-eval / choice / score)
- *  - preflight rc=2 validation (--due=<val>, extra positional, negative/non-numeric/blank --days, --due --eval on PG)
+ *  - preflight rc=2 validation (--due=<val>, extra positional, negative/non-numeric/blank --days on PG)
  *  - CLI bundle surface: opened PG path reaches PG with zero local files created; invalid args stay rc=2 before connecting
  */
 import { describe, it, expect } from "vitest";
@@ -143,9 +143,6 @@ describe("#176 W1-T6 node cond --due on PG", () => {
       expect(sqTxt.rc).toBe(0);
       expect(pgTxt.out).toEqual(sqTxt.out);
 
-      // PG mode refuses --due --eval with rc=2 even if called directly via runWith
-      const pgEval = await captureRunWith(() => runWith(pgEnv, pgTrees, "cond", [], { _: ["node", "cond"], flags: { due: true, eval: true, json: true } }));
-      expect(pgEval.rc).toBe(2);
     } finally {
       db.close();
     }
@@ -190,12 +187,11 @@ describe("#176 W1-T6 node cond --due on PG", () => {
     }
   });
 
-  it.skipIf(!existsSync(BIN))("CLI bundle PG gate: bad --due/--days/--eval stay rc=2 before connecting; valid --due reaches PG without writing local files", () => {
+  it.skipIf(!existsSync(BIN))("CLI bundle PG gate: bad --due/--days stay rc=2 before connecting; valid --due reaches PG without writing local files", () => {
     const home = mkdtempSync(join(tmpdir(), "ygl-cond-due-pg-cli-"));
     try {
       const env = { ...process.env, YGL_HOME: home, YGL_DB_URL: "postgres://secretu:secretp@127.0.0.1:1/ygl", YGL_SESSION: "due-test", YGL_NO_UPDATE_CHECK: "1" };
       const badCases: string[][] = [
-        ["node", "cond", "--due", "--eval", "--json"],
         ["node", "cond", "--due", "extra", "--json"],
         ["node", "cond", "add", "k", "--due", "--json"],
         ["node", "cond", "--due", "--days", "-1", "--json"],
