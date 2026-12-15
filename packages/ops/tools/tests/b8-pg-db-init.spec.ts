@@ -74,6 +74,43 @@ describe.skipIf(!adminUrl)("W2-S3 PostgreSQL db init", () => {
     expect(cli(["db", "init"]).result).toMatchObject({ created: false, local_created: true });
   });
 
+  it("reads both real backends through the strict matrix stats probes", async () => {
+    expect(cli(["db", "init"]).rc).toBe(0);
+    expect(cli(["project", "new", "matrix-pg-project"]).rc).toBe(0);
+    const readPgState = async () => (await client!.query(
+      "SELECT (SELECT count(*)::int FROM events) AS events, (SELECT count(*)::int FROM projects) AS projects, (SELECT jsonb_object_agg(key,value) FROM meta) AS meta",
+    )).rows[0];
+    const before = await readPgState();
+    const preload = join(scratch, "matrix-probes.cjs");
+    // Run the real CLI for database steps. The suite does not recursively run unit, demo or self-check.
+    writeFileSync(preload, `
+const cp = require("node:child_process");
+const run = cp.spawnSync;
+cp.spawnSync = function (cmd, argv, options) {
+  if (argv[0] === "dist/bundle/bin.cjs" && argv[1] === "db") {
+    return run(process.execPath, argv, options);
+  }
+  return { status: 0, stdout: "", stderr: "" };
+};
+require("node:module").syncBuiltinESMExports();
+`);
+    const env = { ...process.env, YGL_PG_URL: target, YGL_DB_URL: "", YGL_SESSION: "b8-matrix-stats", YGL_NO_UPDATE_CHECK: "1" };
+    for (const key of ["YGL_PROJECT", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[key];
+    const result = spawnSync(process.execPath, ["--require", preload, "scripts/dual-backend-matrix.mjs", "--strict", "--json"], {
+      cwd: root, env, encoding: "utf8", timeout: 50_000,
+    });
+    expect(result.error).toBeUndefined();
+    const report = JSON.parse(result.stdout);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    for (const [backend, projects] of [["sqlite", 0], ["pg", "1"]] as const) {
+      const leg = report.legs.find((entry: any) => entry.backend === backend);
+      const step = leg.steps.find((entry: any) => entry.step === backend + "-stats");
+      expect(step).toMatchObject({ status: "pass", rc: 0 });
+      expect(JSON.parse(step.tail)).toMatchObject({ projects });
+    }
+    expect(await readPgState()).toEqual(before);
+  });
+
   it("refuses search_path drift before DDL or work against a different schema", async () => {
     await client!.query("CREATE SCHEMA first_schema; CREATE SCHEMA second_schema");
     await client!.query(`ALTER DATABASE "${database}" SET search_path TO first_schema`);

@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "35178c559096ff7656002c2174c9596aa30e288d6afe94626e8df3e751b922b8",
+      "sha256": "3e11756847f1a8691bb896a92aad44aa9ef74b2a99b77fa6f24074a1ead3a855",
       "role": "gate"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "725a92e3f816d1a1baa1334bd534ed93a1ff9d2c2614e3907399eb4ab210f5d0",
+      "sha256": "e40d4dea8dfc0fa58be61566ce5a074f0e5a55ea1dc779fc190813d511834486",
       "role": "gate"
     },
     {
@@ -1979,6 +1979,30 @@
       "reason": "#96 reject unrecognized ratchet write arguments",
       "actor": "maintainer-agent",
       "at": "2026-12-15T13:38:13.442Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "35178c559096ff7656002c2174c9596aa30e288d6afe94626e8df3e751b922b8",
+      "new_sha256": "3605f9be67e88492363c357a6fc1e5412c56be8123333e3aae85269db60f9d9c",
+      "reason": "#176 W6: use read-only stats probes for both matrix backends",
+      "actor": "SupperAgent infrastructure",
+      "at": "2026-12-15T14:26:10.738Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "725a92e3f816d1a1baa1334bd534ed93a1ff9d2c2614e3907399eb4ab210f5d0",
+      "new_sha256": "e40d4dea8dfc0fa58be61566ce5a074f0e5a55ea1dc779fc190813d511834486",
+      "reason": "#176 W6: describe the disposable PG seed through SQLite migration",
+      "actor": "SupperAgent infrastructure",
+      "at": "2026-12-15T14:26:10.804Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "3605f9be67e88492363c357a6fc1e5412c56be8123333e3aae85269db60f9d9c",
+      "new_sha256": "3e11756847f1a8691bb896a92aad44aa9ef74b2a99b77fa6f24074a1ead3a855",
+      "reason": "#176 W6: preserve the pg-stats mutation anchor and check the PG home in the result loop",
+      "actor": "SupperAgent infrastructure",
+      "at": "2026-12-15T14:31:00.223Z"
     }
   ],
   "kind": "engine",

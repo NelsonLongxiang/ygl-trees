@@ -37,7 +37,7 @@ export B8_TEST_PG_ADMIN_URL="postgres://postgres:$PG_PW@127.0.0.1:$PG_PORT/postg
 node scripts/dual-backend-matrix.mjs --b8-pg-only || exit $?
 node scripts/dual-backend-matrix.mjs --b8-sqlite-only || exit $?
 unset B8_TEST_PG_ADMIN_URL  # dedicated report above owns B8 counts; matrix must not rerun the same suite
-# Only the disposable container receives schema: PG init is intentionally unsupported.
+# Seed the disposable PG container through the same SQLite migration used by the release fixtures.
 mkdir -p tmp
 SEED_HOME=$(mktemp -d "$PWD/tmp/g7-seed.XXXXXX") || exit 1
 YGL_HOME="$SEED_HOME" YGL_DB_URL="" YGL_SESSION="g7-seed" node dist/bundle/bin.cjs db init --json > "$SEED_HOME/init.json" || { echo "✗ G7 seed init failed"; exit 1; }
