@@ -1,7 +1,7 @@
 /** #176 W1-S1: skill list/show read-only face on real PG. Supply an isolated admin URL: the suite creates/drops its own random database. */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -170,8 +170,98 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     expect(await readHits()).toEqual(before);
   });
 
-  it("skill write actions stay refused on PG with an explicit reason", () => {
-    for (const args of [["skill", "add", "--name", "delta", "--description", "x", "--body", "y"], ["skill", "rm", "alpha"]]) {
+  it("skill add/import/enable/disable/rm/link and kb promote work on PG with SQLite JSON parity and generated ngram_tsv", async () => {
+    const sqHome = join(dir, "writes-sqlite");
+    mkdirSync(sqHome, { recursive: true });
+    copyFileSync(join(dir, "seed.sqlite"), join(sqHome, "ygl-trees.db"));
+    const sq = (args: string[]) => cli(args, { YGL_HOME: sqHome, YGL_DB_URL: "" });
+    const keys = (o: object) => Object.keys(o).sort();
+
+    // 1. skill add: identical JSON keys, ngram + generated ngram_tsv populated, immediately searchable via skill match.
+    const addArgs = ["skill", "add", "--name", "w1-added", "--description", "pg skill write parity", "--body", "step one verify ngram", "--tags", "pg,w1", "--json"];
+    const pgAdd = json(cli(addArgs));
+    const sqAdd = json(sq(addArgs));
+    expect(keys(pgAdd)).toEqual(keys(sqAdd));
+    expect(pgAdd).toMatchObject({ name: "w1-added", description: "pg skill write parity", body: "step one verify ngram", tags: "pg,w1", enabled: 1 });
+    expect(pgAdd).not.toHaveProperty("ngram");
+    expect(pgAdd).not.toHaveProperty("ngram_tsv");
+    const tsvRow = (await client.query("SELECT ngram, ngram_tsv::text AS tsv FROM skills WHERE name=$1", ["w1-added"])).rows[0];
+    expect(tsvRow.ngram).toContain("w1-added");
+    expect(tsvRow.tsv.length).toBeGreaterThan(0);
+    expect(json(cli(["skill", "match", "parity", "--json"])).map((r: any) => r.name)).toContain("w1-added");
+
+    // 2. skill import: identical JSON keys and searchable.
+    const mdFile = join(dir, "w1-import.md");
+    writeFileSync(mdFile, "---\nname: w1-imported\ndescription: imported pg skill\nversion: 1.3.0\ntags: import\n---\nImported instructions.");
+    const impArgs = ["skill", "import", mdFile, "--json"];
+    const pgImp = json(cli(impArgs));
+    const sqImp = json(sq(impArgs));
+    expect(keys(pgImp)).toEqual(keys(sqImp));
+    expect(pgImp).toMatchObject({ name: "w1-imported", version: "1.3.0", description: "imported pg skill" });
+
+    // 3. skill disable / enable toggle enabled and visibility in skill match; unknown name -> rc 1.
+    expect(json(cli(["skill", "disable", "w1-added", "--json"]))).toEqual({ name: "w1-added", enabled: false });
+    expect(json(cli(["skill", "match", "parity", "--json"])).map((r: any) => r.name)).not.toContain("w1-added");
+    expect(json(cli(["skill", "enable", "w1-added", "--json"]))).toEqual({ name: "w1-added", enabled: true });
+    expect(json(cli(["skill", "match", "parity", "--json"])).map((r: any) => r.name)).toContain("w1-added");
+    expect(cli(["skill", "enable", "no-such-skill", "--json"]).rc).toBe(1);
+
+    // 4. kb promote: admission gate, retired refusal, frontmatter + relation support snapshot, --force, scope inheritance, and same-name skill add preservation.
+    const diary = json(cli(["kb", "add", "--title", "w1 diary", "--body", "scratch note only", "--json"]));
+    const diaryPromote = cli(["kb", "promote", diary.id, "--name", "w1-diary-skill", "--json"]);
+    expect(diaryPromote.rc, diaryPromote.text).toBe(1);
+    expect(JSON.parse(diaryPromote.out).error).toContain("kb promote refused; missing: cue, lesson, evidence");
+
+    // Retired note (kb_note_1 was seeded with deprecated relation) is refused on PG too.
+    const retiredPromote = cli(["kb", "promote", "kb_note_1", "--name", "w1-retired-skill", "--json"]);
+    expect(retiredPromote.rc, retiredPromote.text).toBe(1);
+    expect(JSON.parse(retiredPromote.out).error).toContain("deprecated");
+
+    // Complete frontmatter + scope note promotes cleanly with SQLite-identical output shape.
+    const fmBody = "---\ncue: when running on pg\nlesson: write ngram inside the same transaction\nevidence: real pg b8 verification\n---\nFull procedure.";
+    const pgNote = json(cli(["kb", "add", "--title", "w1 scoped lesson", `--body=${fmBody}`, "--scope", "dept:eng", "--tags", "pg", "--json"]));
+    const sqNote = json(sq(["kb", "add", "--title", "w1 scoped lesson", `--body=${fmBody}`, "--scope", "dept:eng", "--tags", "pg", "--json"]));
+    const pgProm = json(cli(["kb", "promote", pgNote.id, "--name", "w1-promoted", "--json"]));
+    const sqProm = json(sq(["kb", "promote", sqNote.id, "--name", "w1-promoted", "--json"]));
+    expect(keys(pgProm)).toEqual(keys(sqProm));
+    expect(pgProm).toMatchObject({ name: "w1-promoted", origin: `kb:${pgNote.id}` });
+    expect(json(cli(["skill", "show", "w1-promoted", "--json"]))).toMatchObject({ name: "w1-promoted", scope: "dept:eng", origin: `kb:${pgNote.id}` });
+
+    // Relation-backed note (claim + evidence) snapshots support_refs in relations and preserves them on same-name skill add.
+    expect(cli(["project", "new", "w1-proj", "-q", "promote fixture", "--json"]).rc).toBe(0);
+    const src = json(cli(["research", "source", "add", "--title", "w1 src", "--url", "session://w1-src", "--json"]));
+    const ev = json(cli(["research", "evidence", "add", src.id, "--quote", "verified pg quote", "--json"]));
+    const cl = json(cli(["research", "claim", "add", "pg promote claim", "--json"]));
+    const relNote = json(cli(["kb", "add", "--title", "w1 rel note", "--body", "linked note body", "--json"]));
+    expect(cli(["rel", "add", `kb:${relNote.id}`, `evidence:${ev.id}`, "--rel", "evidenced-by", "--json"]).rc).toBe(0);
+    expect(cli(["rel", "add", `claim:${cl.id}`, `kb:${relNote.id}`, "--rel", "related", "--json"]).rc).toBe(0);
+    expect(cli(["kb", "promote", relNote.id, "--name", "w1-rel-skill", "--json"]).rc).toBe(0);
+    const expectedRefs = [{ type: "claim", id: cl.id }, { type: "evidence", id: ev.id }];
+    expect(json(cli(["skill", "show", "w1-rel-skill", "--json"])).support_refs).toEqual(expectedRefs);
+    expect(cli(["skill", "add", "--name", "w1-rel-skill", "--description", "updated desc", "--body", "updated body", "--json"]).rc).toBe(0);
+    expect(json(cli(["skill", "show", "w1-rel-skill", "--json"])).support_refs).toEqual(expectedRefs);
+
+    // --force bypass records forced:true in kb.promote event.
+    expect(cli(["kb", "promote", diary.id, "--name", "w1-forced-skill", "--force", "--json"]).rc).toBe(0);
+    const evRows = (await client.query("SELECT payload FROM events WHERE kind='kb.promote' AND entity_id=$1", [diary.id])).rows;
+    expect(evRows).toHaveLength(1);
+    expect(JSON.parse(evRows[0].payload)).toMatchObject({ name: "w1-forced-skill", forced: true });
+
+    // 5. skill rm deletes skill and its promoted-with relations; missing skill -> rc 1.
+    expect(json(cli(["skill", "rm", "w1-rel-skill", "--json"]))).toEqual({ removed: "w1-rel-skill" });
+    const leftRels = (await client.query("SELECT id FROM relations WHERE src_type='skill' AND src_id=$1 AND rel='promoted-with'", ["w1-rel-skill"])).rows;
+    expect(leftRels).toEqual([]);
+    expect(cli(["skill", "rm", "w1-rel-skill", "--json"]).rc).toBe(1);
+
+    // 6. skill link works in PG mode without writing DB.
+    const linkDir = join(dir, "pg-linked-skills");
+    const linkOut = json(cli(["skill", "link", "--ai", "custom", "--to", linkDir, "--json"]));
+    expect(existsSync(linkDir)).toBe(true);
+    expect(linkOut.linked.length).toBeGreaterThan(0);
+  });
+
+  it("unopened skill actions (init, refs) stay refused on PG with an explicit reason", () => {
+    for (const args of [["skill", "init", "delta"], ["skill", "refs", "add", "alpha", "extra.md", "--body", "x"]]) {
       const r = cli(args);
       expect(r.rc, args.join(" ") + " => " + r.text).toBe(2);
       expect(r.text).toContain("PG mode");

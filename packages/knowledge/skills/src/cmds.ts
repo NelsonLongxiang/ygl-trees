@@ -360,7 +360,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: kb promote <noteId> [--name <skill>] [--force]");
         return 2;
       }
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then(ds => writes_kbPromote(ds, rest[0], { name: args.flags.name ? String(args.flags.name) : undefined, force }))
         .then((s): number => {
           ack(

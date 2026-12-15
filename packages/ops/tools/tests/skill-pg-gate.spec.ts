@@ -9,23 +9,27 @@ import { resolve } from "node:path";
 const ROOT = resolve(__dirname, "../../../..");
 const bin = () => readFileSync(resolve(ROOT, "apps/cli/src/bin.ts"), "utf8");
 
-describe("#176 W1-S1 PG gate contract", () => {
-  it("PG_SKILL allows exactly list, show and match (W4)", () => {
+describe("#176 W1 skill PG gate contract", () => {
+  it("PG_SKILL allows list, show, match, link and the five write actions (keeping init/refs out)", () => {
     const s = bin();
     const m = s.match(/const PG_SKILL = group === "skill" && \[([^\]]*)\]/);
     expect(m, "PG_SKILL predicate missing").toBeTruthy();
     const allowed = m![1].split(",").map((x) => x.trim().replace(/"/g, "")).filter(Boolean).sort();
-    expect(allowed).toEqual(["list", "match", "show"]);
+    expect(allowed).toEqual(["add", "disable", "enable", "import", "link", "list", "match", "rm", "show"]);
   });
 
-  it("PG_SKILL is wired into PG_BUSINESS", () => {
-    expect(bin()).toMatch(/PG_BUSINESS = [^;]*PG_SKILL/);
+  it("PG_SKILL and kb promote are wired into PG_BUSINESS and bindPgWorkspace", () => {
+    const s = bin();
+    expect(s).toMatch(/PG_BUSINESS = [^;]*PG_SKILL/);
+    expect(s).toMatch(/group === "kb" && \[[^\]]*"promote"[^\]]*\]/);
+    expect(s).toContain("PG_SKILL_WRITES.has(action || \"\")");
   });
 
-  it("the refusal text names skill list/show/match and keeps writes out", () => {
+  it("the refusal text names the opened skill write actions and kb promote", () => {
     const s = bin();
     const line = s.split("\n").find((l) => l.includes("this command needs the SQLite workspace face;")) || "";
-    expect(line).toContain("skill list/show/match (no add/import/rm/enable/disable/link)");
+    expect(line).toContain("skill add/import/list/show/match/rm/enable/disable/link");
+    expect(line).toContain("kb add/list/show/search/link/import/rescope/promote");
   });
 
   it("skill list/show take the PG branch through asyncStore, not the SQLite store", () => {
@@ -56,7 +60,10 @@ import { DB } from "../../../core/database/src/db";
 import { PgAsyncDb } from "../../../core/database/src/asyncdb";
 import { AsyncResearchStore } from "../../../research/pipeline/src/async-store";
 import { Store } from "../../../research/pipeline/src/reads";
-import { run as skillRun } from "../../../knowledge/skills/src/skill-cmds";
+import { run as skillRun, skillPgPreflight } from "../../../knowledge/skills/src/skill-cmds";
+import { run as kbRun } from "../../../knowledge/skills/src/cmds";
+import { pgTargetHash } from "../../../core/database/src/pg-workspace";
+import { Event } from "../../../core/database/src/entities";
 
 describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escapes)", () => {
   it("list/show via AsyncResearchStore(pg) match the SQLite bytes and keep refs/support_refs", async () => {
@@ -143,5 +150,182 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
       expect(seen.some((q) => q.includes("$1"))).toBe(true);
       expect(seen.some((q) => q.includes("?"))).toBe(false);
     } catch (e) { throw e; } finally { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows AV/lock races: leave the tmp dir, do not mask the assertions */ } }
+  });
+
+  it("skill add/import/enable/disable/rm/link and kb promote execute valid PG SQL ($n, ngram, boolean CASE, no skills_fts) and match SQLite shapes", async () => {
+    const { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+    const dir = mkdtempSync(join(ROOT, "tmp/skill-pg-writes-"));
+    const prevSession = process.env.YGL_SESSION;
+    process.env.YGL_SESSION = "pg-skill-unit";
+    const pgUrl = "postgres://stub@127.0.0.1:1/ygl";
+    try {
+      const dbFile = join(dir, "mirror.sqlite");
+      const sqlite = new DB(dbFile, { lock: false });
+      // Add PG-only ngram column onto the SQLite replay mirror so PG INSERT ... ngram can execute verbatim.
+      sqlite.exec("ALTER TABLE skills ADD COLUMN ngram TEXT NOT NULL DEFAULT ''");
+      sqlite.exec("ALTER TABLE skills ADD COLUMN ngram_tsv TEXT NOT NULL DEFAULT ''");
+      sqlite.run(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES('backend_binding', ?)",
+        [JSON.stringify({ mode: "pg", url_hash: pgTargetHash(pgUrl) })],
+      );
+      sqlite.run(
+        "INSERT INTO kb_notes(id,title,body,tags,confidence,reuse,content_hash,scope,created,updated) VALUES('kb_live','live lesson',?, 'ops', 'A', 1, 'h1', 'dept:eng', '2026-01-01', '2026-01-01')",
+        ["---\ncue: on pg write\nlesson: write ngram in same tx\nevidence: verified run\n---\nBody text."],
+      );
+      sqlite.run(
+        "INSERT INTO kb_notes(id,title,body,tags,confidence,reuse,content_hash,scope,created,updated) VALUES('kb_diary','diary note','plain text', '', 'B', 0, 'h2', '', '2026-01-01', '2026-01-01')",
+      );
+      sqlite.run(
+        "INSERT INTO kb_notes(id,title,body,tags,confidence,reuse,content_hash,scope,created,updated) VALUES('kb_linked','linked note','backed by claim', 't', 'B', 0, 'h3', 'bench:a', '2026-01-01', '2026-01-01')",
+      );
+      sqlite.run(
+        "INSERT INTO projects(id,name,question,created,updated) VALUES('p1','p1','q','2026-01-01','2026-01-01')",
+      );
+      sqlite.run(
+        "INSERT INTO claims(id,project_id,text,status,confidence,content_hash,created,updated) VALUES('cl_1','p1','claim text','verified','A','ch1','2026-01-01','2026-01-01')",
+      );
+      sqlite.run(
+        "INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES('r_link','kb','kb_linked','claim','cl_1','evidenced-by',1,'2026-01-01')",
+      );
+
+      const seenSql: string[] = [];
+      const insertedEvents: Array<{ kind: string; entity: string; entityId: string; payload: string }> = [];
+      const pgColumns: Record<string, string[]> = {
+        skills: ["id", "name", "version", "description", "body", "tags", "origin", "enabled", "hits", "scope", "created", "updated", "ngram", "ngram_tsv"],
+        events: ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"],
+        relations: ["id", "src_type", "src_id", "dst_type", "dst_id", "rel", "weight", "created"],
+        kb_notes: ["id", "title", "body", "tags", "scope"],
+        evidence: ["id"],
+        claims: ["id"],
+      };
+
+      const fakeMgr: any = {
+        connection: { options: { type: "postgres", url: pgUrl } },
+        async insert(entity: unknown, row: any) {
+          if (entity === Event) {
+            insertedEvents.push({ kind: row.kind, entity: row.entity, entityId: row.entityId, payload: row.payload });
+          }
+        },
+        async query(sql: string, params: any[] = []) {
+          seenSql.push(sql);
+          if (sql.includes("?")) throw new Error("unrewritten ? placeholder on PG: " + sql);
+          if (/skills_fts/i.test(sql)) throw new Error("SQLite FTS shadow touched on PG: " + sql);
+          if (/CASE WHEN \$\d+\s+THEN/i.test(sql)) throw new Error("non-boolean CASE WHEN on PG: " + sql);
+          if (/information_schema\.columns/i.test(sql)) {
+            if (/is_generated/i.test(sql)) return [{ is_generated: "ALWAYS" }];
+            const tables = Array.isArray(params[0]) ? params[0] : [];
+            const out: Array<{ table_name: string; column_name: string }> = [];
+            for (const t of tables) for (const c of pgColumns[t] || []) out.push({ table_name: t, column_name: c });
+            return out;
+          }
+          // Translate $N references (supporting repeated/out-of-order params) to SQLite ? placeholders.
+          const sqParams: any[] = [];
+          const sq = sql
+            .replace(/\s+FOR\s+(?:UPDATE|SHARE)\b/gi, "")
+            .replace(/\$(\d+)/g, (_m, n) => {
+              sqParams.push(params[Number(n) - 1]);
+              return "?";
+            });
+          if (/\bRETURNING\s+\*/i.test(sq) || /^\s*SELECT\b/i.test(sq)) {
+            return sqlite.all(sq, sqParams);
+          }
+          sqlite.run(sq, sqParams);
+          return [];
+        },
+      };
+      const fakeDs: any = {
+        options: { type: "postgres", url: pgUrl },
+        async transaction(fn: (mgr: any) => Promise<any>) { return fn(fakeMgr); },
+      };
+      const mkEnv = () => ({
+        ctx: { json: true, color: false, no_color: true, quiet: false } as any,
+        store: new Store(sqlite),
+        db: null as any,
+        pgUrl,
+        asyncStore: {} as any,
+        orm: { getOrm: () => { throw new Error("sqlite ORM must not be called in PG mode"); }, getPgOrm: async () => fakeDs },
+        home: dir,
+        group: "skill",
+        args: { flags: {} },
+      }) as any;
+      const cap = async (fn: () => Promise<number> | number) => {
+        const chunks: string[] = [];
+        const origLog = console.log.bind(console);
+        console.log = (...xs: any[]) => { chunks.push(xs.map(String).join(" ") + "\n"); };
+        try { const rc = await fn(); return { rc, out: chunks.join("") }; } finally { console.log = origLog; }
+      };
+
+      // Preflight checks return rc2-worthy errors without I/O.
+      expect(skillPgPreflight("add", [], {})).toContain("--name");
+      expect(skillPgPreflight("import", [], {})).toContain("file");
+      expect(skillPgPreflight("rm", [], {})).toContain("skill rm");
+      expect(skillPgPreflight("enable", [], {})).toContain("skill enable");
+      expect(skillPgPreflight("link", [], { ai: "unknown-ai" })).toContain("unknown AI agent");
+
+      // 1. skill add writes ngram, strips ngram/ngram_tsv from output, logs skill.upsert.
+      const added = await cap(() => skillRun(mkEnv(), "add", [], { flags: { name: "pg-alpha", description: "pg skill", body: "body text", tags: "pg", json: true } }));
+      expect(added.rc, added.out).toBe(0);
+      const addedJson = JSON.parse(added.out);
+      expect(addedJson).toMatchObject({ name: "pg-alpha", description: "pg skill", body: "body text", tags: "pg", enabled: 1 });
+      expect(addedJson).not.toHaveProperty("ngram");
+      expect(addedJson).not.toHaveProperty("ngram_tsv");
+      expect((sqlite.get("SELECT ngram FROM skills WHERE name='pg-alpha'") as any)?.ngram).toContain("pg-alpha");
+      expect(insertedEvents.some((e) => e.kind === "skill.upsert" && e.payload === "pg-alpha")).toBe(true);
+
+      // 2. skill import writes via same service.
+      const mdPath = join(dir, "imported.md");
+      writeFileSync(mdPath, "---\nname: pg-imported\ndescription: imported desc\nversion: 1.2.0\ntags: imp\n---\nImported body");
+      const imp = await cap(() => skillRun(mkEnv(), "import", [mdPath], { flags: { json: true } }));
+      expect(imp.rc, imp.out).toBe(0);
+      const impJson = JSON.parse(imp.out);
+      expect(impJson).toMatchObject({ name: "pg-imported", version: "1.2.0", description: "imported desc" });
+      expect(impJson).not.toHaveProperty("ngram");
+
+      // 3. skill disable / enable + miss.
+      expect((await cap(() => skillRun(mkEnv(), "disable", ["pg-alpha"], { flags: { json: true } }))).rc).toBe(0);
+      expect((sqlite.get("SELECT enabled FROM skills WHERE name='pg-alpha'") as any).enabled).toBe(0);
+      expect((await cap(() => skillRun(mkEnv(), "enable", ["pg-alpha"], { flags: { json: true } }))).rc).toBe(0);
+      expect((sqlite.get("SELECT enabled FROM skills WHERE name='pg-alpha'") as any).enabled).toBe(1);
+      expect((await cap(() => skillRun(mkEnv(), "enable", ["missing-skill"], { flags: { json: true } }))).rc).toBe(1);
+
+      // 4. kb promote: refuses diary with exact domain message (not generic pgFailure), accepts frontmatter & claim-linked note.
+      const diaryRes = await cap(() => kbRun(mkEnv(), "promote", ["kb_diary"], { flags: { name: "diary-sk", json: true } }));
+      expect(diaryRes.rc).toBe(1);
+      expect(JSON.parse(diaryRes.out).error).toContain("kb promote refused; missing: cue, lesson, evidence");
+
+      const promLive = await cap(() => kbRun(mkEnv(), "promote", ["kb_live"], { flags: { name: "live-sk", json: true } }));
+      expect(promLive.rc, promLive.out).toBe(0);
+      expect(JSON.parse(promLive.out)).toMatchObject({ name: "live-sk", origin: "kb:kb_live" });
+      expect((sqlite.get("SELECT scope, ngram FROM skills WHERE name='live-sk'") as any)).toMatchObject({ scope: "dept:eng" });
+
+      const promLinked = await cap(() => kbRun(mkEnv(), "promote", ["kb_linked"], { flags: { name: "linked-sk", json: true } }));
+      expect(promLinked.rc, promLinked.out).toBe(0);
+      expect(sqlite.all("SELECT dst_type, dst_id FROM relations WHERE src_type='skill' AND src_id='linked-sk' AND rel='promoted-with'")).toEqual([
+        { dst_type: "claim", dst_id: "cl_1" },
+      ]);
+      expect(insertedEvents.some((e) => e.kind === "kb.promote" && e.entityId === "kb_linked")).toBe(true);
+
+      // 5. skill rm deletes skill + promoted-with relations; missing returns exact domain error.
+      const rmOk = await cap(() => skillRun(mkEnv(), "rm", ["linked-sk"], { flags: { json: true } }));
+      expect(rmOk.rc, rmOk.out).toBe(0);
+      expect(sqlite.all("SELECT id FROM relations WHERE src_type='skill' AND src_id='linked-sk' AND rel='promoted-with'")).toEqual([]);
+      const rmMiss = await cap(() => skillRun(mkEnv(), "rm", ["linked-sk"], { flags: { json: true } }));
+      expect(rmMiss.rc).toBe(1);
+      expect(JSON.parse(rmMiss.out).error).toContain("skill not found: linked-sk");
+
+      // 6. skill link creates symlinks cleanly in PG mode without touching DB.
+      const linkTarget = join(dir, "linked-skills");
+      const linkRes = await cap(() => skillRun(mkEnv(), "link", [], { flags: { ai: "custom", to: linkTarget, json: true } }));
+      expect(linkRes.rc, linkRes.out).toBe(0);
+      expect(existsSync(linkTarget)).toBe(true);
+      expect(JSON.parse(linkRes.out).linked.length).toBeGreaterThan(0);
+
+      expect(seenSql.length).toBeGreaterThan(0);
+      sqlite.close();
+    } finally {
+      if (prevSession === undefined) delete process.env.YGL_SESSION;
+      else process.env.YGL_SESSION = prevSession;
+      try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
+    }
   });
 });

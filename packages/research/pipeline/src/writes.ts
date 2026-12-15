@@ -833,7 +833,7 @@ export async function queryDone(
 
 export class PgWriteError extends PgCapabilityError {}
 
-async function assertPgSearch(mgr: EntityManager, table: "sources" | "evidence"): Promise<void> {
+async function assertPgSearch(mgr: EntityManager, table: "sources" | "evidence" | "skills"): Promise<void> {
   const rows = await mgr.query("SELECT is_generated FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1 AND column_name='ngram_tsv'", [table]);
   if (rows[0]?.is_generated !== "ALWAYS") throw new PgWriteError("PG schema missing generated search column: " + table + ".ngram_tsv; explicit migration required (nothing written)");
 }
@@ -1413,6 +1413,26 @@ export async function taskAssign(ds: DataSource, taskId: string, owner: string, 
 
 // ================================================================ skills (batch 2)
 
+const PG_EVENT_COLS = ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"];
+const PG_SKILL_UPSERT_COLS = {
+  skills: ["id", "name", "version", "description", "body", "tags", "origin", "enabled", "hits", "scope", "created", "updated", "ngram", "ngram_tsv"],
+  events: PG_EVENT_COLS,
+};
+const PG_SKILL_DEL_COLS = {
+  skills: ["id", "name"],
+  relations: ["src_type", "src_id", "rel"],
+};
+const PG_SKILL_ENABLE_COLS = {
+  skills: ["id", "name", "enabled", "updated"],
+};
+const PG_KB_PROMOTE_COLS = {
+  kb_notes: ["id", "title", "body", "tags", "scope"],
+  relations: ["id", "src_type", "src_id", "dst_type", "dst_id", "rel", "weight", "created"],
+  evidence: ["id"],
+  claims: ["id"],
+  ...PG_SKILL_UPSERT_COLS,
+};
+
 /** Skill upsert inside an EXISTING transaction/EntityManager. Batch importers
  *  (db init cold-start) use this to keep one transaction + savepoints; `emit`
  *  lets them aggregate one summary event instead of N per-skill events. */
@@ -1422,14 +1442,41 @@ export async function skillUpsertIn(
   opts: { emit?: boolean } = {},
 ): Promise<Record<string, any>> {
   const now = nowIso();
+  const ver = o.version || "0.1.0";
+  const desc = o.description || "";
+  const body = o.body || "";
+  const tags = o.tags || "";
+  const origin = o.origin || "";
+  const scopeVal = validateScope(o.scope);
+  const hasScope = o.scope !== undefined ? 1 : 0;
+  if (ormDialect(mgr) === "postgres") {
+    await requirePgColumns(mgr, PG_SKILL_UPSERT_COLS);
+    await assertPgWriteTarget(mgr);
+    await assertPgSearch(mgr, "skills");
+    const ng = ngram(`${o.name} ${desc} ${tags} ${body}`);
+    const rows = (await mgr.query(
+      `INSERT INTO skills(id,name,version,description,body,tags,origin,scope,created,updated,ngram)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT(name) DO UPDATE SET
+         version=excluded.version, description=excluded.description, body=excluded.body,
+         tags=excluded.tags, origin=excluded.origin, scope=CASE WHEN $12 = 1 THEN excluded.scope ELSE skills.scope END,
+         updated=excluded.updated, ngram=excluded.ngram
+       RETURNING *`,
+      [shortId(["skill", o.name], 10), o.name, ver, desc, body, tags, origin, scopeVal, now, now, ng, hasScope]
+    )) as any[];
+    if (!rows.length) throw new PgWriteError("skill upsert returned no row");
+    const { ngram: _n, ngram_tsv: _t, ...s } = rows[0];
+    if (opts.emit !== false) await logEvent(mgr, "skill.upsert", "skill", s.id, s.name);
+    return s;
+  }
   await mgr.query(
     // #276: scope 随 promote/rescope 更新（空串显式传入即清空）
     `INSERT INTO skills(id,name,version,description,body,tags,origin,scope,created,updated)
      VALUES(?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(name) DO UPDATE SET
        version=excluded.version, description=excluded.description, body=excluded.body,
-       tags=excluded.tags, origin=excluded.origin, scope=CASE WHEN ? THEN excluded.scope ELSE skills.scope END, updated=excluded.updated`,
-    [shortId(["skill", o.name], 10), o.name, o.version || "0.1.0", o.description || "", o.body || "", o.tags || "", o.origin || "", validateScope(o.scope), now, now, o.scope !== undefined ? 1 : 0]
+       tags=excluded.tags, origin=excluded.origin, scope=CASE WHEN ? = 1 THEN excluded.scope ELSE skills.scope END, updated=excluded.updated`,
+    [shortId(["skill", o.name], 10), o.name, ver, desc, body, tags, origin, scopeVal, now, now, hasScope]
   );
   const rows = (await mgr.query(`SELECT * FROM skills WHERE name=?`, [o.name])) as any[];
   const s = rows[0];
@@ -1444,30 +1491,37 @@ export async function skillUpsertIn(
 
 export async function skillUpsert(
   ds: DataSource,
-  o: { name: string; description?: string; body?: string; tags?: string; version?: string; origin?: string }
+  o: { name: string; description?: string; body?: string; tags?: string; version?: string; origin?: string; scope?: string }
 ): Promise<Record<string, any>> {
   return runTx(ds, (mgr) => skillUpsertIn(mgr, o));
 }
 
 /** Admit a note and snapshot its real support links with the skill in one transaction. */
 export async function kbPromote(ds: DataSource, ref: string, options: { name?: string; force?: boolean } = {}): Promise<Record<string, any>> {
-  if (ormDialect(ds) !== "sqlite") throw new PgCapabilityError("kb promote is unavailable in PG mode");
   return runTx(ds, async mgr => {
-    const note = (await mgr.query("SELECT * FROM kb_notes WHERE id=?", [ref]))[0];
-    if (!note) throw new Error("kb note not found: " + ref);
+    const pg = ormDialect(mgr) === "postgres";
+    if (pg) {
+      await requirePgColumns(mgr, PG_KB_PROMOTE_COLS);
+      await assertPgWriteTarget(mgr);
+      await assertPgSearch(mgr, "skills");
+    }
+    const note = (await pgQ(mgr, pg ? "SELECT * FROM kb_notes WHERE id=? FOR SHARE" : "SELECT * FROM kb_notes WHERE id=?", [ref]))[0];
+    if (!note) throw pgDomainErr(mgr, "kb note not found: " + ref);
     // #321: a retired note must not become a skill — point at the live one.
-    const retiredRel = (await mgr.query(
-      `SELECT dst_id, rel FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND (rel='superseded-by' OR (rel='deprecated' AND dst_id=src_id)) ORDER BY (rel='superseded-by') DESC LIMIT 1`,
+    const retiredRel = (await pgQ(
+      mgr,
+      `SELECT dst_id, rel FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND (rel='superseded-by' OR (rel='deprecated' AND dst_id=src_id)) ORDER BY CASE WHEN rel='superseded-by' THEN 1 ELSE 0 END DESC LIMIT 1`,
       [note.id]
     )) as Array<{ dst_id: string; rel: string }>;
     if (retiredRel.length) {
-      throw new Error(retiredRel[0].rel === "superseded-by"
+      throw pgDomainErr(mgr, retiredRel[0].rel === "superseded-by"
         ? `kb promote refused: note ${note.id} is superseded by ${retiredRel[0].dst_id} — promote the replacement instead (undo with: ygl-trees kb unsupersede ${note.id})`
         : `kb promote refused: note ${note.id} is deprecated (undo with: ygl-trees kb undeprecate ${note.id})`);
     }
     const { meta, body } = parseFrontmatter(note.body || "");
     const missing = ["cue", "lesson", "evidence"].filter(key => !String(meta[key] || "").trim());
-    const refs = await mgr.query(
+    const refs = (await pgQ(
+      mgr,
       `SELECT DISTINCT r.type, r.id FROM (
          SELECT dst_type AS type,dst_id AS id FROM relations WHERE src_type='kb' AND src_id=?
          UNION SELECT src_type AS type,src_id AS id FROM relations WHERE dst_type='kb' AND dst_id=?
@@ -1475,19 +1529,21 @@ export async function kbPromote(ds: DataSource, ref: string, options: { name?: s
           OR (r.type='claim' AND EXISTS(SELECT 1 FROM claims c WHERE c.id=r.id))
        ORDER BY r.type,r.id`,
       [note.id, note.id]
-    ) as { type: string; id: string }[];
+    ) as { type: string; id: string }[]).sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const forced = options.force === true;
     if (missing.length && !refs.length && !forced) {
-      throw new Error("kb promote refused; missing: " + missing.join(", ") + "; no rel to real evidence/claim. Add nonempty cue/lesson/evidence frontmatter or link real evidence with rel. Do not fill fields with placeholder text just to pass this gate.");
+      throw pgDomainErr(mgr, "kb promote refused; missing: " + missing.join(", ") + "; no rel to real evidence/claim. Add nonempty cue/lesson/evidence frontmatter or link real evidence with rel. Do not fill fields with placeholder text just to pass this gate.");
     }
     const name = options.name || note.title;
     // #276: 技能继承笔记的 scope；rescope 后 re-promote 经 skillUpsertIn 的 ON CONFLICT 覆盖更新
     const skill = await skillUpsertIn(mgr, { name, description: deriveL1(body, note.title), body: note.body, tags: note.tags, origin: "kb:" + note.id, scope: note.scope });
-    await mgr.query("DELETE FROM relations WHERE src_type='skill' AND src_id=? AND rel='promoted-with'", [name]);
+    await pgQ(mgr, "DELETE FROM relations WHERE src_type='skill' AND src_id=? AND rel='promoted-with'", [name]);
     for (const support of refs) {
-      await mgr.query(
+      await pgQ(
+        mgr,
         `INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel,weight,created)
-         VALUES(?,'skill',?,?,?,'promoted-with',1,?)`,
+         VALUES(?,'skill',?,?,?,'promoted-with',1,?)
+         ON CONFLICT(id) DO NOTHING`,
         [shortId(["promotion", name, support.type, support.id], 10), name, support.type, support.id, nowIso()]
       );
     }
@@ -1498,19 +1554,29 @@ export async function kbPromote(ds: DataSource, ref: string, options: { name?: s
 
 export async function skillDel(ds: DataSource, name: string): Promise<void> {
   return runTx(ds, async (mgr) => {
-    const rows = (await mgr.query(`SELECT id FROM skills WHERE name=?`, [name])) as any[];
-    if (!rows.length) throw new Error(`skill not found: ${name}`);
+    const pg = ormDialect(mgr) === "postgres";
+    if (pg) {
+      await requirePgColumns(mgr, PG_SKILL_DEL_COLS);
+      await assertPgWriteTarget(mgr);
+    }
+    const rows = (await pgQ(mgr, pg ? `SELECT id FROM skills WHERE name=? FOR UPDATE` : `SELECT id FROM skills WHERE name=?`, [name])) as any[];
+    if (!rows.length) throw pgDomainErr(mgr, `skill not found: ${name}`);
     await ftsShadow(mgr, `DELETE FROM skills_fts WHERE id=?`, [rows[0].id]);
-    await mgr.query("DELETE FROM relations WHERE src_type='skill' AND src_id=? AND rel='promoted-with'", [name]);
-    await mgr.query(`DELETE FROM skills WHERE id=?`, [rows[0].id]);
+    await pgQ(mgr, "DELETE FROM relations WHERE src_type='skill' AND src_id=? AND rel='promoted-with'", [name]);
+    await pgQ(mgr, `DELETE FROM skills WHERE id=?`, [rows[0].id]);
   });
 }
 
 export async function skillEnabled(ds: DataSource, name: string, on: boolean): Promise<boolean> {
   return runTx(ds, async (mgr) => {
-    const rows = (await mgr.query(`SELECT id FROM skills WHERE name=?`, [name])) as any[];
+    const pg = ormDialect(mgr) === "postgres";
+    if (pg) {
+      await requirePgColumns(mgr, PG_SKILL_ENABLE_COLS);
+      await assertPgWriteTarget(mgr);
+    }
+    const rows = (await pgQ(mgr, pg ? `SELECT id FROM skills WHERE name=? FOR UPDATE` : `SELECT id FROM skills WHERE name=?`, [name])) as any[];
     if (!rows.length) return false;
-    await mgr.query(`UPDATE skills SET enabled=?, updated=? WHERE id=?`, [on ? 1 : 0, nowIso(), rows[0].id]);
+    await pgQ(mgr, `UPDATE skills SET enabled=?, updated=? WHERE id=?`, [on ? 1 : 0, nowIso(), rows[0].id]);
     return true;
   });
 }
