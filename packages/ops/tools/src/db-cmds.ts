@@ -969,6 +969,56 @@ async function exportPgDump(env: any, ctx: any, dest: string, lean: boolean, ski
 }
 
 /** Capture a PG workspace into a standalone SQLite file for the verifier. */
+export async function populatePgSnapshot(env: Env, file: string, mem: DB): Promise<void> {
+  const { home } = env;
+  const url = env.pgUrl!;
+  const local = checkPgWorkspace(home, url, file);
+  const pg = new PgAsyncDb(url);
+  try {
+    await pg.readSnapshot(async q => {
+      const db = { query: q.all };
+      const schema = await currentPgSchema(db);
+      requirePgSchemaBinding(local, schema);
+      // Resolve all unqualified table references inside this same transaction.
+      await q.get("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(?) || ', pg_temp', true)", [schema]);
+      await requirePgSchemaVersion(db, SCHEMA_VERSION);
+      const tables = mem.all("PRAGMA table_list").filter(r => r.schema === "main" && r.type === "table" && !r.name.startsWith("sqlite_")).map(r => String(r.name)).sort();
+      const columns = Object.fromEntries(tables.map(t => [t, mem.all(`PRAGMA table_info(${t})`).map(c => String(c.name))]));
+      await requirePgColumns(db, columns);
+      if (local || await q.get("SELECT 1 FROM meta WHERE key='backend_binding'")) {
+        const bound = await verifyPgBinding(db, url);
+        // Schema-bound workspaces require the same identity on both sides. Older
+        // bind-pg workspaces record only the target hash and remain readable.
+        if (local?.schema !== undefined && bound.schema !== schema) {
+          throw new PgCapabilityError("PG database binding has no matching schema identity. No changes made.");
+        }
+      }
+      mem.exec("PRAGMA foreign_keys=OFF; BEGIN; DELETE FROM schema_migrations");
+      await materializePgMirror(q, mem, tables, new Set(), true);
+      // The PG ngram inputs are already normalized by the same write paths as SQLite FTS.
+      const fts = [
+        ["skills", "skills_fts", "id,name,description,tags,ngram"],
+        ["sources", "sources_fts", "id,title,abstract,content,ngram"],
+        ["evidence", "evidence_fts", "id,quote,ngram"],
+        ["kb_notes", "kb_fts", "id,title,tags,ngram"],
+        ["nodes", "nodes_fts", "id,key,name,tags,ngram"],
+      ];
+      for (const [table, shadow, fields] of fts) {
+        const cols = fields.split(",");
+        const insert = mem.db.prepare(`INSERT INTO ${shadow}(${fields}) VALUES(${cols.map(() => "?").join(",")})`);
+        for (const row of await q.all(`SELECT ${fields} FROM ${table}`)) insert.run(cols.map(c => row[c]));
+      }
+      for (const { key } of mem.all("SELECT key FROM config")) if (isSecretKey(key)) mem.run("DELETE FROM config WHERE key=?", [key]);
+      redactSecretEvents(mem);
+      mem.exec("DELETE FROM meta WHERE key='backend_binding' OR key GLOB 'current_project@*' OR key GLOB 'current_tree@*'");
+      if (mem.all("PRAGMA foreign_key_check").length) throw new PgCapabilityError("PG snapshot contains invalid references");
+      mem.exec("COMMIT");
+    });
+  } finally {
+    await pg.closeStrict();
+  }
+}
+
 async function snapshotPgWorkspace(env: Env, file: string, rest: string[], outFlag: unknown): Promise<number> {
   const { ctx, home } = env;
   if (rest.length || (outFlag !== undefined && (typeof outFlag !== "string" || !outFlag.trim()))) {
@@ -993,52 +1043,7 @@ async function snapshotPgWorkspace(env: Env, file: string, rest: string[], outFl
     const mem = new DB(":memory:", { managed: true });
     let bytes: Buffer;
     try {
-      const url = env.pgUrl!;
-      const local = checkPgWorkspace(home, url, file);
-      const pg = new PgAsyncDb(url);
-      try {
-        await pg.readSnapshot(async q => {
-          const db = { query: q.all };
-          const schema = await currentPgSchema(db);
-          requirePgSchemaBinding(local, schema);
-          // Resolve all unqualified table references inside this same transaction.
-          await q.get("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(?) || ', pg_temp', true)", [schema]);
-          await requirePgSchemaVersion(db, SCHEMA_VERSION);
-          const tables = mem.all("PRAGMA table_list").filter(r => r.schema === "main" && r.type === "table" && !r.name.startsWith("sqlite_")).map(r => String(r.name)).sort();
-          const columns = Object.fromEntries(tables.map(t => [t, mem.all(`PRAGMA table_info(${t})`).map(c => String(c.name))]));
-          await requirePgColumns(db, columns);
-          if (local || await q.get("SELECT 1 FROM meta WHERE key='backend_binding'")) {
-            const bound = await verifyPgBinding(db, url);
-            // Schema-bound workspaces require the same identity on both sides. Older
-            // bind-pg workspaces record only the target hash and remain readable.
-            if (local?.schema !== undefined && bound.schema !== schema) {
-              throw new PgCapabilityError("PG database binding has no matching schema identity. No changes made.");
-            }
-          }
-          mem.exec("PRAGMA foreign_keys=OFF; BEGIN; DELETE FROM schema_migrations");
-          await materializePgMirror(q, mem, tables, new Set(), true);
-          // The PG ngram inputs are already normalized by the same write paths as SQLite FTS.
-          const fts = [
-            ["skills", "skills_fts", "id,name,description,tags,ngram"],
-            ["sources", "sources_fts", "id,title,abstract,content,ngram"],
-            ["evidence", "evidence_fts", "id,quote,ngram"],
-            ["kb_notes", "kb_fts", "id,title,tags,ngram"],
-            ["nodes", "nodes_fts", "id,key,name,tags,ngram"],
-          ];
-          for (const [table, shadow, fields] of fts) {
-            const cols = fields.split(",");
-            const insert = mem.db.prepare(`INSERT INTO ${shadow}(${fields}) VALUES(${cols.map(() => "?").join(",")})`);
-            for (const row of await q.all(`SELECT ${fields} FROM ${table}`)) insert.run(cols.map(c => row[c]));
-          }
-          for (const { key } of mem.all("SELECT key FROM config")) if (isSecretKey(key)) mem.run("DELETE FROM config WHERE key=?", [key]);
-          redactSecretEvents(mem);
-          mem.exec("DELETE FROM meta WHERE key='backend_binding' OR key GLOB 'current_project@*' OR key GLOB 'current_tree@*'");
-          if (mem.all("PRAGMA foreign_key_check").length) throw new PgCapabilityError("PG snapshot contains invalid references");
-          mem.exec("COMMIT");
-        });
-      } finally {
-        await pg.closeStrict();
-      }
+      await populatePgSnapshot(env, file, mem);
 
       const dir = path.join(home, "verify", "snapshots");
       fs.mkdirSync(dir, { recursive: true });

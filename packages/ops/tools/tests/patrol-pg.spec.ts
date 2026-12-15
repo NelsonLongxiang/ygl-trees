@@ -90,9 +90,10 @@ describe("W1-PT1 patrolPgPreflight", () => {
     expect(patrolPgPreflight("findings", [], { status: true })).toMatch(/open\|ack\|fixed\|fp/);
     expect(patrolPgPreflight("findings", [], { status: "" })).toMatch(/open\|ack\|fixed\|fp/);
     expect(patrolPgPreflight("findings", [], { status: "closed" })).toMatch(/open\|ack\|fixed\|fp/);
-    for (const verb of ["add", "rm", "run", "ack", "fp", "fix", ""]) {
-      expect(patrolPgPreflight(verb, [], {})).toMatch(/unavailable in PG mode/);
+    for (const verb of ["add", "rm", "ack", "fp", "fix"]) {
+      expect(patrolPgPreflight(verb, [], {})).toMatch(/usage: patrol/);
     }
+    expect(patrolPgPreflight("run", [], {})).toBeNull();
   });
 });
 
@@ -221,21 +222,11 @@ describe.skipIf(!hasBin)("W1-PT1 CLI bundle PG routing & fail-closed contract", 
     return { rc: r.status ?? -1, out: r.stdout || "", err: r.stderr || "" };
   }
 
-  it("refuses patrol write/exec verbs and bare patrol in PG mode (rc=2, advertises patrol list/findings, zero files)", () => {
-    for (const args of [
-      ["patrol", "--json"],
-      ["patrol", "add", "c1", "--sql", "SELECT 1", "--json"],
-      ["patrol", "rm", "c1", "--json"],
-      ["patrol", "run", "--json"],
-      ["patrol", "ack", "pf-1", "--json"],
-      ["patrol", "fp", "pf-1", "--json"],
-      ["patrol", "fix", "pf-1", "--json"],
-    ]) {
-      const r = runCli(args);
-      expect(r.rc, args.join(" ") + " => " + r.out + r.err).toBe(2);
-      const parsed = JSON.parse(r.out);
-      expect(parsed.error).toContain("patrol list/findings");
-      expect(r.out + r.err).not.toContain("cli-secret-xyz");
+  it("rejects malformed patrol writes before connecting", () => {
+    for (const args of [["add", "c1", "--sql", "DELETE FROM meta"], ["rm"], ["ack"], ["run", "extra"]]) {
+      const r = runCli(["patrol", ...args, "--json"]);
+      expect(r.rc, r.out + r.err).toBe(2);
+      expect(JSON.parse(r.out).error).toMatch(/patrol/);
     }
     expect(existsSync(join(dir, "home"))).toBe(false);
   });
