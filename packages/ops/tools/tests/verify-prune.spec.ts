@@ -730,6 +730,28 @@ describe("verify prune --check-budget (#259 C3/D3 read-only storage budget audit
     expect(tree(h)).toEqual(before);
   });
 
+  it("bundled CLI counts completed prunes in a mixed-version journal (#259 C2)", () => {
+    const h = home();
+    const log = join(h, "verify", "prune-log.jsonl");
+    const completedAt = day(3);
+    const journal = [
+      JSON.stringify({ at: day(1), deleted: { reports: 10 } }),
+      JSON.stringify({ event: "plan", attempt_id: "a", at: day(2) }),
+      JSON.stringify({ event: "reconciled", attempt_id: "old", at: day(2), observed: "missing" }),
+      JSON.stringify({ event: "deleted", attempt_id: "a", at: day(2), kind: "selfcheck_history" }),
+      JSON.stringify({ event: "complete", attempt_id: "a", at: completedAt }),
+      JSON.stringify({ event: "plan", attempt_id: "b", at: day(4) }),
+      '{"event":"complete","attempt_id":"b","at":',
+    ].join("\n");
+    writeFileSync(log, journal);
+
+    const env = { ...process.env, YGL_HOME: h, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+    const result = spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ overall: "PASS", prune_log_entries: 2, last_pruned_at: completedAt });
+    expect(readFileSync(log, "utf8")).toBe(journal);
+  });
+
   it("bundled CLI --check-budget --repo <a> --repo <b> names only over-budget fleet members and leaves repos untouched", () => {
     const a = repo();
     const b = repo();
