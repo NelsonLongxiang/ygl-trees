@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
 import { Client } from "pg";
@@ -97,7 +97,7 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
     expect(r.bytes).toBeGreaterThan(0);
     return JSON.parse(readFileSync(file, "utf8"));
   }
-  async function serve(url: string, home = pgHome): Promise<{ base: string; stop: () => Promise<void> }> {
+  async function serve(url: string | undefined, home = pgHome): Promise<{ base: string; stop: () => Promise<void> }> {
     const port = await new Promise<number>((yes, no) => {
       const s = createServer();
       s.once("error", no);
@@ -105,7 +105,7 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
     });
     const env: Record<string, string | undefined> = { ...process.env, YGL_HOME: home, YGL_SESSION: session, YGL_NO_UPDATE_CHECK: "1" };
     for (const key of ["YGL_PG_URL", "YGL_DB_URL", "YGL_PROJECT", "YGL_TREE", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[key];
-    env.YGL_DB_URL = url;
+    if (url) env.YGL_DB_URL = url;
     const child = spawn(process.execPath, [bin, "webui", "serve", "--port", String(port)], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
     let log = "";
     child.stdout!.on("data", (d) => { log += String(d); });
@@ -236,6 +236,71 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
       expect(existsSync(join(pgHome, "verify", ".list-index.sqlite"))).toBe(false);
       expect((await fetch(s.base + "/")).status).toBe(200);
     } finally { await s.stop(); }
+  }, 120_000);
+
+  it("serve: verifier lists, pagination and details match SQLite without changing the PG workspace", async () => {
+    const report = (run_id: string, overall: string, finished: string) => ({ run_id, spec_id: "spec_panel", overall, finished });
+    const first = report("run_first", "PASS", "2026-12-12T00:00:00Z");
+    const latest = report("run_latest", "FAIL", "2026-12-13T00:00:00Z");
+    const archive = { archive_id: "arc_latest", filename: "run_latest.zip", created: latest.finished };
+    const spec = { spec_id: "spec_panel", spec_version: 1, title: "面板验证" };
+    for (const home of [sqliteHome, pgHome]) {
+      const root = join(home, "verify");
+      for (const dir of ["reports", "archives", "specs/spec_panel"]) mkdirSync(join(root, dir), { recursive: true });
+      for (const row of [first, latest]) writeFileSync(join(root, "reports", row.run_id + ".json"), JSON.stringify(row));
+      writeFileSync(join(root, "archives", "run_latest.json"), JSON.stringify({ archives: [archive] }));
+      writeFileSync(join(root, "specs", "spec_panel", "spec.json"), JSON.stringify(spec));
+    }
+    const state = async () => (await client!.query(
+      "SELECT (SELECT count(*) FROM events) AS events, (SELECT json_agg(meta ORDER BY key) FROM meta) AS meta",
+    )).rows;
+    const before = await state();
+    const bindingPath = join(pgHome, "pg-binding.json");
+    const binding = readFileSync(bindingPath);
+    const sqliteServer = await serve(undefined, sqliteHome);
+    try {
+      const pgServer = await serve(target);
+      try {
+        const get = async (base: string, path: string) => {
+          const res = await fetch(base + path, { signal: AbortSignal.timeout(10_000) });
+          return { status: res.status, body: await res.json() };
+        };
+        const both = async (path: string) => {
+          const [sq, pg] = await Promise.all([get(sqliteServer.base, path), get(pgServer.base, path)]);
+          expect(pg, path).toEqual(sq);
+          return pg;
+        };
+        const listPath = "/api/verify/reports?spec=spec_panel&limit=1";
+        const [page, detail] = await Promise.all([
+          both(listPath), both("/api/verify/report?run=run_latest"),
+        ]);
+        expect(page).toMatchObject({ status: 200, body: {
+          items: [{ run_id: "run_latest", archived: 1 }], total: 2, next_cursor: expect.any(String),
+        } });
+        expect(detail).toEqual({ status: 200, body: { report: latest, archives: [archive], source_warning: null } });
+        expect(await both(listPath + "&cursor=" + encodeURIComponent(page.body.next_cursor))).toMatchObject({
+          status: 200, body: { items: [{ run_id: "run_first", archived: 0 }], total: 2, next_cursor: null },
+        });
+        expect(await both("/api/verify/reports?spec=spec_panel&only_bad=1")).toMatchObject({
+          status: 200, body: { items: [{ run_id: "run_latest" }], total: 1, next_cursor: null },
+        });
+        expect(await both("/api/verify/archives")).toMatchObject({ status: 200, body: {
+          items: [{ run_id: "run_latest", archive_id: "arc_latest" }], total: 1, next_cursor: null,
+        } });
+        expect(await both("/api/verify/specs")).toMatchObject({ status: 200, body: [
+          { spec_id: "spec_panel", runs: 2, last_run: "run_latest" },
+        ] });
+        expect(await both("/api/verify/reports?limit=0")).toMatchObject({ status: 400 });
+        expect(await both("/api/verify/report?run=missing")).toMatchObject({ status: 404 });
+        const write = await fetch(pgServer.base + "/api/verify/run", { method: "POST", body: "{}" });
+        expect(write.status).toBe(403);
+        expect((await write.json()).error).toMatch(/read-only snapshot/);
+        expect(await state()).toEqual(before);
+        expect(readFileSync(bindingPath)).toEqual(binding);
+        expect(existsSync(join(pgHome, "ygl-trees.db"))).toBe(false);
+        expect(existsSync(join(pgHome, "verify", ".list-index.sqlite"))).toBe(true);
+      } finally { await pgServer.stop(); }
+    } finally { await sqliteServer.stop(); }
   }, 120_000);
 
   it("SSE emits current PG data and picks up an external task write", async () => {
