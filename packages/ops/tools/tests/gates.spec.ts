@@ -1006,6 +1006,44 @@ describe.skip("all skipped like skipIf(!HAS_BIN)", () => {
     }
   }, 60_000);
 
+  it("requires a failing Vitest test to credit a mutant kill", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-mutant-result-"));
+    try {
+      const original = "export const value = 1;\n";
+      const target = join(root, "rule.mjs");
+      writeFileSync(target, original);
+      writeFileSync(join(root, "rule.spec.mjs"), "import { it, expect } from \"vitest\";\nimport { value } from \"./rule.mjs\";\nit(\"keeps the pinned value\", () => expect(value).toBe(1));\n");
+      const manifest = join(root, "pins.json");
+      const receipt = join(root, "receipt.json");
+      const invoke = (replacement: string) => {
+        writeFileSync(manifest, JSON.stringify([{
+          id: "fx-mutant-result", file: "rule.mjs", anchor: "value = 1", replacement, testFile: "rule.spec.mjs",
+        }]));
+        const result = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--json", "--record", receipt]);
+        expect(readFileSync(target, "utf8")).toBe(original);
+        return result;
+      };
+
+      const collectionFailure = invoke("value = ");
+      expect(collectionFailure.status, collectionFailure.stdout + collectionFailure.stderr).toBe(1);
+      const failure = JSON.parse(collectionFailure.stdout);
+      expect(failure).toMatchObject({ ok: false, killed: 0, pins: [{
+        status: "runner-error", phase: "mutant", mutant_rc: 1, restored: true,
+        error: expect.stringContaining("no failing tests"),
+      }] });
+      expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual(failure);
+
+      const assertionFailure = invoke("value = 2");
+      expect(assertionFailure.status, assertionFailure.stdout + assertionFailure.stderr).toBe(0);
+      expect(JSON.parse(assertionFailure.stdout)).toMatchObject({ ok: true, killed: 1, pins: [{
+        status: "killed", baseline_rc: 0, mutant_rc: 1, num_failed: 1, restored: true,
+      }] });
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 60_000);
+
   it("restores mutated source and rebuilt artifact and reports runner-error (rc130) when process group receives SIGINT (Ctrl-C)", async (ctx) => {
     if (process.platform === "win32") {
       ctx.skip("POSIX process-group SIGINT semantics differ on Windows");

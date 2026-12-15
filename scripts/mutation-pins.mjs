@@ -4,7 +4,8 @@
  *
  * 纪律：每条已登记钉测必须同时证明两件事——
  *   1. 基线（未变异）定向测试绿（rc=0）；
- *   2. 仅命中唯一锚点写入变异体后，同一测试必红（rc≠0，KILLED）；
+ *   2. 仅命中唯一锚点写入变异体后，同一测试必红（rc≠0，KILLED；Vitest 钉还要求 JSON 回执含失败用例，
+ *      收集失败或空跑不算击杀，报告 runner-error）；
  *   3. 无论通过/失败/异常，finally 内按原字节恢复并核 sha256，不留脏工作树。
  *
  * 用法：
@@ -680,11 +681,21 @@ async function main() {
         }
       }
       if (!outcome && !interruptedSignal) {
-        const mutRun = await runPinTest(opts.root, pin);
+        const mutRun = await runPinTest(opts.root, pin, { collectVitestJson: true });
         if (interruptedSignal) {
           outcome = { status: "runner-error", ok: false, phase: "mutant", mutant_rc: mutRun.rc, signal: interruptedSignal, error: `interrupted by signal ${interruptedSignal}`, tail: tail(mutRun.output) };
         } else if (mutRun.signal || mutRun.error) {
           outcome = { status: "runner-error", ok: false, phase: "mutant", mutant_rc: mutRun.rc, signal: mutRun.signal, error: mutRun.error, tail: tail(mutRun.output) };
+        } else if ("vitestReport" in mutRun) {
+          const failed = mutRun.vitestReport?.numFailedTests;
+          if (mutRun.rc === 0) {
+            outcome = { status: "survived", ok: false, baseline_rc: 0, mutant_rc: 0, num_failed: typeof failed === "number" ? failed : null, tail: tail(mutRun.output) };
+          } else if (typeof failed === "number" && failed > 0) {
+            outcome = { status: "killed", ok: true, baseline_rc: 0, mutant_rc: mutRun.rc, num_failed: failed };
+          } else {
+            outcome = { status: "runner-error", ok: false, phase: "mutant", baseline_rc: 0, mutant_rc: mutRun.rc,
+              error: `mutant Vitest exited ${mutRun.rc} with no failing tests (${failed ?? "missing"} in its JSON report)`, tail: tail(mutRun.output) };
+          }
         } else if (mutRun.rc !== 0) {
           outcome = { status: "killed", ok: true, baseline_rc: 0, mutant_rc: mutRun.rc };
         } else {
