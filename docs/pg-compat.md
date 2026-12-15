@@ -132,6 +132,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `produce section/spec/design/export` 在 PG 上可用，与 `produce list/show` 共用同一 `artifacts` 读投影。三个写命令走 TypeORM 写服务 `artifactAdd`：单事务内校验会话与 `backend_binding`、确认项目未归档，并对同 `(project,kind,title)` 的版本号取事务级 advisory lock 后自增；`design` 的 `design_type` 存入 `meta`。`export` 在两端写出相同字节，并记一条 `artifact.export` 事件。artifact 与事件的 id 由 `shortId` 生成，按设计每次不同，两库对照的是行内容、版本号与事件含义。`produce outline` 也走 `artifactAdd`。它按当前项目读取断言和关联来源的证据，按创建时间、id 排序，两端使用相同的 Markdown 模板。`produce report` 在两库共用项目内断言、替代关系、证据、来源和章节投影及 Markdown 渲染，并由 `artifactAdd` 写入。章节按首次创建时间排列，正文取最高版本。模型评估按事件时间倒序取最新条目，同一时间按 `seq`（空值排后）、`id` 倒序决胜。真 PG 对照见 [B8 produce writes 测试](../packages/ops/tools/tests/b8-pg-produce-writes.spec.ts)。
 
+`skill add/import/rm/enable/disable/link` 与 `kb promote` 在 PG 上可用（#176 W1）：`skill add`/`import` 经 `skillUpsertIn` 在单事务内校验会话、`backend_binding` 与 `skills.ngram_tsv` 生成列，写入 `skills`（含 `ngram` 触发 `ngram_tsv` 自动生成）与 `skill.upsert` 事件，读回时去掉 `ngram`/`ngram_tsv` 与 SQLite 输出同形；`skill rm` 同事务清理 `promoted-with` 关系与技能行；`skill enable`/`disable` 更新启用状态；`skill link` 仅建立本地目录符号链接，不写库；`kb promote` 复用同一 `skillUpsertIn` 写服务，在单事务内完成准入/退役校验、继承笔记 `scope`、重写 `promoted-with` 支撑快照并记录 `kb.promote` 事件。`skill init` 与 `skill refs` 仍返回 rc2。真 PG 对照见 [B8 skill 测试](../packages/ops/tools/tests/b8-pg-skill.spec.ts)。
+
 检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 claims_fulltext 与 verify_on_pg 明确 skip 并给原因；verify 仍走 SQLite 快照链。
 
 ### 断言授权键（schema v16）

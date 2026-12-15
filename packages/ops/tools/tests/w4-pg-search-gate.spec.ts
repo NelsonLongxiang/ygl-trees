@@ -40,7 +40,7 @@ describe("#176 W4 PG gate contract", () => {
     const line = bin().split("\n").find((l) => l.includes("this command needs the SQLite workspace face;")) || "";
     expect(line).toContain("kb add/list/show/search");
     expect(line).toContain("node add/list/show/search");
-    expect(line).toContain("skill list/show/match (no add/import/rm/enable/disable/link)");
+    expect(line).toContain("skill add/import/list/show/match/rm/enable/disable/link");
     expect(line).not.toContain("(no search)");
   });
 

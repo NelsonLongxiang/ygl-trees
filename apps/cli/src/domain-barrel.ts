@@ -16,7 +16,8 @@ import { run as researchCmdsRun } from "../../../packages/research/pipeline/src/
 import { run as projectCmdsRun } from "../../../packages/research/produce/src/project-cmds";
 import { run as produceCmdsRun } from "../../../packages/research/produce/src/produce-cmds";
 import { run as treeCmdsRun } from "../../../packages/techtree/model/src/cmds";
-import { run as skillCmdsRun } from "../../../packages/knowledge/skills/src/skill-cmds";
+import { run as skillCmdsRun, skillPgPreflight } from "../../../packages/knowledge/skills/src/skill-cmds";
+export { skillPgPreflight };
 import { run as kbCmdsRun } from "../../../packages/knowledge/skills/src/cmds";
 import { run as webuiRun } from "../../../packages/ops/tools/src/webui";
 import { run as doctorRun } from "../../../packages/ops/tools/src/doctor";

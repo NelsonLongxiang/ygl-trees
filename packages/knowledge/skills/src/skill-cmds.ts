@@ -1,4 +1,4 @@
-import { sqliteOrm } from "../../../core/database/src/orm-access";
+import { sqliteOrm, workspaceOrm } from "../../../core/database/src/orm-access";
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 /** skill group — the L1/L2/L3 registry agents query before acting.
  *  Writes run on the TypeORM write service (src/writes.ts). */
@@ -10,6 +10,36 @@ import { parseFrontmatter } from "../../../core/text/src/text";
 import { rejectBare } from "../../../core/text/src/flagcheck";
 
 import { skillDel as writes_skillDel, skillEnabled as writes_skillEnabled, skillRefAdd as writes_skillRefAdd, skillUpsert as writes_skillUpsert, validateScope as writes_validateScope } from "../../../research/pipeline/src/writes";
+
+const KNOWN_LINK_AGENTS = new Set(["pi", "claude", "cursor", "windsurf"]);
+
+/** #176 W1: I/O-free preflight for skill PG commands so usage errors return rc2 before touching PG. */
+export function skillPgPreflight(action: string, rest: string[], flags: Record<string, any> = {}): string | null {
+  switch (action) {
+    case "import":
+      return rest[0] ? null : "missing file";
+    case "add":
+      return flags.f || flags.name ? null : "missing --name";
+    case "rm":
+      return rest[0] ? null : "usage: skill rm <name>";
+    case "enable":
+    case "disable":
+      return rest[0] ? null : `usage: skill ${action} <name>`;
+    case "show":
+      return rest[0] ? null : "missing skill name";
+    case "match":
+      return rest.join(" ") ? null : "missing query";
+    case "link": {
+      const aiName = String(flags.ai || "").toLowerCase();
+      if (!flags.to && aiName && aiName !== "custom" && !KNOWN_LINK_AGENTS.has(aiName)) {
+        return `unknown AI agent: ${aiName}`;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
 
 export async function run(env: Env, action: string, rest: string[], args: any): Promise<number> {
   const { ctx, store } = env;
@@ -26,7 +56,9 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
   switch (action) {
     case "import": {
       if (!need(name, "file")) return 2;
-      const raw = fs.readFileSync(name, "utf8");
+      let raw: string;
+      try { raw = fs.readFileSync(name, "utf8"); }
+      catch (e: any) { bad(ctx, e?.message || String(e)); return 1; }
       const { meta, body } = parseFrontmatter(raw);
       const spec = {
         name: meta.name || path.basename(name, ".md"),
@@ -36,7 +68,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         version: meta.version || "0.1.0",
         origin: name,
       };
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_skillUpsert(ds, spec))
         .then((row): number => {
           if (ctx.json) emitJson(ctx, row, 2);
@@ -47,8 +79,8 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
-          return 1;
+          bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError || e?.rc === 2 ? e.message : pgFailure()) : e?.message || String(e));
+          return typeof e?.rc === "number" ? e.rc : 1;
         });
     }
     case "init": {
@@ -165,11 +197,12 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       const file = args.flags.f ? String(args.flags.f) : "";
       if (file) return run(env, "import", [file], args);
       if (!need(n, "--name")) return 2;
-      const body = args.flags.body
-        ? String(args.flags.body)
-        : args.flags["body-file"]
-        ? fs.readFileSync(String(args.flags["body-file"]), "utf8")
-        : "";
+      let body = "";
+      if (args.flags.body) body = String(args.flags.body);
+      else if (args.flags["body-file"]) {
+        try { body = fs.readFileSync(String(args.flags["body-file"]), "utf8"); }
+        catch (e: any) { bad(ctx, e?.message || String(e)); return 1; }
+      }
       const spec = {
         name: n,
         description: String(args.flags.description || ""),
@@ -177,15 +210,15 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         tags: String(args.flags.tags || ""),
         version: String(args.flags.version || "0.1.0"),
       };
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_skillUpsert(ds, spec))
         .then((row): number => {
           ack(ctx, row, `skill saved: ${row.name}`);
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
-          return 1;
+          bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError || e?.rc === 2 ? e.message : pgFailure()) : e?.message || String(e));
+          return typeof e?.rc === "number" ? e.rc : 1;
         });
     }
     case "list":
@@ -390,15 +423,15 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: skill rm <name>");
         return 2;
       }
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_skillDel(ds, name))
         .then((): number => {
           ack(ctx, { removed: name }, `removed skill: ${name}`);
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
-          return 1;
+          bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError || e?.rc === 2 ? e.message : pgFailure()) : e?.message || String(e));
+          return typeof e?.rc === "number" ? e.rc : 1;
         });
     case "enable":
     case "disable": {
@@ -407,7 +440,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         return 2;
       }
       const on = action === "enable";
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_skillEnabled(ds, name, on))
         .then((hit): number => {
           if (!hit) {
@@ -418,8 +451,8 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
-          return 1;
+          bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError || e?.rc === 2 ? e.message : pgFailure()) : e?.message || String(e));
+          return typeof e?.rc === "number" ? e.rc : 1;
         });
     }
     case "":
