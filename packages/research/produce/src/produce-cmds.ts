@@ -178,34 +178,40 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
 
   switch (action) {
     case "outline": {
-      const claims = store.claimList(pid);
-      const lines: string[] = [`# ${project.name}`, ""];
-      if (project.question) lines.push(`> ${project.question}`, "");
-      lines.push("## 结论要点", "");
-      if (!claims.length) lines.push("_（尚无 claim，先跑 research claim add）_", "");
-      claims.forEach((c: any, i: number) => {
-        const mark = c.status === "supported" ? "[已证实]" : c.status === "refuted" ? "[已推翻]" : c.status === "contested" ? "[存争议]" : "[待验证]";
-        lines.push(`${i + 1}. ${mark} ${c.text}`);
-      });
-      lines.push("", "## 证据基础", "");
-      const ev = store.evidenceList(pid);
-      if (!ev.length) lines.push("_（尚无 evidence）_", "");
-      ev.forEach((e: any, i: number) => lines.push(`- [${i + 1}] ${e.source}：${clip(e.quote, 80)}`));
-      const content = lines.join("\n");
-      return sqliteOrm(env)
-        .then((ds) => writes_artifactAdd(ds, pid, "outline", `${project.name} outline`, content))
-        .then((r): number => {
-          if (ctx.json) emitJson(ctx, r.row, 2);
-          else {
-            ok(ctx, `outline generated: ${r.row.id} (v${r.version})`);
-            out(ctx, content);
-          }
-          return 0;
-        })
-        .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
-          return 1;
+      try {
+        // Only project-owned rows are inputs. Break creation-time ties by id on both databases.
+        const claims = await env.asyncStore.query(
+          "SELECT text, status FROM claims WHERE project_id=? ORDER BY created, id", [pid],
+        );
+        const ev = await env.asyncStore.query(
+          "SELECT s.title AS source, e.quote FROM evidence e" +
+            " JOIN sources s ON s.id=e.source_id AND s.project_id=e.project_id" +
+            " WHERE e.project_id=? ORDER BY e.created, e.id", [pid],
+        );
+        const lines: string[] = [`# ${project.name}`, ""];
+        if (project.question) lines.push(`> ${project.question}`, "");
+        lines.push("## 结论要点", "");
+        if (!claims.length) lines.push("_（尚无 claim，先跑 research claim add）_", "");
+        claims.forEach((c: any, i: number) => {
+          const mark = c.status === "supported" ? "[已证实]" : c.status === "refuted" ? "[已推翻]" : c.status === "contested" ? "[存争议]" : "[待验证]";
+          lines.push(`${i + 1}. ${mark} ${c.text}`);
         });
+        lines.push("", "## 证据基础", "");
+        if (!ev.length) lines.push("_（尚无 evidence）_", "");
+        ev.forEach((e: any, i: number) => lines.push(`- [${i + 1}] ${e.source}：${clip(e.quote, 80)}`));
+        const content = lines.join("\n");
+        const ds = await workspaceOrm(env);
+        const result = await writes_artifactAdd(ds, pid, "outline", `${project.name} outline`, content);
+        if (ctx.json) emitJson(ctx, result.row, 2);
+        else {
+          ok(ctx, `outline generated: ${result.row.id} (v${result.version})`);
+          out(ctx, content);
+        }
+        return 0;
+      } catch (e: any) {
+        bad(ctx, errMsg(e));
+        return 1;
+      }
     }
 
     case "section": {

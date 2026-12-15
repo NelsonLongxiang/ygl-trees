@@ -1,6 +1,6 @@
 /**
  * Real PG acceptance for #176 W1-P2: produce writes on PG (section / spec / design / export).
- * Supply B8_TEST_PG_ADMIN_URL to run. outline/report stay rc2 (W1-P3).
+ * Also covers outline (W1-P3). Supply B8_TEST_PG_ADMIN_URL to run.
  *
  * One SQLite fixture is seeded, migrated with the official migrateToPg, and the same
  * file is copied into the SQLite home: both backends then run the SAME write commands
@@ -57,6 +57,26 @@ function seedFixture(db: DB) {
   db.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES(?,?,?,?,?,?)", ["p-alpha", "alpha", "can PG write artifacts?", "active", t1, t1]);
   db.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES(?,?,?,?,?,?)", ["p-beta", "beta", "other project", "active", t1, t1]);
   db.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES(?,?,?,?,?,?)", ["p-arch", "old-arch", "frozen", "archived", t1, t1]);
+  const t2 = "2026-11-02T10:00:00.000Z";
+  for (const [id, pid, text, status, created] of [
+    ["c-z", "p-alpha", "待确认", "unverified", t2],
+    ["c-b", "p-alpha", "存疑", "contested", t1],
+    ["c-a", "p-alpha", "往来已核对", "supported", t1],
+    ["c-c", "p-alpha", "旧口径已推翻", "refuted", t2],
+    ["c-other", "p-beta", "foreign claim", "supported", t1],
+  ]) {
+    db.run("INSERT INTO claims(id,project_id,text,status,created,content_hash) VALUES(?,?,?,?,?,?)", [id, pid, text, status, created, id]);
+  }
+  db.run("INSERT INTO sources(id,project_id,title,url_hash,retrieved_at) VALUES(?,?,?,?,?)", ["s-alpha", "p-alpha", "核对记录", "url-alpha", t1]);
+  db.run("INSERT INTO sources(id,project_id,title,url_hash,retrieved_at) VALUES(?,?,?,?,?)", ["s-beta", "p-beta", "foreign source", "url-beta", t1]);
+  for (const [id, pid, source, quote] of [
+    ["e-b", "p-alpha", "s-alpha", "对".repeat(90)],
+    ["e-a", "p-alpha", "s-alpha", "完成   核对"],
+    ["e-other", "p-beta", "s-beta", "foreign evidence"],
+  ]) {
+    db.run("INSERT INTO evidence(id,project_id,source_id,quote,created,content_hash) VALUES(?,?,?,?,?,?)", [id, pid, source, quote, t1, id]);
+  }
+  db.run("INSERT INTO projects(id,name,created,updated) VALUES(?,?,?,?)", ["p-empty", "empty", t1, t1]);
   // A pre-existing section v1 so a new same-title section must become v2, and a
   // foreign artifact that export must refuse to hand out under project alpha.
   db.run(
@@ -221,13 +241,45 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
     expect(existsSync(join(exportDir, "x.md"))).toBe(false);
   });
 
-  it("outline and report are still refused on PG with the named rc2 refusal and no SQLite fallback", () => {
-    const r = cli("pg", ["produce", "outline", "--json"]);
-    expect(r.rc, r.text).toBe(2);
-    expect(r.text).toContain("SQLite workspace face");
-    expect(r.text).toContain("produce list/show/section/spec/design/export");
-    expect(cli("pg", ["produce", "report", "--json"]).rc).toBe(2);
-    // No SQLite file appeared in the PG home (no silent fallback).
+  it("generates and versions the same project-scoped outline on PG and SQLite", async () => {
+    const markdown = [
+      "# alpha", "", "> can PG write artifacts?", "", "## 结论要点", "",
+      "1. [已证实] 往来已核对", "2. [存争议] 存疑", "3. [已推翻] 旧口径已推翻", "4. [待验证] 待确认",
+      "", "## 证据基础", "", "- [1] 核对记录：完成 核对", "- [2] 核对记录：" + "对".repeat(79) + "…",
+    ].join("\n");
+    const rows: Record<"pg" | "sqlite", any[]> = { pg: [], sqlite: [] };
+    for (const backend of ["pg", "sqlite"] as const) {
+      for (const version of [1, 2]) {
+        const r = json(cli(backend, ["produce", "outline", "--json"]));
+        expect(r).toMatchObject({ project_id: "p-alpha", kind: "outline", title: "alpha outline", version, format: "markdown", content: markdown, meta: "" });
+        expect(json(cli(backend, ["produce", "show", r.id, "--json"]))).toEqual({ ...r, updated: "" });
+        rows[backend].push(r);
+      }
+    }
+    expect(rows.pg.map(clockFree)).toEqual(rows.sqlite.map(clockFree));
+    for (const backend of ["pg", "sqlite"] as const) {
+      const events = backend === "pg" ? await pgEvents("artifact.add") : sqEvents("artifact.add");
+      for (const r of rows[backend]) {
+        expect(events.filter((e) => e.entity_id === r.id)).toMatchObject([
+          { kind: "artifact.add", entity: "artifact", payload: "outline:alpha outline v" + r.version },
+        ]);
+      }
+    }
     expect(readdirSync(pgHome).filter((f) => f.endsWith(".db"))).toEqual([]);
+  });
+
+  it("keeps empty outlines and archived-project refusals consistent across both backends", async () => {
+    for (const backend of ["pg", "sqlite"] as const) {
+      const empty = json(cli(backend, ["produce", "outline", "--json"], { YGL_PROJECT: "empty" }));
+      expect(empty.content).toBe([
+        "# empty", "", "## 结论要点", "", "_（尚无 claim，先跑 research claim add）_", "",
+        "", "## 证据基础", "", "_（尚无 evidence）_", "",
+      ].join("\n"));
+      const archived = cli(backend, ["produce", "outline", "--json"], { YGL_PROJECT: "old-arch" });
+      expect(archived.rc, archived.text).toBe(1);
+      expect(JSON.parse(archived.out).error).toContain("project old-arch is archived");
+    }
+    expect(await pgArtifacts("p-arch")).toEqual([]);
+    expect(sqArtifacts("p-arch")).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 /**
  * #176 W1-P1: PG read-path parity & CLI boot gates for `produce list` and `produce show`
- * (read projections over outline/section/report/spec/design artifacts; write verbs stay rc2 on PG).
+ * (read projections over outline/section/report/spec/design artifacts).
  *
  * Exercises the real `PgAsyncDb` (`?` -> `$n` translation) + `AsyncResearchStore` + `produce-cmds.run`
  * against a dialect-checked PG driver stub backed by the exact same seeded dataset as SQLite, plus
@@ -328,29 +328,28 @@ describe.skipIf(!HAS_BIN)("#176 W1-P1: produce PG CLI boot, preflight, and refus
     expect(existsSync(h)).toBe(false);
   });
 
-  it("refuses outline/report and bare produce on PG (rc=2 named refusal, zero workspace files)", () => {
-    // #176 W1-P3: outline/report still need the SQLite aggregate reads, so the gate keeps them out.
+  it("refuses report and bare produce on PG (rc=2 named refusal, zero workspace files)", () => {
     const h = join(home, "refused");
     for (const argv of [
       ["produce", "--json"],
-      ["produce", "outline", "--json"],
       ["produce", "report", "--json"],
     ]) {
       const r = cli(argv, { YGL_HOME: h });
       expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
       const err = JSON.parse(r.out).error;
       expect(err).toContain("this command needs the SQLite workspace face");
-      expect(err).toContain("produce list/show/section/spec/design/export");
+      expect(err).toContain("produce list/show/section/spec/design/export/outline (report requires SQLite)");
       expect(r.raw).not.toContain("secret-pw");
     }
     expect(existsSync(h)).toBe(false);
   });
 
-  it("routes produce section/spec/design/export past the gate on PG (reach the connection, never SQLite)", () => {
-    // #176 W1-P2: these four are PG business writes now. Against an unreachable target they get
+  it("routes produce section/spec/design/export/outline past the gate on PG (reach the connection, never SQLite)", () => {
+    // Against an unreachable target these PG business writes get
     // as far as the connection and fail masked with rc 1; no SQLite or binding file is created.
     const h = join(home, "routed");
     for (const argv of [
+      ["produce", "outline", "--json"],
       ["produce", "section", "s1", "--body", "hi", "--json"],
       ["produce", "spec", "s1", "--body", "hi", "--json"],
       ["produce", "design", "d1", "--body", "hi", "--design-type", "arch", "--json"],
