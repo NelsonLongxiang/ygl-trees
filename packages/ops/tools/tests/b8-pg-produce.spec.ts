@@ -116,7 +116,7 @@ describe.skipIf(!adminUrl)("B8 W1-P1 produce read-only CLI (official PG migratio
 
   const json = (r: ReturnType<typeof cli>) => { expect(r.rc, r.text).toBe(0); return JSON.parse(r.out); };
 
-  it("produce list/show match SQLite contract (JSON + human text + cross-project owner hint) with zero files created in roHome", () => {
+  it("produce list/show match SQLite contract (JSON + human text + cross-project owner hint) with zero files created in roHome", async () => {
     // 1. produce list -p alpha / beta (JSON + human text)
     expect(json(cli("pg", ["produce", "list", "-p", "alpha", "--json"]))).toEqual(json(cli("sqlite", ["produce", "list", "-p", "alpha", "--json"])));
     expect(json(cli("pg", ["produce", "list", "-p", "beta", "--json"]))).toEqual(json(cli("sqlite", ["produce", "list", "-p", "beta", "--json"])));
@@ -141,11 +141,31 @@ describe.skipIf(!adminUrl)("B8 W1-P1 produce read-only CLI (official PG migratio
     expect(cli("pg", ["produce", "list", "-p", "old-arch", "--json"]).rc).toBe(1);
     expect(cli("pg", ["produce", "show", "nope", "-p", "alpha", "--json"]).rc).toBe(1);
 
-    // 4. Write surfaces remain refused rc2 and roHome remains completely untouched (zero SQLite / pg-binding.json)
+    // 4. outline/report stay refused rc2 (W1-P3: they still need the SQLite aggregate reads).
     expect(cli("pg", ["produce", "outline", "-p", "alpha", "--json"]).rc).toBe(2);
-    expect(cli("pg", ["produce", "section", "s1", "--body", "x", "-p", "alpha", "--json"]).rc).toBe(2);
     expect(cli("pg", ["produce", "report", "-p", "alpha", "--json"]).rc).toBe(2);
-    expect(cli("pg", ["produce", "export", "art-rep-1", "-p", "alpha", "--json"]).rc).toBe(2);
+    // roHome was never bound: read commands create nothing there.
+    expect(existsSync(roHome)).toBe(false);
+    // bindHome carries only the file written by `db bind-pg --read-only` itself.
+    expect(readdirSync(bindHome)).toEqual(["pg-binding.json"]);
+  });
+
+  it("newly allowed writes succeed on the bound PG workspace and read back through list/show (W1-P2)", () => {
+    // `--read-only` on bind-pg means the BIND step writes no business rows; it is not a write
+    // guard for later commands (docs/pg-compat.md, PG read-only binding entry).
+    const before = json(cli("pg", ["produce", "list", "-p", "alpha", "--json"])).length;
+    const s = json(cli("pg", ["produce", "section", "w1p2", "--body", "written on PG", "-p", "alpha", "--json"]));
+    expect(s).toMatchObject({ kind: "section", title: "w1p2", version: 1, content: "written on PG" });
+    expect(json(cli("pg", ["produce", "show", s.id, "-p", "alpha", "--json"]))).toMatchObject({ id: s.id, content: "written on PG" });
+    expect(json(cli("pg", ["produce", "list", "-p", "alpha", "--json"])).length).toBe(before + 1);
+    // Same title again bumps the version, read back through the PG projection.
+    const s2 = json(cli("pg", ["produce", "section", "w1p2", "--body", "revised", "-p", "alpha", "--json"]));
+    expect(s2.version).toBe(2);
+    expect(json(cli("pg", ["produce", "show", s2.id, "-p", "alpha", "--json"])).version).toBe(2);
+    // A write without a session is refused before touching the database.
+    const noSession = cli("pg", ["produce", "section", "x", "--body", "y", "-p", "alpha", "--json"], { YGL_SESSION: "" });
+    expect(noSession.rc, noSession.text).toBe(2);
+    expect(noSession.text).toContain("YGL_SESSION");
     expect(existsSync(roHome)).toBe(false);
   });
 });

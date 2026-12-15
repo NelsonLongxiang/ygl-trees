@@ -1,0 +1,233 @@
+/**
+ * Real PG acceptance for #176 W1-P2: produce writes on PG (section / spec / design / export).
+ * Supply B8_TEST_PG_ADMIN_URL to run. outline/report stay rc2 (W1-P3).
+ *
+ * One SQLite fixture is seeded, migrated with the official migrateToPg, and the same
+ * file is copied into the SQLite home: both backends then run the SAME write commands
+ * from the SAME starting state. Deterministic values are compared field by field;
+ * ids and timestamps that embed a clock are compared by shape, count and relation.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { DB } from "../../../core/database/src/db";
+import { migrateToPg } from "../src/pgsync";
+
+const ROOT = resolve(__dirname, "../../../..");
+const BIN = join(ROOT, "dist/bundle/bin.cjs");
+const adminUrl = process.env.B8_TEST_PG_ADMIN_URL || "";
+
+let dir = "", pgHome = "", sqHome = "", exportDir = "", target = "", dbName = "";
+let admin: any, client: any;
+let sqDbPath = "";
+
+const cleanEnv = () => {
+  const env = { ...process.env };
+  for (const key of ["YGL_DB_URL", "YGL_PG_URL", "YGL_PROJECT", "YGL_SESSION", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[key];
+  return env;
+};
+
+function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string, string> = {}) {
+  const r = spawnSync(process.execPath, [BIN, ...args], {
+    cwd: exportDir,
+    encoding: "utf8",
+    timeout: 20_000,
+    env: {
+      ...cleanEnv(),
+      YGL_HOME: backend === "pg" ? pgHome : sqHome,
+      ...(backend === "pg" ? { YGL_DB_URL: target } : {}),
+      YGL_SESSION: "b8-produce-w",
+      YGL_PROJECT: "alpha",
+      YGL_NO_UPDATE_CHECK: "1",
+      ...overrides,
+    },
+  });
+  return { rc: r.status ?? -1, out: r.stdout || "", err: r.stderr || "", text: (r.stdout || "") + (r.stderr || "") };
+}
+
+const json = (r: ReturnType<typeof cli>) => {
+  expect(r.rc, r.text).toBe(0);
+  // A usage error (e.g. a flag the parser did not see) yields the human channel; name it.
+  return JSON.parse(r.out.startsWith("{") ? r.out : (() => { throw new Error("expected --json output, got:\n" + r.text); })());
+};
+
+function seedFixture(db: DB) {
+  const t1 = "2026-11-01T10:00:00.000Z";
+  db.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES(?,?,?,?,?,?)", ["p-alpha", "alpha", "can PG write artifacts?", "active", t1, t1]);
+  db.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES(?,?,?,?,?,?)", ["p-beta", "beta", "other project", "active", t1, t1]);
+  db.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES(?,?,?,?,?,?)", ["p-arch", "old-arch", "frozen", "archived", t1, t1]);
+  // A pre-existing section v1 so a new same-title section must become v2, and a
+  // foreign artifact that export must refuse to hand out under project alpha.
+  db.run(
+    "INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,updated,meta) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    ["art-sec-v1", "p-alpha", "section", "架构背景", "markdown", "第一版正文", 1, t1, "", ""],
+  );
+  db.run(
+    "INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,updated,meta) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    ["art-beta-1", "p-beta", "section", "beta only", "markdown", "belongs to beta", 1, t1, "", ""],
+  );
+}
+
+/** Fields that do not embed a clock: the whole point of the write. */
+const DETERMINISTIC = ["project_id", "kind", "title", "format", "content", "version", "meta"];
+const clockFree = (a: any) => Object.fromEntries(DETERMINISTIC.map((k) => [k, a[k]]));
+
+describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)", () => {
+  beforeAll(async () => {
+    const { Client } = require("pg");
+    mkdirSync(join(ROOT, "tmp"), { recursive: true });
+    dir = mkdtempSync(join(ROOT, "tmp/b8-produce-w-"));
+    pgHome = join(dir, "pg-home"); mkdirSync(pgHome, { recursive: true });
+    sqHome = join(dir, "sq-home"); mkdirSync(sqHome, { recursive: true });
+    exportDir = join(dir, "exports"); mkdirSync(exportDir, { recursive: true });
+
+    dbName = "b8_prod_w_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    admin = new Client({ connectionString: adminUrl }); await admin.connect();
+    await admin.query('CREATE DATABASE "' + dbName + '"');
+    const u = new URL(adminUrl); u.pathname = "/" + dbName; target = u.toString();
+
+    const seedPath = join(dir, "seed.sqlite");
+    const seed = new DB(seedPath, { lock: false });
+    try { seedFixture(seed); await migrateToPg(seed, target); } finally { seed.close(); }
+    sqDbPath = join(sqHome, "ygl-trees.db");
+    copyFileSync(seedPath, sqDbPath);
+
+    client = new Client({ connectionString: target }); await client.connect();
+    // PG business writes require a writable backend_binding; one config write establishes it.
+    const bind = cli("pg", ["config", "set", "search.limit", "20", "--json"]);
+    expect(bind.rc, bind.text).toBe(0);
+  }, 60_000);
+
+  afterAll(async () => {
+    await client?.end();
+    if (admin) {
+      if (dbName) await admin.query('DROP DATABASE IF EXISTS "' + dbName + '" WITH (FORCE)');
+      await admin.end();
+    }
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  const pgArtifacts = async (pid = "p-alpha") =>
+    (await client.query("SELECT project_id,kind,title,format,content,version,meta FROM artifacts WHERE project_id=$1 ORDER BY created, id", [pid])).rows;
+  // shortId() salts every id with Date.now()+Math.random() by design, so an event id
+  // differs per invocation on purpose. Compare everything an event MEANS, and the id shape.
+  // entity_id is the artifact id, which is random per write; it is checked as a pointer, not compared.
+  const EVENT_MEANING = ["kind", "entity", "payload"];
+  const meaning = (rows: any[]) => rows.map((e) => Object.fromEntries(EVENT_MEANING.map((k) => [k, e[k]])));
+  const pgEvents = async (kind: string) =>
+    (await client.query("SELECT id,ts,kind,entity,entity_id,payload FROM events WHERE kind=$1 ORDER BY ts, id", [kind])).rows;
+  const sqArtifacts = (pid = "p-alpha") => {
+    const db = new DB(sqDbPath, { lock: false });
+    try {
+      return db.all("SELECT project_id,kind,title,format,content,version,meta FROM artifacts WHERE project_id=? ORDER BY created, id", [pid]) as any[];
+    } finally { db.close(); }
+  };
+  const sqEvents = (kind: string) => {
+    const db = new DB(sqDbPath, { lock: false });
+    try {
+      return db.all("SELECT id,ts,kind,entity,entity_id,payload FROM events WHERE kind=? ORDER BY ts, id", [kind]) as any[];
+    } finally { db.close(); }
+  };
+
+  it("produce section writes the same row and artifact.add event on both backends, and bumps the version", async () => {
+    const newId: Record<"pg" | "sqlite", string> = { pg: "", sqlite: "" };
+    for (const backend of ["pg", "sqlite"] as const) {
+      const r = json(cli(backend, ["produce", "section", "--json", "架构背景", "--body", "第二版正文：PG 与 SQLite 同写"]));
+      newId[backend] = r.id;
+      expect(r, backend).toMatchObject({ project_id: "p-alpha", kind: "section", title: "架构背景", format: "markdown", content: "第二版正文：PG 与 SQLite 同写", version: 2, meta: "" });
+      // shortId(["art", project, kind, title, ver], 10): a 10-hex digest, no literal prefix.
+      expect(r.id, backend).toMatch(/^[0-9a-f]{10}$/);
+      expect(typeof r.created, backend).toBe("string");
+    }
+    const pg = await pgArtifacts(), sq = sqArtifacts();
+    expect(pg.map(clockFree)).toEqual(sq.map(clockFree));
+    expect(pg.map(clockFree)).toEqual([
+      { project_id: "p-alpha", kind: "section", title: "架构背景", format: "markdown", content: "第一版正文", version: 1, meta: "" },
+      { project_id: "p-alpha", kind: "section", title: "架构背景", format: "markdown", content: "第二版正文：PG 与 SQLite 同写", version: 2, meta: "" },
+    ]);
+    // Same event on both backends in meaning, count and id shape.
+    const pa = await pgEvents("artifact.add"), sa = sqEvents("artifact.add");
+    expect(pa).toHaveLength(1); expect(sa).toHaveLength(1);
+    // The payload is identical; entity_id is the artifact id each backend generated for itself.
+    expect(pa[0]).toMatchObject({ kind: "artifact.add", entity: "artifact", payload: "section:架构背景 v2", entity_id: newId.pg });
+    expect(sa[0]).toMatchObject({ kind: "artifact.add", entity: "artifact", payload: "section:架构背景 v2", entity_id: newId.sqlite });
+    for (const e of [...pa, ...sa]) expect(e.id).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it("produce spec and design persist identical rows (design carries its design_type in meta)", async () => {
+    for (const backend of ["pg", "sqlite"] as const) {
+      json(cli(backend, ["produce", "spec", "--json", "检索契约", "--body", "## 需求\n两端一致"]));
+      const d = json(cli(backend, ["produce", "design", "--json", "写入方案", "--body", "## Context\n一个决定", "--design-type", "decision"]));
+      expect(d, backend).toMatchObject({ kind: "design", title: "写入方案", meta: JSON.stringify({ design_type: "decision" }) });
+    }
+    const pick = (rows: any[]) => rows.filter((r) => r.kind === "spec" || r.kind === "design").map(clockFree);
+    expect(pick(await pgArtifacts())).toEqual(pick(sqArtifacts()));
+    expect(pick(await pgArtifacts())).toHaveLength(2); // spec v1 + design v1; each backend writes its own store
+    expect(pick(sqArtifacts())).toHaveLength(2);
+    expect(pick(await pgArtifacts()).filter((r) => r.kind === "design").map((r) => r.meta)).toEqual([JSON.stringify({ design_type: "decision" })]);
+    expect(meaning(await pgEvents("artifact.add"))).toEqual(meaning(sqEvents("artifact.add")));
+    expect(await pgEvents("artifact.add")).toHaveLength(3); expect(sqEvents("artifact.add")).toHaveLength(3);
+    // Every artifact.add event points at an artifact row of this project.
+    for (const e of await pgEvents("artifact.add")) {
+      const row = await client.query("SELECT kind FROM artifacts WHERE id=$1 AND project_id=$2", [e.entity_id, "p-alpha"]);
+      expect(row.rowCount, e.entity_id).toBe(1);
+    }
+  });
+
+  it("produce export writes the same file bytes and the same artifact.export event", async () => {
+    for (const backend of ["pg", "sqlite"] as const) {
+      const r = json(cli(backend, ["produce", "export", "--json", "art-sec-v1", backend + "-out.md"]));
+      expect(r, backend).toMatchObject({ artifact_id: "art-sec-v1", path: backend + "-out.md", chars: "第一版正文".length });
+    }
+    for (const backend of ["pg", "sqlite"]) {
+      expect(readFileSync(join(exportDir, backend + "-out.md"), "utf8")).toBe("第一版正文");
+    }
+    expect(await pgEvents("artifact.export")).toMatchObject([{ entity: "artifact", entity_id: "art-sec-v1" }]);
+    expect(sqEvents("artifact.export")).toMatchObject([{ entity: "artifact", entity_id: "art-sec-v1" }]);
+    expect(meaning(await pgEvents("artifact.export"))).toEqual([{ kind: "artifact.export", entity: "artifact", payload: "pg-out.md" }]);
+    expect(meaning(sqEvents("artifact.export"))).toEqual([{ kind: "artifact.export", entity: "artifact", payload: "sqlite-out.md" }]);
+    for (const e of [...(await pgEvents("artifact.export")), ...sqEvents("artifact.export")]) expect(e.id).toMatch(/^[0-9a-f]{12}$/);
+    // export itself adds no artifact and its payload is the destination path, which differs per backend by design.
+    const pe = (await pgEvents("artifact.export")).map((e) => e.payload), se = sqEvents("artifact.export").map((e) => e.payload);
+    expect(pe).toEqual(["pg-out.md"]); expect(se).toEqual(["sqlite-out.md"]);
+  });
+
+  it("keeps project isolation and refuses what SQLite refuses, writing nothing", async () => {
+    const before = (await client.query("SELECT (SELECT COUNT(*)::int AS n FROM artifacts) AS artifacts, (SELECT COUNT(*)::int AS n FROM events) AS events")).rows[0];
+    // Another project's artifact is "not found" under alpha on both backends (owner hint), rc 1.
+    for (const backend of ["pg", "sqlite"] as const) {
+      const r = cli(backend, ["produce", "export", "art-beta-1", "x.md", "--json"]);
+      expect(r.rc, backend + " " + r.text).toBe(1);
+      expect(JSON.parse(r.out).error, backend).toContain("artifact not found: art-beta-1");
+      expect(JSON.parse(r.out).error, backend).toContain("beta");
+    }
+    // Usage refusals are decided before any write: missing body, bad design type, --design-type on spec.
+    for (const backend of ["pg", "sqlite"] as const) {
+      expect(cli(backend, ["produce", "section", "t"]).rc, backend).toBe(2);
+      expect(cli(backend, ["produce", "spec", "t", "--design-type", "arch", "--body", "b"]).rc, backend).toBe(2);
+      expect(cli(backend, ["produce", "design", "t", "--body", "b", "--design-type", "nope"]).rc, backend).toBe(2);
+      expect(cli(backend, ["produce", "export"]).rc, backend).toBe(2);
+    }
+    // An archived project is refused on both (the produce router gate), rc 1.
+    for (const backend of ["pg", "sqlite"] as const) {
+      const r = cli(backend, ["produce", "section", "frozen", "--body", "x"], { YGL_PROJECT: "old-arch" });
+      expect(r.rc, backend + " " + r.text).toBe(1);
+    }
+    expect(cli("pg", ["produce", "export", "art-beta-1", "leak.md"]).rc).toBe(1);
+    expect(existsSync(join(exportDir, "leak.md"))).toBe(false);
+    const after = (await client.query("SELECT (SELECT COUNT(*)::int AS n FROM artifacts) AS artifacts, (SELECT COUNT(*)::int AS n FROM events) AS events")).rows[0];
+    expect(after).toEqual(before);
+    expect(existsSync(join(exportDir, "x.md"))).toBe(false);
+  });
+
+  it("outline and report are still refused on PG with the named rc2 refusal and no SQLite fallback", () => {
+    const r = cli("pg", ["produce", "outline", "--json"]);
+    expect(r.rc, r.text).toBe(2);
+    expect(r.text).toContain("SQLite workspace face");
+    expect(r.text).toContain("produce list/show/section/spec/design/export");
+    expect(cli("pg", ["produce", "report", "--json"]).rc).toBe(2);
+    // No SQLite file appeared in the PG home (no silent fallback).
+    expect(readdirSync(pgHome).filter((f) => f.endsWith(".db"))).toEqual([]);
+  });
+});
