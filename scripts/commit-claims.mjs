@@ -176,8 +176,9 @@ for (const rev of revs) {
     const cleaned = m[1].replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\/+$/, "");
     if (cleaned) readsDeclared.push(cleaned);
   }
-  const stat = git(["show", "--format=", "--name-only", rev]);
-  const changed = stat.split("\n").filter(Boolean);
+  // List a rename as a deletion and an addition so both paths are available for claim matching.
+  const stat = git(["show", "--format=", "--name-only", "--no-renames", "-z", rev]);
+  const changed = stat.split("\0").filter(Boolean);
   // 路径样 token：反引号内含 / 的串、裸含 / 且不带空格的词、<path> 形
   const tokens = new Set();
   for (const m of msg.matchAll(/`([^`\n]+)`/g)) {

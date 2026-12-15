@@ -89,6 +89,38 @@ describe("#96 G4 commit-claims", () => {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
+  it("G4 counts both paths of a rename and still rejects an unrelated claimed path", () => {
+    const scratch = join(REPO, "tmp");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "ygl-g4-rename-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+      git("init", "-q");
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "t");
+      git("config", "diff.renames", "true");
+      mkdirSync(join(root, "docs/reviews/archive"), { recursive: true });
+      writeFileSync(join(root, "docs/reviews/a.md"), "original\n");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      git("mv", "docs/reviews/a.md", "docs/reviews/archive/a.md");
+      const claim = "docs: move docs/reviews/a.md to docs/reviews/archive/a.md";
+      git("commit", "-qm", claim);
+      const renamed = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(renamed.status, renamed.stdout).toBe(0);
+      expect(JSON.parse(renamed.stdout)).toMatchObject({ ok: true, commits: 1, misses: [], exempted: [] });
+
+      git("commit", "--amend", "-qm", claim + " and update docs/reviews/missing.md");
+      const missing = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(missing.status, missing.stdout).toBe(1);
+      expect(JSON.parse(missing.stdout).misses).toEqual([
+        expect.objectContaining({ path: "docs/reviews/missing.md" }),
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
   it("G4 CLI parser: supports flag ordering, repeatable --allow, strict prefix boundary, and rc2 usage guards", () => {
     const root = mkdtempSync(join(tmpdir(), "ygl-g4-cli-"));
     try {

@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "9adacdfc6cac73a1d73e75ec64de8b7d5e80525a37a198869b70e0383d23e905",
+      "sha256": "db03ba6c5b73a906709cf331f33cc3418093f06e799e28ca8ac200bd5195e0fb",
       "role": "gate"
     },
     {
@@ -1939,6 +1939,14 @@
       "reason": "#176 W2-S3: PG init refusal check now asserts masked rc1 contract",
       "actor": "446ce672",
       "at": "2026-12-11T16:06:34.457Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "9adacdfc6cac73a1d73e75ec64de8b7d5e80525a37a198869b70e0383d23e905",
+      "new_sha256": "db03ba6c5b73a906709cf331f33cc3418093f06e799e28ca8ac200bd5195e0fb",
+      "reason": "#96 G4 match both paths of a rename",
+      "actor": "maintainer-agent",
+      "at": "2026-12-15T02:09:08.639Z"
     }
   ],
   "kind": "engine",
