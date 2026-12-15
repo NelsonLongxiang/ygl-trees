@@ -4,7 +4,7 @@
  * Two layers, because the verdict comes from a decision model the CLI loads from
  * the environment:
  *  - through the real CLI with no model configured: the command is past the PG gate,
- *    reads split by backend, its JSON has the SQLite shape, and nothing is written;
+ *    returns the same JSON on both backends and leaves claim evaluation state untouched;
  *  - in-process with a stubbed `ops.evalClaim` against the same PG target: a
  *    successful verdict lands as one `claim.eval` audit row, and `claim calibration`
  *    (the consumer that already runs on PG) reads the same verdict from both backends.
@@ -35,7 +35,7 @@ function cli(args: string[], overrides: Record<string, string> = {}) {
   const withPg = target && overrides.YGL_DB_URL !== "";
   const r = spawnSync(process.execPath, [BIN, ...args], {
     cwd: ROOT, encoding: "utf8", timeout: 20000,
-    env: { ...cleanEnv(), YGL_HOME: home, YGL_NO_UPDATE_CHECK: "1", ...(withPg ? { YGL_DB_URL: target } : {}), ...overrides },
+    env: { ...cleanEnv(), YGL_HOME: home, YGL_NO_UPDATE_CHECK: "1", YGL_EVAL_OFFLINE: "1", ...(withPg ? { YGL_DB_URL: target } : {}), ...overrides },
   });
   return { rc: r.status, out: r.stdout || "", err: r.stderr || "", text: (r.stdout || "") + (r.stderr || "") };
 }
@@ -103,23 +103,32 @@ describe.skipIf(!adminUrl)("B8 #176 W1 claim evaluate on PG (official migration)
   // Built per call: sqHome is assigned in beforeAll, after the describe body runs.
   const sqOpts = () => ({ YGL_DB_URL: "", YGL_HOME: sqHome, YGL_PROJECT: "evalp" });
 
-  it("is past the PG gate and returns the SQLite JSON shape with the evidence it read from PG", () => {
-    const outR = cli(["research", "claim", "evaluate", "c_eval", "--json"], PG);
-    const sqR = cli(["research", "claim", "evaluate", "c_eval", "--json"], sqOpts());
-    const out = json(outR);
-    const sq = json(sqR);
-    expect(out).toMatchObject({
+  it("returns identical offline evaluation receipts without changing business state", async () => {
+    const sqliteState = () => {
+      const db = new DB(join(sqHome, "ygl-trees.db"), { lock: false });
+      try {
+        return {
+          claims: db.all("SELECT * FROM claims ORDER BY id"),
+          evidence: db.all("SELECT * FROM evidence ORDER BY id"),
+          links: db.all("SELECT * FROM claim_evidence ORDER BY claim_id, evidence_id"),
+          evaluationEvents: db.all("SELECT * FROM events WHERE kind='claim.eval' ORDER BY id"),
+        };
+      } finally { db.close(); }
+    };
+    const beforePg = await state();
+    const beforeSqlite = sqliteState();
+    const args = ["research", "claim", "evaluate", "c_eval", "--json"];
+    const pg = json(cli(args, PG));
+    const sqlite = json(cli(args, sqOpts()));
+    expect(pg).toEqual(sqlite);
+    expect(pg).toEqual({
       claim_id: "c_eval", claim_text: "invoice totals reconcile with the ledger",
       current_status: "unverified", current_confidence: "0.7", evidence_count: 1,
+      model_confidence: null, model_label: "uncertain",
+      reasoning: "决策模型不可用，使用手动置信度",
     });
-    // No model configured on either side: both answer offline, with the same fields.
-    expect(Object.keys(out).sort()).toEqual(Object.keys(sq).sort());
-    for (const key of ["claim_id", "claim_text", "current_status", "current_confidence", "model_confidence", "evidence_count"]) expect(out[key]).toEqual(sq[key]);
-    // Registered in docs/pg-compat-drift.md #13: PG skips the SQLite Cordis boot, so
-    // without a model it reports its offline fallback label instead of OpsService's.
-    expect(out.model_label).toBe("离线");
-    expect(sq.model_label).toBe("uncertain");
-    expect(out.model_confidence).toBeNull();
+    expect(await state()).toEqual(beforePg);
+    expect(sqliteState()).toEqual(beforeSqlite);
   });
 
   it("writes nothing when no verdict was produced (no model), and nothing for a foreign or missing claim", async () => {

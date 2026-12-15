@@ -10,6 +10,7 @@
  * @module @ygl/ops/eval-enhance
  */
 import { evalToken, evalBoolean, evalScore } from "../../../techtree/eval/src/eval";
+import { unavailableClaimEvaluation } from "../../../research/pipeline/src/claim-eval-result";
 
 // ================================================================
 // R15.1 — semantic search re-ranking
@@ -99,14 +100,7 @@ export async function evaluateClaimConfidence(
   token?: string
 ): Promise<ClaimEvalResult> {
   const t = token !== undefined ? token : evalToken();
-  if (!t) {
-    return {
-      ok: false,
-      confidence_score: null,
-      confidence_label: "uncertain",
-      reasoning: "决策模型不可用（未配置 AI_GATEWAY_API_KEY）——回退手动置信度",
-    };
-  }
+  if (!t) return unavailableClaimEvaluation();
 
   const evidenceSummary = ctx.evidence
     .map((e, i) => `[${i + 1}] ${e.stance}: "${e.quote.slice(0, 150)}"${e.source_title ? ` (来源: ${e.source_title})` : ""}`)
