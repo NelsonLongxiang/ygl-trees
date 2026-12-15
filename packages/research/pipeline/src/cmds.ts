@@ -19,6 +19,7 @@ import { configGet, configGetNumber } from "../../../core/database/src/config";
 // direct-032bf3b4 (require-in-catch silently dies under ESM hosts).
 import { emitEvent } from "../../../core/text/src/eventbus";
 import { Claim, Evidence, Query, Source } from "./entities";
+import { unavailableClaimEvaluation } from "./claim-eval-result";
 
 // #83（评审席 direct-f5453873 裁点）：research source/claim add --batch <file.jsonl>。
 // 整批拒——先行全量校验（坏行点名行号+字段，rc2，零写入），通过后在**单个**事务内落库；
@@ -1264,7 +1265,7 @@ if (subAction === "show") {
             claim_status: claim.status,
             evidence: evidenceRows.map((e: any) => ({ quote: e.quote, stance: e.stance, source_title: e.source_title })),
           })
-        : { ok: false, confidence_score: null, confidence_label: "离线", reasoning: "eval service unavailable (ops plugin not loaded)" };
+        : unavailableClaimEvaluation();
       // 0.84.0：判定落账——手动评估也写 claim.eval 事件，校准预测（模型 vs 人工）
       // 需要完整历史，否则每次判定蒸发在 stdout 里。
       if (result.ok) {
