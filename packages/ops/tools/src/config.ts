@@ -44,8 +44,8 @@ export function redactSecretEvents(db: DB): number {
 }
 
 // Rows leaving the workspace: secret config dropped (migrate keeps it), events redacted.
-export function exportableRows(db: DB, table: string, keepSecretConfig = false): any[] {
-  const rows = db.all(`SELECT * FROM ${table}`) as any[];
+export function exportableRows(db: DB, table: string, keepSecretConfig = false, options?: { safeIntegers?: boolean }): any[] {
+  const rows = db.all(`SELECT * FROM ${table}`, [], options);
   if (table === "config" && !keepSecretConfig) return rows.filter((r) => !isSecretKey(String(r.key)));
   if (table === "events") {
     return rows.map((r) => (r.kind === "config.set" && isSecretKey(String(r.entity_id)) && r.payload !== REDACTED

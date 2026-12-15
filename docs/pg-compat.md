@@ -68,6 +68,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 - `db migrate pg` 使用 `YGL_PG_URL` 选择目标。迁移期间在源 SQLite 保持写事务，等 PG 确认提交后才落盘只读标记。JSON 成功回执包含 `source_archived: true`。新 CLI 工作区连接拒绝打开归档，已有连接的常规表写入也会失败。可用 SQLite 客户端只读查阅原文件，标记随文件复制保留。需要把某个副本恢复为 SQLite 工作区时，先将它放到独立的 `YGL_HOME`，执行 `ygl-trees db unarchive`，再用该目录运行普通命令。该命令只移除所选副本的标记和写保护，不改 PG，也不会自动解除其他副本的归档。
 - PG 的 DDL、数据与计数校验在同一事务。PG 失败时回滚暂存的源库归档操作。两个数据库各自提交。若 PG 已提交但源归档未确认，先停止源库写入并检查两库，再决定如何继续。
 - **安全门**：目标非空（我们的表里有数据）默认拒绝并提示 `--fresh`（drop 重建）或改用 `db sync pg`
+- **整数保真**：SQLite → PG 的复制按精确整数读取，目标 `bigint` 列保留有符号 64 位值。迁移提交前按十进制文本核对整数列，避免 JavaScript 安全整数范围之外的舍入。
 - **防漂移守卫**：手写全量 DDL 与源库 `PRAGMA table_info` 列集逐一比对，不一致即中止——手写 DDL 腐化在迁移期暴露而不是静默错库
 - **检索就绪**：5 张可检索基表同样带 ngram + tsvector('simple') + GIN
 - **实测**（docker postgres:16）：demo 库 24 表迁移，FK 25 / UNIQUE 60 约束落库且**活体验证**（插入重复 content_hash → 23505；孤儿 FK → 23503）；20 张统计表计数严格对齐；中文 tsv 检索命中与 SQLite 一致

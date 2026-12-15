@@ -14,8 +14,15 @@ const NativeDatabase = require("better-sqlite3");
 let home: string;
 let file: string;
 
-function cli(args: string[], migrationUrl = "") {
-  const env = { ...process.env, YGL_HOME: home, YGL_SESSION: "w2s5", YGL_DB_URL: "", YGL_PG_URL: migrationUrl, YGL_NO_UPDATE_CHECK: "1" };
+function cli(args: string[], migrationUrl = "", pgHome?: string) {
+  const env = {
+    ...process.env,
+    YGL_HOME: pgHome ?? home,
+    YGL_SESSION: "w2s5",
+    YGL_DB_URL: pgHome ? migrationUrl : "",
+    YGL_PG_URL: pgHome ? "" : migrationUrl,
+    YGL_NO_UPDATE_CHECK: "1",
+  };
   const result = spawnSync(process.execPath, [bin, ...args, "--json"], { cwd: root, env, encoding: "utf8", timeout: 90_000 });
   if (result.error) throw result.error;
   return { rc: result.status, data: JSON.parse(result.stdout), output: result.stdout + result.stderr };
@@ -121,31 +128,87 @@ describe.skipIf(!adminUrl)("real PG migration and source archive", () => {
     finally { untouched.close(); }
   });
 
-  it("refuses to archive when a row value changed during copy although counts match", async () => {
+  it("round-trips integer sequences, boolean flags and offset timestamps through a PG snapshot", async () => {
+    const timestamp = "2026-12-13T23:59:59.987654+05:30";
+    const events = [
+      { id: "hi", seq: "9223372036854775807", ts: timestamp },
+      { id: "lo", seq: "-9223372036854775808", ts: timestamp },
+      { id: "nil", seq: null, ts: timestamp },
+      { id: "odd", seq: "9007199254740993", ts: timestamp },
+    ];
+    const jobs = [
+      { id: "disabled", enabled: 0, created: timestamp },
+      { id: "enabled", enabled: 1, created: timestamp },
+    ];
+    const sqliteEvents = events.map(row => ({ ...row, seq_type: row.seq === null ? "null" : "integer", ts_type: "text" }));
+    const typedJobs = jobs.map(row => ({ ...row, flag_type: "integer", created_type: "text" }));
+    const expectSqliteRows = (db: any) => {
+      expect(db.prepare(`SELECT id, CAST(seq AS TEXT) AS seq, ts, typeof(seq) AS seq_type, typeof(ts) AS ts_type
+        FROM events WHERE kind='int64-fixture' ORDER BY id`).all()).toEqual(sqliteEvents);
+      expect(db.prepare(`SELECT id, enabled, created, typeof(enabled) AS flag_type, typeof(created) AS created_type
+        FROM jobs ORDER BY id`).all()).toEqual(typedJobs);
+    };
     const before = new NativeDatabase(file);
-    before.defaultSafeIntegers(true);
     try {
-      before.prepare("INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload) VALUES(?,?,?,?,?,?,?)").run(
-        "large-seq", new Date().toISOString(), "w2s5", "custom", "fixture", "large-seq", "before-archive",
-      );
-      before.prepare("UPDATE events SET seq=9007199254740993 WHERE id=?").run("large-seq");
-      expect(before.prepare("SELECT seq FROM events WHERE id=?").pluck().get("large-seq")).toBe(BigInt(2) ** BigInt(53) + BigInt(1));
+      const insertEvent = before.prepare("INSERT INTO events(id, ts, kind, seq) VALUES (?, ?, 'int64-fixture', CAST(? AS INTEGER))");
+      for (const { id, seq, ts } of events) insertEvent.run(id, ts, seq);
+      // SQLite assigns a sequence on insert when it is missing, so seed the legacy NULL explicitly.
+      before.prepare("UPDATE events SET seq=NULL WHERE id='nil'").run();
+      const insertJob = before.prepare("INSERT INTO jobs(id, title, command, enabled, created) VALUES (?, 'fixture', 'fixture', ?, ?)");
+      for (const { id, enabled, created } of jobs) insertJob.run(id, enabled, created);
+      expectSqliteRows(before);
     } finally { before.close(); }
-    const result = cli(["db", "migrate", "pg"], targetUrl);
-    expect(result.rc).toBe(1);
-    expect(result.data.error).toContain("Migration row values differ from the SQLite source (table events)");
-    expect(result.data.error).toContain("SQLite archive not published");
-    expect(result.output).not.toContain(dbName);
+
+    const migration = cli(["db", "migrate", "pg"], targetUrl);
+    expect(migration.rc, migration.output).toBe(0);
+    expect(migration.data.source_archived).toBe(true);
     const source = new NativeDatabase(file, { readonly: true });
     try {
-        expect(source.prepare("SELECT CAST(seq AS TEXT) FROM events WHERE id=?").pluck().get("large-seq")).toBe("9007199254740993");
-      expect(archiveState(source)).toEqual({ marker: undefined, guards: 0 });
+      expectSqliteRows(source);
+      expect(archiveState(source).marker).toEqual(expect.any(String));
     } finally { source.close(); }
-    expect(cli(["project", "new", "after-value-mismatch"]).rc).toBe(0);
+
     const pg = new Client({ connectionString: targetUrl });
     try {
       await pg.connect();
-      expect((await pg.query("SELECT to_regclass('public.events') AS events")).rows).toEqual([{ events: null }]);
+      const pgEvents = await pg.query(`SELECT id, seq::text AS seq, ts, pg_typeof(seq)::text AS seq_type, pg_typeof(ts)::text AS ts_type
+        FROM events WHERE kind='int64-fixture' ORDER BY id`);
+      expect(pgEvents.rows).toEqual(events.map(row => ({ ...row, seq_type: "bigint", ts_type: "text" })));
+      const pgJobs = await pg.query(`SELECT id, enabled, created, pg_typeof(enabled)::text AS flag_type, pg_typeof(created)::text AS created_type
+        FROM jobs ORDER BY id`);
+      expect(pgJobs.rows).toEqual(typedJobs);
+    } finally { await pg.end(); }
+
+    const pgHome = mkdtempSync(join(home, "pg-home-"));
+    const snapshotFile = join(pgHome, "round-trip.sqlite");
+    const snapshot = cli(["db", "snapshot", "--out", snapshotFile], targetUrl, pgHome);
+    expect(snapshot.rc, snapshot.output).toBe(0);
+    expect(snapshot.data.source.kind).toBe("pg-workspace");
+    const restored = new NativeDatabase(snapshotFile, { readonly: true });
+    try { expectSqliteRows(restored); }
+    finally { restored.close(); }
+  });
+
+  it("preserves historical run generations in the refreshable PG mirror", async () => {
+    const generation = "9223372036854775807";
+    const source = new NativeDatabase(file);
+    try {
+      source.exec(`
+        INSERT INTO verifier_instances(id,identity_sha256,pack,pack_version,binding,owner,created,updated)
+        VALUES ('instance','fixture-hash','fixture','1','{}','fixture','2026-01-01','2026-01-01');
+      `);
+      source.prepare(`
+        INSERT INTO verifier_runs(id,instance_id,verdict,judged_at,created,lease_generation)
+        VALUES ('run','instance','PASS','2026-01-01','2026-01-01',CAST(? AS INTEGER));
+      `).run(generation);
+      expect(source.prepare("SELECT CAST(lease_generation AS TEXT) FROM verifier_runs WHERE id='run'").pluck().get()).toBe(generation);
+    } finally { source.close(); }
+    const result = cli(["db", "sync", "pg", "--tables", "verifier_instances,verifier_runs,schema_migrations"], targetUrl);
+    expect(result.rc, result.output).toBe(0);
+    const pg = new Client({ connectionString: targetUrl });
+    try {
+      await pg.connect();
+      expect((await pg.query("SELECT lease_generation::text AS generation FROM verifier_runs WHERE id='run'")).rows).toEqual([{ generation }]);
     } finally { await pg.end(); }
   });
 
