@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "2d07e7b38136428d1f0a79ff377f45ee57765ad541550d7b50d6b78dec9b66bb",
+      "sha256": "c2622ac8c1308ccd5cd9ba85be27f02fcc19b81689e6bc9e106b7ee0fb040abe",
       "role": "gate"
     },
     {
@@ -2027,6 +2027,14 @@
       "reason": "#176 W6: state the ruled PG-side unit coverage (B8 real-PG specs, zero skipped) in the matrix header",
       "actor": "SupperAgent infrastructure",
       "at": "2026-12-15T16:36:08.763Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "2d07e7b38136428d1f0a79ff377f45ee57765ad541550d7b50d6b78dec9b66bb",
+      "new_sha256": "c2622ac8c1308ccd5cd9ba85be27f02fcc19b81689e6bc9e106b7ee0fb040abe",
+      "reason": "PR #499 review: document the actual matrix steps and separate README verification",
+      "actor": "t",
+      "at": "2026-12-15T18:22:54.695Z"
     }
   ],
   "kind": "engine",

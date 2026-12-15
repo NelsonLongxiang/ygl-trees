@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * B6 双后端门禁矩阵 — SQLite 与 PG 两端跑同一组门禁，**两后端全绿才发版**。
+ * B6 双后端门禁矩阵 — 发版要求 SQLite 与 PG 各自的门禁步骤全部通过。
  *
  * 设计（PG 方案 §5 B6 / 护栏①）：
- * - **SQLite 腿**：unit + demo + contract-audit + **self-check 全链**（readme-verify 不在矩阵里，
- *   它由 scripts/test-full.sh 紧跟 unit 报告跑；此前此处写「含 readme-verify」与实现不符）
- * - **PG 腿**：pg-stats + contract-audit + self-check（YGL_DB_URL 指向真库；contract 走 SQLite 面）。
+ * - **SQLite 腿**：unit → contract-audit → demo → self-check-init → sqlite-stats → self-check。
+ *   readme:verify 在独立的 scripts/test-full.sh 测试链中复用 unit 的 JSON 报告。
+ * - **PG 腿**：pg-stats → contract-audit → self-check → drift-registry（当前为 process.exit(0) 占位）。
+ *   pg-stats 与 self-check 使用真实 PG 工作区，contract-audit 使用 SQLite。
  *   **PG 侧 unit 覆盖 = B8 真库 spec 全跑且零跳过**（#176 W6① 裁定口径）：由 G7 前置的
- *   `--b8-pg-only` 承担——它跑 pgSpecs() 自动发现的全部 B8 真 PG spec、零跳过、单独出报告，
- *   并在 scripts/pg-gate.sh 里显式 unset B8_TEST_PG_ADMIN_URL（matrix must not rerun the same suite）。
+ *   `--b8-pg-only` 执行 pgSpecs() 自动发现的全部 B8 真 PG spec，并单独出报告。
+ *   scripts/pg-gate.sh 在严格矩阵前清除 B8_TEST_PG_ADMIN_URL，避免重复执行 B8。
  *   全量 unit 不在矩阵里对着 PG 整体重跑：见 #176 上 2026-12-15 的实测，给全量 unit 注入业务
  *   YGL_DB_URL 会让 79 个与该目标无关的 spec 文件失败（它们各自期望一个已初始化的工作区）。
  * - **fail-closed**：`--strict`（发版路径）要求两腿都绿；PG 未配置时 PG 腿
