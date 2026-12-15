@@ -216,7 +216,8 @@ export class AsyncResearchStore {
     const raw = includeRetired ? limit : limit + retired.size;
     let rows = tokens.length ? await this.aggregateTsv(
       "skills", "skills s ON s.id=f.id", "s.enabled=1", [], "s.name", tokens, raw,
-      (r) => ({ id: r.id, name: r.__name, description: r.__description, version: r.__version, hits: 0 }),
+      // Same projection as the SQLite skillMatch face; the hit count is `matched`.
+      (r) => ({ id: r.id, name: r.__name, description: r.__description, version: r.__version }),
     ) : [];
     if (!rows.length) {
       // Match the SQLite LIKE fallback: fold ASCII case and treat backslash literally.

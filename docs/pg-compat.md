@@ -117,7 +117,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 项目解析只读优先级：显式 `-p/--project` → `YGL_PROJECT` → 当前 session 选择 → 唯一项目；多项目无选择 rc2，指定不存在项目 rc1。不会读取全局最近项目作 fallback。读命令不写选择或文件；`project use` 仅更新本 session 并发事件，返回替换前 prior，archived 拒选，`--global` 拒绝。
 
-`agent match` 在 PG 上复用 `skill match` 的全文检索和目标校验，与 SQLite 共用输出格式和 `--all` 退役提示。无检索词项或全文索引未命中时，按技能名或描述做 `LIKE` 回落。PG 的排序使用 `ts_rank_cd`，SQLite 使用 BM25，等分结果的顺序可能不同。PG 匹配保持只读。
+`agent match` 在 PG 上复用 `skill match` 的全文检索和目标校验，与 SQLite 共用输出格式和 `--all` 退役提示。无检索词项或全文索引未命中时，按技能名或描述做 `LIKE` 回落。PG 的排序使用 `ts_rank_cd`，SQLite 使用 BM25，等分结果的顺序可能不同（[漂移登记 #11](pg-compat-drift.md)）。输出字段与 SQLite 相同，命中数见 `matched`。PG 匹配保持只读。
 
 `agent brief` 复用仪表盘的 PG 只读快照和 SQLite 的项目解析、输出格式。PG 的 JSON `db` 字段为 `null`。CLI 与 MCP 均可传入项目，读取不更新绑定文件或选择。
 
@@ -158,7 +158,7 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | `node cond add/rm/list`、`node cond --due [--days N]`、`unlock/lock/can/ready/path/parents/children/ancestors/descendants` | 已接入；含 `ready --all` 与只读跨树 `node cond --due [--days N]`（W1-T6，按 `t.name COLLATE "C", n.key COLLATE "C", nc.id` 排序，不落 `pg-binding.json`）。`node --eval`（含 `node cond --due --eval`）仍依赖 SQLite 模型配置，返回 rc2。 |
 | `node export` | 已接入（[W1-T4a](https://github.com/NelsonLongxiang/ygl-trees/pull/337)）；PG 在单个 `REPEATABLE READ READ ONLY` 事务快照内只读解析选择并导出，不写库；导出数组按契约显式排序，`--out` 原子落盘；真 PG 对照用例见 [B8 node export 测试](../packages/ops/tools/tests/b8-pg-node-export.spec.ts)（离线单测不代替真 PG 验收）。 |
 | `node import` | 已接入（W1-T4b）；单事务锁树、写 `ngram`、环检与原子选择。 |
-| `node search` | 已接入（W4）：`nodes.ngram_tsv`（官方迁移生成列）逐 token `ts_rank_cd` 查询，命中集合、每行 `matched`/`title_matched`、层序（hits → boost）及 `{key,name,tier,matched,title_matched}` 投影与 SQLite 一致；`matched` 与 `title_matched` 均相同的并列行，先后可能不同（SQLite 按 `bm25` 升序、PG 按 `ts_rank_cd` 降序，见 [漂移登记 #11](pg-compat-drift.md)）；只读，不写派生计数。 |
+| `node search` | 已接入（W4）：`nodes.ngram_tsv`（官方迁移生成列）逐 token `ts_rank_cd` 查询，命中集合、每行 `matched`/`title_matched`、层序（hits → boost）及 `{key,name,tier,matched,title_matched}` 投影与 SQLite 一致；`matched` 与 `title_matched` 均相同的并列行，先后可能不同（SQLite 按 `bm25` 升序、PG 按 `ts_rank_cd` 降序，见 [漂移登记 #11](pg-compat-drift.md)）；只读，不写派生计数。三条检索命令在中、英、复合词九格上的真 PG 双端对照见 [W4 黄金对照](../packages/ops/tools/tests/b8-pg-w4-golden.spec.ts)：比较召回集合及 CLI 输出。知识笔记比较 `score`，节点与技能比较 `matched` 和 `title_matched`。同一梯队内的先后可不同。 |
 | `node timeline` | 已接入（W1-T5）；按 `ts DESC, seq DESC NULLS LAST, id DESC` 只读投影当前树节点事件，不写库。 |
 
 拒绝不会回落到 SQLite。`node search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。
