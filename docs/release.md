@@ -67,7 +67,7 @@ G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为
 - [ ] **G2**：任何快审/双审盖章前**读完整 diff**——按 grep 过滤过的行不算读过（PR#140 事故）。用 `node scripts/full-diff-gate.mjs <base>..<head> --reviewer <席位> --record <receipt.json>` 产出逐文件完整补丁哈希回执，复核走 `node scripts/full-diff-gate.mjs --verify <receipt.json> --head <head> --require-reviewer`（防陈旧头、防手改回执：漏文件、截断 hunk、陈旧 head、篡改摘要均判红）。
 - [ ] **G3**：工具/MCP 类判据必须有**一次真实往返**——`tools/list` 里出现不算证明。登记表 `docs/reviews/real-calls.md`（判据/工具/往返/rc/反证 五件齐），`node scripts/real-calls.mjs --check` 判红空证。
 - [ ] **G4**：`node scripts/commit-claims.mjs <发版区间>` ——提交说明声称的路径逐条对 `--stat`，声称了却不在 diff = 红。
-      豁免面：message 里 `reads:<path>` 行显式声明只读不称；跑批 `--allow p1,p2`（须在发布记录注明理由）。
+      提交说明用 `reads:<path>` 声明只读引用。核实历史引用后，可重复传 `--allow-at <完整提交 SHA>:<仓内路径>`，每条只匹配该提交中的确切路径，并在发布记录注明理由。`--json` 或 `--record` 会列出传入的 `allow_at` 和用到的 `exempted`。原 `--allow p1,p2` 作用于整个区间。
       本批示例（6e5d84e..830db22）：`--allow skills/ygl-trees-research,scripts/dual-backend-matrix.mjs`（前者为文档引述、后者为被读对象的引用，非改动声称）。
 - [ ] **G5**：`node scripts/mutation-pins.mjs --json --record <receipt.json>`（或 `pnpm gate:g5 --json --record <receipt.json>`）——按 `docs/reviews/mutation-pins.md` 登记表逐项校验关键断言（钉 1–4 共 5 条内置变异）：基线绿、变异必红（KILLED）、原字节恢复，并原子落盘 `ygl.g5.mutation-pins.v1` 回执（含 `head_sha`/`worktree_dirty`/`pins_sha256`；参数校验通过后先作废同路径旧回执，通过、失败、异常与信号中断均落盘；用法错误 `rc=2` 不落盘，归档须兼核退出码与回执；发版回执要求干净工作树 `worktree_dirty: false`，脏工作树带 `--record` 判 `ok: false` 返 `rc=1`）。
 - [ ] **G6**：`node scripts/ratchet.mjs --json`（随 `pnpm test` 执行）——度量只降不升；重锁基线须带 `--write --reason "<裁定号>: <归因>"` 落盘 `_attribution`（缺或格式不符即 rc=2）。
