@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "c2622ac8c1308ccd5cd9ba85be27f02fcc19b81689e6bc9e106b7ee0fb040abe",
+      "sha256": "aaf7d0dee482a132ed7d22ea4f2b2e64834db46fdf729b2bc1872ab70ae43653",
       "role": "gate"
     },
     {
@@ -2035,6 +2035,14 @@
       "reason": "PR #499 review: document the actual matrix steps and separate README verification",
       "actor": "t",
       "at": "2026-12-15T18:22:54.695Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "c2622ac8c1308ccd5cd9ba85be27f02fcc19b81689e6bc9e106b7ee0fb040abe",
+      "new_sha256": "aaf7d0dee482a132ed7d22ea4f2b2e64834db46fdf729b2bc1872ab70ae43653",
+      "reason": "PR #499 re-review clarifies the self-check corpus uses temporary SQLite",
+      "actor": "t",
+      "at": "2026-12-15T18:39:57.731Z"
     }
   ],
   "kind": "engine",

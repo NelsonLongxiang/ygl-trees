@@ -6,7 +6,8 @@
  * - **SQLite 腿**：unit → contract-audit → demo → self-check-init → sqlite-stats → self-check。
  *   readme:verify 在独立的 scripts/test-full.sh 测试链中复用 unit 的 JSON 报告。
  * - **PG 腿**：pg-stats → contract-audit → self-check → drift-registry（当前为 process.exit(0) 占位）。
- *   pg-stats 与 self-check 使用真实 PG 工作区，contract-audit 使用 SQLite。
+ *   pg-stats 直连真实 PG，contract-audit 使用 SQLite，
+ *   self-check 在 PG 环境下运行独立语料自检，语料使用临时 SQLite。
  *   **PG 侧 unit 覆盖 = B8 真库 spec 全跑且零跳过**（#176 W6① 裁定口径）：由 G7 前置的
  *   `--b8-pg-only` 执行 pgSpecs() 自动发现的全部 B8 真 PG spec，并单独出报告。
  *   scripts/pg-gate.sh 在严格矩阵前清除 B8_TEST_PG_ADMIN_URL，避免重复执行 B8。
