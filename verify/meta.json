@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
+      "sha256": "de85b9b4fe0648b1febe36e5efac1515af763f501b9e7ec35b75bf8b8ebde559",
       "role": "gate"
     },
     {
@@ -1955,6 +1955,14 @@
       "reason": "#96 bind G4 exemption to one commit and path",
       "actor": "maintainer-agent",
       "at": "2026-12-15T07:55:55.732Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "e0195a7c45b42ce19799cc571d977a5e8c617a6812043fff25bb1c5901c9567a",
+      "new_sha256": "de85b9b4fe0648b1febe36e5efac1515af763f501b9e7ec35b75bf8b8ebde559",
+      "reason": "#96 require failing Vitest tests in G5 mutation result",
+      "actor": "maintainer-agent",
+      "at": "2026-12-15T10:09:11.985Z"
     }
   ],
   "kind": "engine",
