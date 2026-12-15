@@ -129,6 +129,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `research source search` 在 PG 上按项目只读检索来源，使用官方迁移生成的 `sources.ngram_tsv`。全文查询沿用 `ngram()` 归一和逐词项聚合，缺少词项或零命中时在当前项目内回落到标题和摘要的 `LIKE` 查询。两端共用 CLI 输出字段，标题加权均按每个候选标题匹配的不同查询词项数计算。末级相关性排序和标点分词差异见 [漂移登记 #14](pg-compat-drift.md)。真 PG 对照见 [B8 source search 测试](../packages/ops/tools/tests/b8-pg-source-search.spec.ts)。
 
+`produce section/spec/design/export` 在 PG 上可用，与 `produce list/show` 共用同一 `artifacts` 读投影。三个写命令走 TypeORM 写服务 `artifactAdd`：单事务内校验会话与 `backend_binding`、确认项目未归档，并对同 `(project,kind,title)` 的版本号取事务级 advisory lock 后自增；`design` 的 `design_type` 存入 `meta`。`export` 在两端写出相同字节，并记一条 `artifact.export` 事件。artifact 与事件的 id 由 `shortId` 生成，按设计每次不同，两库对照的是行内容、版本号与事件含义。`produce outline/report` 仍返回 rc2：它们依赖 SQLite 聚合读，留待后续切片。真 PG 对照见 [B8 produce writes 测试](../packages/ops/tools/tests/b8-pg-produce-writes.spec.ts)。
+
 检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 claims_fulltext 与 verify_on_pg 明确 skip 并给原因；verify 仍走 SQLite 快照链。
 
 ### 断言授权键（schema v16）
@@ -159,6 +161,7 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 | `node export` | 已接入（[W1-T4a](https://github.com/NelsonLongxiang/ygl-trees/pull/337)）；PG 在单个 `REPEATABLE READ READ ONLY` 事务快照内只读解析选择并导出，不写库；导出数组按契约显式排序，`--out` 原子落盘；真 PG 对照用例见 [B8 node export 测试](../packages/ops/tools/tests/b8-pg-node-export.spec.ts)（离线单测不代替真 PG 验收）。 |
 | `node import` | 已接入（W1-T4b）；单事务锁树、写 `ngram`、环检与原子选择。 |
 | `node search` | 已接入（W4）：`nodes.ngram_tsv`（官方迁移生成列）逐 token `ts_rank_cd` 查询，命中集合、每行 `matched`/`title_matched`、层序（hits → boost）及 `{key,name,tier,matched,title_matched}` 投影与 SQLite 一致；`matched` 与 `title_matched` 均相同的并列行，先后可能不同（SQLite 按 `bm25` 升序、PG 按 `ts_rank_cd` 降序，见 [漂移登记 #11](pg-compat-drift.md)）；只读，不写派生计数。三条检索命令在中、英、复合词九格上的真 PG 双端对照见 [W4 黄金对照](../packages/ops/tools/tests/b8-pg-w4-golden.spec.ts)：比较召回集合及 CLI 输出。知识笔记比较 `score`，节点与技能比较 `matched` 和 `title_matched`。同一梯队内的先后可不同。 |
+| `produce section/spec/design/export` | 已接入（W1-P2）：写服务 `artifactAdd` 的 PG 事务路径（会话/绑定校验、归档项目拒绝、版本号 advisory lock），`export` 写文件并记事件；行内容、版本号与事件含义与 SQLite 一致，id 按设计随机。`outline`/`report` 仍 rc2。 |
 | `node timeline` | 已接入（W1-T5）；按 `ts DESC, seq DESC NULLS LAST, id DESC` 只读投影当前树节点事件，不写库。 |
 
 拒绝不会回落到 SQLite。`node search` 的拒绝由 [B7 CLI 测试](../packages/ops/tools/tests/b7-cli-pg-boot.spec.ts) 验证：rc2、单一 JSON 错误、未创建工作区。

@@ -6,10 +6,10 @@ import * as fs from "node:fs";
 import { Env } from "../../../core/database/src/types";
 import { emitJson, ok, bad, out, head, table, paint, C } from "../../../core/text/src/fmt";
 import { rejectBare } from "../../../core/text/src/flagcheck";
-import { clip } from "../../../core/text/src/text";
+import { clip, nowIso, shortId } from "../../../core/text/src/text";
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 
-import { resolveProject, ambiguousProject, projectCount, projectSample, idNotFound } from "../../../core/database/src/selection";
+import { resolveProject, ambiguousProject, projectCount, projectSample, idNotFound, eventActor } from "../../../core/database/src/selection";
 import { TASK_STATUSES as writes_TASK_STATUSES, artifactAdd as writes_artifactAdd, taskAdd as writes_taskAdd, taskAssign as writes_taskAssign, taskCancel as writes_taskCancel, taskSetStatus as writes_taskSetStatus } from "../../pipeline/src/writes";
 import { relAdd, RelError } from "../../../ops/tools/src/rels";
 import { configGetNumber, specOf } from "../../../core/database/src/config";
@@ -215,7 +215,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: produce section <title> --body|-f <file>");
         return 2;
       }
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_artifactAdd(ds, pid, "section", title, body))
         .then((r): number => {
           if (ctx.json) emitJson(ctx, r.row, 2);
@@ -242,7 +242,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: produce spec <title> --body|-f <file>");
         return 2;
       }
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_artifactAdd(ds, pid, "spec", title, body))
         .then((r): number => {
           if (ctx.json) emitJson(ctx, r.row, 2);
@@ -269,7 +269,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       }
       // R12.1a ruling: ui-ux designs follow the DESIGN.md format
       // (google-labs-code); arch/decision follow the ADR style.
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_artifactAdd(ds, pid, "design", title, body, "markdown", JSON.stringify({ design_type: designType })))
         .then((r): number => {
           if (ctx.json) emitJson(ctx, r.row, 2);
@@ -567,18 +567,30 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: produce export <artifactId> [<file>] [--json]");
         return 2;
       }
-      const a = store.artifactGet(rest[0]);
-      if (!a) {
-        bad(ctx, idNotFound(env.db, "artifacts", rest[0], "artifact"));
+      // Same read projection as `produce show` on both backends (#176 W1-P1).
+      const raw = env.pgUrl
+        ? await env.asyncStore.queryOne(ARTIFACT_GET_SQL, [rest[0]])
+        : store.db.get(ARTIFACT_GET_SQL, [rest[0]]);
+      if (!raw) {
+        bad(ctx, await artifactNotFoundMsg(env, rest[0]));
         return 1;
       }
+      const a = normalizeArtifactRow(raw);
       if (a.project_id !== pid) {
-        bad(ctx, idNotFound(env.db, "artifacts", a.id, "artifact"));
+        bad(ctx, await artifactNotFoundMsg(env, a.id));
         return 1;
       }
       const dest = rest[1] || `${a.kind}-${a.id}.md`;
       fs.writeFileSync(dest, a.content, "utf8");
-      store.log("artifact.export", "artifact", a.id, dest);
+      if (env.pgUrl) {
+        // #176 W1-P2: same columns and values as Store.log(); PgAsyncDb rewrites ? to $n.
+        await env.asyncStore.query(
+          "INSERT INTO events(id,ts,actor,kind,entity,entity_id,payload) VALUES(?,?,?,?,?,?,?)",
+          [shortId(["artifact.export", "artifact"], 12), nowIso(), eventActor(), "artifact.export", "artifact", a.id, String(dest)]
+        );
+      } else {
+        store.log("artifact.export", "artifact", a.id, dest);
+      }
       // #46: a write command's --json success path is ONE JSON object (frozen
       // contract); the human ack was leaking into the machine channel.
       if (ctx.json) {
