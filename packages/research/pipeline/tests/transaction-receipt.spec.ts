@@ -228,6 +228,33 @@ describe("#297 internal append-derived receipt service", () => {
     expect(Number((await receiptCount(ds) as Array<{ n: number }>)[0].n)).toBe(1);
   }));
 
+  it("recovers and replays the original receipt after closing every SQLite connection", () => fixture(async (ds, other, request, file) => {
+    const first = await appendDerived(ds, request, TARGET);
+    const committed = businessCounts(other);
+    const result = {
+      receipt_id: first.receipt_id,
+      intent_sha256: first.intent_sha256,
+      artifact: first.artifact,
+      relation: first.relation,
+    };
+    await ds.destroy();
+    other.closeStrict();
+
+    const reopened = await secondConnection(file);
+    try {
+      const stored = await lookupReceipt(reopened, { mode: "match", expected_request: request }, TARGET, async () => true);
+      expect(stored).toEqual({
+        mode: "match", status: "matched", intent_match: "matched", result,
+        current_preconditions: "not_evaluated",
+      });
+      expect(await appendDerived(reopened, request, TARGET)).toMatchObject({ ...result, replayed: true });
+
+      const observer = new DB(file, { lock: false });
+      try { expect(businessCounts(observer)).toEqual(committed); }
+      finally { observer.closeStrict(); }
+    } finally { await reopened.destroy(); }
+  }));
+
   it("rolls back all business rows when receipt insertion fails and never emits ghost success", () => fixture(async (ds, other, request) => {
     const eventsBefore = count(other, "events");
     const seen: YglEvent[] = []; const unsubscribe = onEvent(event => seen.push(event));
