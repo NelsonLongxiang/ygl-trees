@@ -278,6 +278,8 @@ externals  better-sqlite3 · typeorm · reflect-metadata · pg
 
 运行时目录由 `tsdown.config.mjs` 压缩，类/函数名保留。发布包不带 sourcemap：异常栈中的行列指向压缩产物，不能当作 TypeScript 源码行号；排障须保存完整版本与栈，并在相同源码版本的非压缩 tsc 开发树复现。版本/帮助命令先于业务路由及 ORM 加载；真实命令继续走相同处理器。`bundle_bytes` 统计整个 `dist/bundle/`，包括嵌套分块，不只入口；方法迁移按监督席 direct-6154a043 在 Windows 以 `--write --reason` 明确归因重锁：bundle旧入口938774B→全目录676368B（不同尺），cold407→82ms，web1401456B不变；bundle/web的2%和cold的30%容差保持不变，不允许macOS测量覆盖Windows签名基线。`pack:check` 必须从 tarball 隔离安装运行，不能以本机入口能运行代替分块交付验证。
 
+单项棘轮重锁使用 `node scripts/ratchet.mjs --write --metric <key> --reason "<裁定号>: <增量归因>"`。`<key>` 可选 `bundle_bytes`、`web_dist_bytes` 或 `cold_start_ms`。命令使用已有基线，只测量并更新指定指标，写入本次 `_attribution`，保留其他指标和顶层测量元数据。冷启动仍按当前宿主平台写入。
+
 **关键纪律**：根 `package.json` 的 `dependencies` 是**发布面**（消费者安装什么），
 `packages/*/*/package.json` 是**依赖图真相**（workspace 内部谁依赖谁）。两者并存，
 改依赖时两处都要看——只改一处会分别导致「本地跑不起来」或「装完跑不起来」。

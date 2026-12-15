@@ -333,6 +333,67 @@ describe("#96 G6 ratchet attribution", () => {
     } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   }
 
+  it("scopes a ratchet relock to the requested metric and its attribution", () => {
+    withAttributionFixture((script, baselinePath, _original, root) => {
+      const baseline = {
+        version: 1, node: "fixture-node", platform: "fixture-platform", measured_at: "baseline time",
+        _attribution: "#83: previous attribution", _note: "fixture note",
+        metrics: {
+          bundle_bytes: { value: 1000, measured_at: "bundle time" },
+          web_dist_bytes: { value: 2, measured_at: "web time" },
+          cold_start_ms: { value: 100, by_platform: { linux: { value: 98 }, darwin: { value: 96 } } },
+        },
+      };
+      const original = JSON.stringify(baseline);
+      writeFileSync(baselinePath, original);
+      const reason = "#96: web payload +4 B";
+      for (const flags of [
+        ["--metric", "web_dist_bytes"],
+        ["--write", "--metric"],
+        ["--write", "--metric=web_dist_bytes"],
+        ["--write", "--metric", "unknown"],
+        ["--write", "--metric", "web_dist_bytes", "--metric", "bundle_bytes"],
+      ]) {
+        const r = run([script, "--reason", reason, ...flags]);
+        expect(r.status, JSON.stringify(flags) + "\n" + r.stderr).toBe(2);
+        expect(r.stderr).toContain("--metric");
+        expect(readFileSync(baselinePath, "utf8")).toBe(original);
+      }
+
+      // Only the selected metric's artifact is needed for a scoped write.
+      mkdirSync(join(root, "dist/apps/web/dist"), { recursive: true });
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "123456");
+      const r = run([script, "--write", "--reason", reason, "--metric", "web_dist_bytes", "--json"]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, report: [{ metric: "web_dist_bytes", value: 6, status: "accepted" }] });
+      expect(JSON.parse(readFileSync(baselinePath, "utf8"))).toEqual({
+        ...baseline,
+        _attribution: reason,
+        metrics: {
+          ...baseline.metrics,
+          web_dist_bytes: { value: 6, tolerance_rel: 0.02, method: "sum-file-sizes-recursive", measured_at: expect.any(String) },
+        },
+      });
+    });
+  });
+
+  it("rejects a misspelled write selector even when all three metrics can run", () => {
+    withAttributionFixture((script, baselinePath, _original, root) => {
+      for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, "dist/bundle/bin.cjs"), 'console.log("fixture-version");');
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "123456");
+      const original = Buffer.from(JSON.stringify({
+        version: 1,
+        metrics: { bundle_bytes: { value: 1 }, web_dist_bytes: { value: 1 }, cold_start_ms: { value: 1 } },
+      }) + "\n");
+      writeFileSync(baselinePath, original);
+      const r = run([script, "--write", "--reason", "#96: fixture relock", "--metirc", "web_dist_bytes"]);
+      expect(r.status, r.stdout + r.stderr).toBe(2);
+      expect(r.stderr).toContain("--metirc");
+      expect(readFileSync(baselinePath)).toEqual(original);
+    });
+  });
+
   it("invalid --write attribution exits rc2 before loading the bundle and leaves baseline untouched", () => {
     withAttributionFixture((script, baselinePath, original) => {
       for (const flags of [[], ["--reason"], ["--reason", "   "], ["--reason", "bundle grew"],

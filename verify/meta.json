@@ -205,7 +205,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "d14cf882424cb36cb56b31ef885b9724bc655206a7eaed54e81ed72d097b1d28",
+      "sha256": "db62a980b99ec19b0b4b388c274cf47b4d49917730f5bb6128d12d060749b88c",
       "role": "gate"
     },
     {
@@ -1963,6 +1963,22 @@
       "reason": "#96 require failing Vitest tests in G5 mutation result",
       "actor": "maintainer-agent",
       "at": "2026-12-15T10:09:11.985Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "d14cf882424cb36cb56b31ef885b9724bc655206a7eaed54e81ed72d097b1d28",
+      "new_sha256": "08eae7f56cc58d044cb99471129b96fb86521b5eff8cbe200441a3b12b551b31",
+      "reason": "#96 scope ratchet relock to one metric",
+      "actor": "maintainer-agent",
+      "at": "2026-12-15T12:00:01.538Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "08eae7f56cc58d044cb99471129b96fb86521b5eff8cbe200441a3b12b551b31",
+      "new_sha256": "db62a980b99ec19b0b4b388c274cf47b4d49917730f5bb6128d12d060749b88c",
+      "reason": "#96 reject unrecognized ratchet write arguments",
+      "actor": "maintainer-agent",
+      "at": "2026-12-15T13:38:13.442Z"
     }
   ],
   "kind": "engine",

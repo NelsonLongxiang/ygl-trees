@@ -15,7 +15,7 @@
  * 不测墙钟总量（单测总时长）——并行负载下它测的是机器忙闲，不是产品快慢；
  * 与墙钟不相关的测量点一律先修测量方式再上闸（评测文章的反面教训）。
  *
- * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>"] [--platform <os>] [--json]
+ * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>" [--metric <key>]] [--platform <os>] [--json]
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -147,17 +147,45 @@ function writeMetricEntry(prevEntry, m, value, plat, now) {
   };
 }
 
-if (!existsSync(BIN)) {
+const metricIdx = args.indexOf("--metric");
+const metricKey = args[metricIdx + 1];
+const selectedMetric = metricIdx < 0 ? undefined : METRICS.find((m) => m.key === metricKey);
+if (args.some((arg) => arg.startsWith("--metric=")) ||
+    (metricIdx >= 0 && (!write || metricIdx !== args.lastIndexOf("--metric") || !selectedMetric))) {
+  console.error(`ratchet: --metric requires --write and one metric key (${METRICS.map((m) => m.key).join(", ")})`);
+  process.exit(2);
+}
+
+// A typo must not broaden a scoped relock into a full baseline write.
+if (write) {
+  const flags = new Set(["--write", "--json"]);
+  const options = new Set(["--reason", "--platform", "--metric"]);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (options.has(arg)) {
+      i++; // The recognized option and its value have already been validated above.
+    } else if (!flags.has(arg)) {
+      console.error(`ratchet: unrecognized argument with --write: ${arg}`);
+      process.exit(2);
+    }
+  }
+}
+
+if (selectedMetric?.key !== "web_dist_bytes" && !existsSync(BIN)) {
   console.error("ratchet: 缺少 dist/bundle/bin.cjs —— 先 pnpm build");
   process.exit(1);
 }
 
 const previous = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : null;
+if (selectedMetric && !previous?.metrics) {
+  console.error("ratchet: --metric requires an existing baseline; use --write to seed all metrics");
+  process.exit(1);
+}
 const metrics = previous?.metrics ? { ...previous.metrics } : {};
 const report = [];
 let failed = false;
 
-for (const m of METRICS) {
+for (const m of selectedMetric ? [selectedMetric] : METRICS) {
   const { base, baseSource } = resolveBaseline(metrics[m.key], m, platform);
   const tolerance = base === undefined ? 0 : Math.max(0, Math.round(base * m.toleranceRel));
   const platMeta = m.perPlatform ? { platform, base_source: baseSource } : {};
@@ -205,14 +233,13 @@ for (const m of METRICS) {
   report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "held", retried, ...platMeta });
 }
 
-const baselineRaw = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : null;
-const next = {
+const next = selectedMetric ? { ...previous, _attribution: reason, metrics } : {
   version: 1,
   node: process.version,
   platform,
   measured_at: new Date().toISOString(),
   ...(write ? { _attribution: reason } : {}),
-  ...(baselineRaw && baselineRaw._note ? { _note: baselineRaw._note } : {}), // G6 复核：--write 不丢已有 _note
+  ...(previous?._note ? { _note: previous._note } : {}), // G6 复核：--write 不丢已有 _note
   metrics,
 };
 
@@ -245,7 +272,11 @@ if (asJson) {
     const displayLabel = r.platform ? `${r.label} [${r.platform}]` : r.label;
     console.log(`  ${mark} ${displayLabel.padEnd(48)} ${delta}  [${r.status}]`);
   }
-console.log(failed ? "\nratchet: 指标回归 —— 优化，或显式 --write --reason '<ruling>: <why>' 认账重设基线（G6 归因）" : "\nratchet: 全部指标未退化");
+  if (selectedMetric) {
+    console.log(`\nratchet: 已重锁 ${selectedMetric.key}`);
+  } else {
+    console.log(failed ? "\nratchet: 指标回归 —— 优化，或显式 --write --reason '<ruling>: <why>' 认账重设基线（G6 归因）" : "\nratchet: 全部指标未退化");
+  }
 }
 
 process.exit(failed ? 1 : 0);
