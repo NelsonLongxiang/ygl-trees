@@ -328,23 +328,40 @@ describe.skipIf(!HAS_BIN)("#176 W1-P1: produce PG CLI boot, preflight, and refus
     expect(existsSync(h)).toBe(false);
   });
 
-  it("refuses produce write/export actions and bare produce on PG (rc=2 named refusal, zero workspace files)", () => {
+  it("refuses outline/report and bare produce on PG (rc=2 named refusal, zero workspace files)", () => {
+    // #176 W1-P3: outline/report still need the SQLite aggregate reads, so the gate keeps them out.
     const h = join(home, "refused");
     for (const argv of [
       ["produce", "--json"],
       ["produce", "outline", "--json"],
-      ["produce", "section", "s1", "--body", "hi", "--json"],
       ["produce", "report", "--json"],
-      ["produce", "spec", "s1", "--body", "hi", "--json"],
-      ["produce", "design", "d1", "--body", "hi", "--json"],
-      ["produce", "export", "a1", "--json"],
     ]) {
       const r = cli(argv, { YGL_HOME: h });
       expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
       const err = JSON.parse(r.out).error;
       expect(err).toContain("this command needs the SQLite workspace face");
-      expect(err).toContain("produce list/show");
+      expect(err).toContain("produce list/show/section/spec/design/export");
       expect(r.raw).not.toContain("secret-pw");
+    }
+    expect(existsSync(h)).toBe(false);
+  });
+
+  it("routes produce section/spec/design/export past the gate on PG (reach the connection, never SQLite)", () => {
+    // #176 W1-P2: these four are PG business writes now. Against an unreachable target they get
+    // as far as the connection and fail masked with rc 1; no SQLite or binding file is created.
+    const h = join(home, "routed");
+    for (const argv of [
+      ["produce", "section", "s1", "--body", "hi", "--json"],
+      ["produce", "spec", "s1", "--body", "hi", "--json"],
+      ["produce", "design", "d1", "--body", "hi", "--design-type", "arch", "--json"],
+      ["produce", "export", "a1", "--json"],
+    ]) {
+      const r = cli(argv, { YGL_HOME: h });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(1);
+      expect(r.out, argv.join(" ")).toContain("PG operation failed"); // masked by pgFailure()
+      expect(r.raw, argv.join(" ")).not.toContain("secret-pw"); // the real password never reaches the output
+      expect(r.raw, argv.join(" ")).not.toMatch(/postgres:\/\//);
+      expect(JSON.parse(r.out).error, argv.join(" ")).not.toContain("SQLite workspace face");
     }
     expect(existsSync(h)).toBe(false);
   });
