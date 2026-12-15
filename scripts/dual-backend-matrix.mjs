@@ -1,10 +1,18 @@
 #!/usr/bin/env node
 /**
- * B6 双后端门禁矩阵 — SQLite 与 PG 两端跑同一组门禁，**两后端全绿才发版**。
+ * B6 双后端门禁矩阵 — 发版要求 SQLite 与 PG 各自的门禁步骤全部通过。
  *
  * 设计（PG 方案 §5 B6 / 护栏①）：
- * - **SQLite 腿**：unit + demo + contract-audit + readme-verify + **self-check 全链**
- * - **PG 腿**：同一组门禁在 PG 工作区上跑（YGL_DB_URL / YGL_PG_URL 指向真库）
+ * - **SQLite 腿**：unit → contract-audit → demo → self-check-init → sqlite-stats → self-check。
+ *   readme:verify 在独立的 scripts/test-full.sh 测试链中复用 unit 的 JSON 报告。
+ * - **PG 腿**：pg-stats → contract-audit → self-check → drift-registry（当前为 process.exit(0) 占位）。
+ *   pg-stats 直连真实 PG，contract-audit 使用 SQLite，
+ *   self-check 在 PG 环境下运行独立语料自检，语料使用临时 SQLite。
+ *   **PG 侧 unit 覆盖 = B8 真库 spec 全跑且零跳过**（#176 W6① 裁定口径）：由 G7 前置的
+ *   `--b8-pg-only` 执行 pgSpecs() 自动发现的全部 B8 真 PG spec，并单独出报告。
+ *   scripts/pg-gate.sh 在严格矩阵前清除 B8_TEST_PG_ADMIN_URL，避免重复执行 B8。
+ *   全量 unit 不在矩阵里对着 PG 整体重跑：见 #176 上 2026-12-15 的实测，给全量 unit 注入业务
+ *   YGL_DB_URL 会让 79 个与该目标无关的 spec 文件失败（它们各自期望一个已初始化的工作区）。
  * - **fail-closed**：`--strict`（发版路径）要求两腿都绿；PG 未配置时 PG 腿
  *   明确标 `skipped(no-pg)` 并让 `--strict` **退出非零**——「没跑过」不等于「绿」。
  * - 非 strict（本地探险）允许只有 SQLite 腿，但输出里必须写明 PG 腿状态。

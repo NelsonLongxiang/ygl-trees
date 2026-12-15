@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "3e11756847f1a8691bb896a92aad44aa9ef74b2a99b77fa6f24074a1ead3a855",
+      "sha256": "aaf7d0dee482a132ed7d22ea4f2b2e64834db46fdf729b2bc1872ab70ae43653",
       "role": "gate"
     },
     {
@@ -2003,6 +2003,46 @@
       "reason": "#176 W6: preserve the pg-stats mutation anchor and check the PG home in the result loop",
       "actor": "SupperAgent infrastructure",
       "at": "2026-12-15T14:31:00.223Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "3e11756847f1a8691bb896a92aad44aa9ef74b2a99b77fa6f24074a1ead3a855",
+      "new_sha256": "3cb6080d315e84e2763e103743e5e8608c1835a89130b16be85f3dc2f816533e",
+      "reason": "#176 W6: run the unit suite on the PG leg against the business PG; correct the header to match the steps",
+      "actor": "SupperAgent infrastructure",
+      "at": "2026-12-15T15:47:37.501Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "3cb6080d315e84e2763e103743e5e8608c1835a89130b16be85f3dc2f816533e",
+      "new_sha256": "9883d8719093ded10d9002100020aa731098a00dbfeacd31e25cfa4e557ffd04",
+      "reason": "#176 W6: correct the header to match the steps the matrix actually runs",
+      "actor": "SupperAgent infrastructure",
+      "at": "2026-12-15T15:58:59.087Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "9883d8719093ded10d9002100020aa731098a00dbfeacd31e25cfa4e557ffd04",
+      "new_sha256": "2d07e7b38136428d1f0a79ff377f45ee57765ad541550d7b50d6b78dec9b66bb",
+      "reason": "#176 W6: state the ruled PG-side unit coverage (B8 real-PG specs, zero skipped) in the matrix header",
+      "actor": "SupperAgent infrastructure",
+      "at": "2026-12-15T16:36:08.763Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "2d07e7b38136428d1f0a79ff377f45ee57765ad541550d7b50d6b78dec9b66bb",
+      "new_sha256": "c2622ac8c1308ccd5cd9ba85be27f02fcc19b81689e6bc9e106b7ee0fb040abe",
+      "reason": "PR #499 review: document the actual matrix steps and separate README verification",
+      "actor": "t",
+      "at": "2026-12-15T18:22:54.695Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "c2622ac8c1308ccd5cd9ba85be27f02fcc19b81689e6bc9e106b7ee0fb040abe",
+      "new_sha256": "aaf7d0dee482a132ed7d22ea4f2b2e64834db46fdf729b2bc1872ab70ae43653",
+      "reason": "PR #499 re-review clarifies the self-check corpus uses temporary SQLite",
+      "actor": "t",
+      "at": "2026-12-15T18:39:57.731Z"
     }
   ],
   "kind": "engine",
