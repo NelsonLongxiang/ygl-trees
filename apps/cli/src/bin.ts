@@ -632,8 +632,8 @@ export async function main(argv: string[]): Promise<number> {
   const PG_REL = group === "rel" && (!action || ["add", "rm", "list", "prune"].includes(action));
   // #176 W1: claim evaluate on PG — reads split by backend; the claim.eval audit row goes through
   // the transactional write service (same session/binding guard as the other claim mutations).
-  // #176: produce list/show, section/spec/design, export, and outline use PG.
-  const PG_PRODUCE = group === "produce" && ["list", "show", "section", "spec", "design", "export", "outline"].includes(action || "");
+  // #176: the artifact read and write commands also use PG.
+  const PG_PRODUCE = group === "produce" && ["list", "show", "section", "spec", "design", "export", "outline", "report"].includes(action || "");
   // #176 W1-J1: read-only job projections on PG (list/show/logs).
   const PG_JOB = group === "job" && ["list", "show", "logs"].includes(action || "");
   // #176 W1-S1: skill list/show are read-only and their tables are mirrored to PG; match waits for W4 (tsvector),
@@ -652,7 +652,7 @@ export async function main(argv: string[]): Promise<number> {
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_BRIEF || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief; B8: agent match | kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration/evaluate | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score/audit | config list/get/set/reset | produce list/show/section/spec/design/export/outline (report requires SQLite) | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief; B8: agent match | kb add/list/show/search/link/import/rescope | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline (no --eval) | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source/evidence add/list/show/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration/evaluate | skill list/show/match (no add/import/rm/enable/disable/link) | predict list/score/audit | config list/get/set/reset | produce list/show/section/spec/design/export/outline/report | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
 
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
@@ -779,15 +779,21 @@ export async function main(argv: string[]): Promise<number> {
           await requirePgColumns(ds, cols);
         }
         if (PG_PRODUCE) {
+          const report = action === "report";
+          const readsResearch = report || action === "outline";
           await requirePgColumns(ds, {
             artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"],
-            projects: ["id", "name", "status", ...(action === "outline" ? ["question"] : [])],
+            projects: ["id", "name", "status", ...(readsResearch ? ["question"] : [])],
             meta: ["key", "value"],
-            ...(action === "outline" ? {
-              claims: ["id", "project_id", "text", "status", "created"],
-              evidence: ["id", "project_id", "source_id", "quote", "created"],
-              sources: ["id", "project_id", "title"],
+            ...(readsResearch ? {
+              claims: ["id", "project_id", "text", "status", "created", ...(report ? ["confidence"] : [])],
+              evidence: ["id", "project_id", "source_id", "quote", "created", ...(report ? ["locator"] : [])],
+              sources: ["id", "project_id", "title", ...(report ? ["url", "confidence", "relevance", "retrieved_at"] : [])],
               events: eventColumns,
+            } : {}),
+            ...(report ? {
+              relations: ["src_type", "src_id", "dst_type", "dst_id", "rel"],
+              claim_evidence: ["claim_id", "evidence_id"],
             } : {}),
           });
         }

@@ -77,6 +77,20 @@ function seedFixture(db: DB) {
     db.run("INSERT INTO evidence(id,project_id,source_id,quote,created,content_hash) VALUES(?,?,?,?,?,?)", [id, pid, source, quote, t1, id]);
   }
   db.run("INSERT INTO projects(id,name,created,updated) VALUES(?,?,?,?)", ["p-empty", "empty", t1, t1]);
+  db.run("INSERT INTO claim_evidence(claim_id,evidence_id) VALUES(?,?),(?,?)", ["c-a", "e-b", "c-a", "e-a"]);
+  for (const [id, from, to] of [["r-local", "c-c", "c-a"], ["r-foreign", "c-z", "c-other"]]) {
+    db.run("INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel) VALUES(?,'claim',?,'claim',?,'superseded-by')", [id, from, to]);
+  }
+  for (const [id, ts, claim, seq, payload] of [
+    ["eval-middle", t2, "c-a", 5, '{"model_confidence":2,"label":"same-time old"}'],
+    ["eval-a", t2, "c-a", 7, '{"model_confidence":4,"label":"latest model"}'],
+    ["eval-z", t2, "c-a", null, '{"model_confidence":3,"label":"same-time no seq"}'],
+    ["eval-backdated", t1, "c-a", 9, '{"model_confidence":1,"label":"backdated model"}'],
+    ["eval-invalid", t2, "c-b", null, "invalid payload"],
+    ["eval-unsequenced", t2, "c-z", null, '{"model_confidence":3,"label":"migrated model"}'],
+  ]) {
+    db.run("INSERT INTO events(id,ts,kind,entity,entity_id,seq,payload) VALUES(?,?,'claim.eval','claim',?,?,?)", [id, ts, claim, seq, payload]);
+  }
   // A pre-existing section v1 so a new same-title section must become v2, and a
   // foreign artifact that export must refuse to hand out under project alpha.
   db.run(
@@ -266,6 +280,43 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
       }
     }
     expect(readdirSync(pgHome).filter((f) => f.endsWith(".db"))).toEqual([]);
+  });
+
+  it("generates and versions the same report on PG and SQLite", async () => {
+    // The generated header contains the CLI clock. Compare the remaining Markdown byte for byte.
+    const generated = /^_generated \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC by ygl-trees_$/m;
+    const reports: Record<"pg" | "sqlite", any[]> = { pg: [], sqlite: [] };
+    for (const backend of ["pg", "sqlite"] as const) {
+      json(cli(backend, ["produce", "section", "报告背景", "--body", "obsolete body", "--json"]));
+      json(cli(backend, ["produce", "section", "报告方法", "--body", "method body", "--json"]));
+      json(cli(backend, ["produce", "section", "报告背景", "--body", "current body", "--json"]));
+      for (const version of [1, 2]) {
+        const report = json(cli(backend, ["produce", "report", "--json"]));
+        expect(report).toMatchObject({ project_id: "p-alpha", title: "alpha report", kind: "report", format: "markdown", version });
+        expect(report.content).toMatch(generated);
+        expect(json(cli(backend, ["produce", "show", report.id, "--json"]))).toEqual({ ...report, updated: "" });
+        reports[backend].push(report);
+      }
+      const body = reports[backend][0].content;
+      expect(body).toContain("共 3 条断言（1 条已证实、1 条存争议、1 条待验证），基于 2 条证据、1 个来源。");
+      expect(body).toContain("已由新版替代：旧口径已推翻 → \u0060c-a\u0060");
+      expect(body).toContain("✓ 往来已核对  [1][2]");
+      expect(body).toContain("[1] 核对记录 — 完成   核对");
+      expect(body).toContain("模型置信度 latest model（4/5）");
+      expect(body).toContain("模型置信度 migrated model（3/5）");
+      expect(body).toContain("待补证据：待确认");
+      expect(body).not.toMatch(/same-time|backdated|obsolete body|foreign claim|foreign source|foreign evidence|beta only/);
+      expect(body).toContain("## 报告背景\n\ncurrent body\n\n## 报告方法\n\nmethod body");
+      const events = backend === "pg" ? await pgEvents("artifact.add") : sqEvents("artifact.add");
+      for (const report of reports[backend]) {
+        expect(events.filter((event) => event.entity_id === report.id)).toMatchObject([
+          { kind: "artifact.add", entity: "artifact", payload: "report:alpha report v" + report.version },
+        ]);
+      }
+    }
+    const normalize = (rows: any[]) => rows.map((row) => clockFree({ ...row, content: row.content.replace(generated, "_generated_") }));
+    expect(normalize(reports.pg)).toEqual(normalize(reports.sqlite));
+    expect(readdirSync(pgHome).filter((file) => file.endsWith(".db"))).toEqual([]);
   });
 
   it("keeps empty outlines and archived-project refusals consistent across both backends", async () => {
