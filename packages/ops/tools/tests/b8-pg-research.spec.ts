@@ -1,12 +1,16 @@
 /** Real PG acceptance. Supply an isolated admin URL: the suite creates/drops its own random database. */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
 import { pgTargetHash, checkPgWorkspace } from "../../../core/database/src/pg-workspace";
 import { upsertSql } from "../../../core/database/src/upsert";
+import { AsyncResearchStore } from "../../../research/pipeline/src/async-store";
+import { run as runResearch } from "../../../research/pipeline/src/cmds";
+import { createWorkspaceOrmFixture } from "../../../../tests/support/workspace-orm";
 
 const ROOT = resolve(__dirname, "../../../..");
 const BIN = join(ROOT, "dist/bundle/bin.cjs");
@@ -25,13 +29,13 @@ function cli(args: string[], overrides: Record<string, string> = {}) {
   });
   return { rc: r.status, out: r.stdout || "", err: r.stderr || "", text: (r.stdout || "") + (r.stderr || "") };
 }
-async function concurrent(args: string[], sid: string) {
-  return new Promise<{rc: number | null; out: string; err: string}>((resolve, reject) => {
-    const p = spawn(process.execPath, [BIN, ...args], { cwd: ROOT, env: { ...cleanEnv(), YGL_HOME: home, YGL_DB_URL: target, YGL_SESSION: sid, YGL_NO_UPDATE_CHECK: "1" } });
+async function concurrent(args: string[], sid: string, overrides: Record<string, string> = {}) {
+  return new Promise<{rc: number | null; out: string; err: string; text: string}>((resolve, reject) => {
+    const p = spawn(process.execPath, [BIN, ...args], { cwd: ROOT, env: { ...cleanEnv(), YGL_HOME: home, YGL_DB_URL: target, YGL_SESSION: sid, YGL_NO_UPDATE_CHECK: "1", ...overrides } });
     let out = "", err = "";
     const timeout = setTimeout(() => p.kill(), 20000);
     p.stdout.on("data", d => out += d); p.stderr.on("data", d => err += d);
-    p.on("error", reject); p.on("close", rc => { clearTimeout(timeout); resolve({rc, out, err}); });
+    p.on("error", reject); p.on("close", rc => { clearTimeout(timeout); resolve({rc, out, err, text: out + err}); });
   });
 }
 
@@ -140,7 +144,156 @@ describe.skipIf(!adminUrl)("B8 batch 2 real PG CLI (official migration)", () => 
     expect((await client.query("SELECT value FROM meta WHERE key='current_project@fresh'")).rows).toEqual([]);
   });
   it("out-of-scope verbs and global selection remain refused",()=>{
-    for(const args of [["research","source","fetch","https://example.test"],["research","evidence","assess",evidenceId],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+    for(const args of [["kb","ingest","missing"],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+  });
+
+  // #176 W1: `research source fetch` and `research evidence assess` on real PG.
+  it("source fetch retrieves HTML via PG config, defers binding until parse succeeds, writes through sourceAdd (idempotent + ngram_tsv), and leaves zero rows/binding on HTTP failure",async()=>{
+    const badUrl=cli(["research","source","fetch","ftp://invalid.test","--json"]);
+    expect(badUrl.rc).toBe(2);
+    expect(JSON.parse(badUrl.out).error).toContain("usage: research source fetch");
+
+    const seen: Array<{ url: string; status: number }> = [];
+    const srv=createServer((req,res)=>{
+      if(req.url==="/ok"){
+        seen.push({ url: req.url, status: 200 });
+        res.writeHead(200,{"content-type":"text/html; charset=utf-8"});
+        res.end("<!doctype html><html><head><title>PG Fetch Fixture</title><meta name=\"description\" content=\"fixture summary\"></head><body><p>"+"detailed research text ".repeat(40)+"</p></body></html>");
+      }else{
+        seen.push({ url: req.url || "", status: 503 });
+        res.writeHead(503,{"content-type":"text/html"});
+        res.end("service unavailable");
+      }
+    });
+    await new Promise<void>(r=>srv.listen(0,"127.0.0.1",r));
+    const port=(srv.address() as any).port;
+    const { Client } = require("pg");
+    const unboundDb = "b8_fetch_unbound_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+    const unboundHome = join(dir, "unbound-fetch-home");
+    mkdirSync(unboundHome, { recursive: true });
+    let unboundClient: any;
+    try{
+      // Bound workspace: async concurrent() avoids blocking the same-process HTTP server.
+      const before=Number((await client.query("SELECT COUNT(*)::int AS n FROM sources")).rows[0].n);
+      const beforeEvents=Number((await client.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n);
+      const fail=await concurrent(["research","source","fetch",`http://127.0.0.1:${port}/missing`,"--json"],"b8-a");
+      expect(fail.rc,fail.text).toBe(1);
+      expect(seen).toContainEqual({ url: "/missing", status: 503 });
+      expect(Number((await client.query("SELECT COUNT(*)::int AS n FROM sources")).rows[0].n)).toBe(before);
+      expect(Number((await client.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n)).toBe(beforeEvents);
+
+      const url=`http://127.0.0.1:${port}/ok`;
+      const firstRun=await concurrent(["research","source","fetch",url,"--tags","fetched","--confidence","A","--json"],"b8-a");
+      const first=json(firstRun);
+      expect(seen).toContainEqual({ url: "/ok", status: 200 });
+      expect(first).toMatchObject({title:"PG Fetch Fixture",url,engine:"fetch",confidence:"A",tags:"fetched"});
+      const row=(await client.query("SELECT ngram,ngram_tsv::text AS tsv FROM sources WHERE id=$1",[first.id])).rows[0];
+      expect(row.ngram).toContain("pg fetch fixture");
+      expect(row.tsv.length).toBeGreaterThan(0);
+      expect((await client.query("SELECT COUNT(*)::int AS n FROM events WHERE kind='source.add' AND entity_id=$1",[first.id])).rows[0].n).toBe(1);
+
+      const dup=json(await concurrent(["research","source","fetch",url,"--json"],"b8-a"));
+      expect(dup).toMatchObject({id:first.id,duplicate:true});
+
+      // Unbound workspace: HTTP 503 must write neither meta.backend_binding nor pg-binding.json; subsequent 200 binds and writes.
+      await admin.query('CREATE DATABASE "' + unboundDb + '"');
+      const u = new URL(adminUrl); u.pathname = "/" + unboundDb;
+      const unboundTarget = u.toString();
+      const seedUnbound = new DB(join(dir, "seed-unbound.sqlite"), { lock: false });
+      try {
+        seedUnbound.run("INSERT INTO projects(id,name,question,status,created,updated) VALUES('p-u','alpha','q','active','2026-01-01','2026-01-01')");
+        await migrateToPg(seedUnbound, unboundTarget);
+      } finally { seedUnbound.close(); }
+      unboundClient = new Client({ connectionString: unboundTarget });
+      await unboundClient.connect();
+      expect((await unboundClient.query("SELECT value FROM meta WHERE key='backend_binding'")).rows).toEqual([]);
+      expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
+
+      const unboundFail = await concurrent(
+        ["research","source","fetch",`http://127.0.0.1:${port}/unbound-503`,"-p","alpha","--json"],
+        "b8-u",
+        { YGL_HOME: unboundHome, YGL_DB_URL: unboundTarget },
+      );
+      expect(unboundFail.rc, unboundFail.text).toBe(1);
+      expect(seen).toContainEqual({ url: "/unbound-503", status: 503 });
+      expect(Number((await unboundClient.query("SELECT COUNT(*)::int AS n FROM sources")).rows[0].n)).toBe(0);
+      expect(Number((await unboundClient.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n)).toBe(0);
+      expect((await unboundClient.query("SELECT value FROM meta WHERE key='backend_binding'")).rows).toEqual([]);
+      expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
+
+      const unboundOk = json(await concurrent(
+        ["research","source","fetch",url,"-p","alpha","--json"],
+        "b8-u",
+        { YGL_HOME: unboundHome, YGL_DB_URL: unboundTarget },
+      ));
+      expect(unboundOk).toMatchObject({ title: "PG Fetch Fixture", url, engine: "fetch" });
+      expect((await unboundClient.query("SELECT value FROM meta WHERE key='backend_binding'")).rows).toHaveLength(1);
+      expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(true);
+    }finally{
+      await unboundClient?.end();
+      await admin.query('DROP DATABASE IF EXISTS "' + unboundDb + '" WITH (FORCE)');
+      await new Promise<void>(r=>srv.close(()=>r()));
+    }
+  });
+
+  it("evidence assess persists note and event on real PG when model succeeds, keeps zero writes on offline fallback, and names cross-project errors",async()=>{
+    const usage=cli(["research","evidence","assess","--json"]);
+    expect(usage.rc).toBe(2);
+    expect(JSON.parse(usage.out).error).toContain("usage: research evidence assess");
+
+    const beforeEvents=Number((await client.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n);
+    const beforeNote=(await client.query("SELECT note FROM evidence WHERE id=$1",[evidenceId])).rows[0].note;
+    const pgOut=json(cli(["research","evidence","assess",evidenceId,"--json"],{YGL_EVAL_OFFLINE:"1"}));
+    expect(pgOut).toEqual({
+      evidence_id:evidenceId,
+      quote:"searchable quote 中文",
+      source:"材料",
+      quality_score:null,
+      reliability:"uncertain",
+      reasoning:"决策模型不可用——回退手动评估",
+    });
+    expect(Number((await client.query("SELECT COUNT(*)::int AS n FROM events")).rows[0].n)).toBe(beforeEvents);
+    expect((await client.query("SELECT note FROM evidence WHERE id=$1",[evidenceId])).rows[0].note).toBe(beforeNote);
+
+    // Successful evaluation against real PG: updates target evidence.note and logs evidence.assess event.
+    const ormFixture = createWorkspaceOrmFixture();
+    const asyncStore = new AsyncResearchStore(target);
+    const prevSid = process.env.YGL_SESSION;
+    process.env.YGL_SESSION = "b8-a";
+    try {
+      let emitted: any;
+      const env: any = {
+        ctx: { json: true, color: false, quiet: false, emitJson: (p: unknown) => { emitted = p; }, failJson: (m: string) => { emitted = { error: m }; } },
+        db: null,
+        store: null,
+        asyncStore,
+        pgUrl: target,
+        orm: { getOrm: () => { throw new Error("sqlite ORM must not be called"); }, getPgOrm: () => ormFixture.getPgOrm(target) },
+        cordis: { ops: { assessEvidence: async () => ({ quality_score: 4, reliability: "high", reasoning: "verified on real PG" }) } },
+        home,
+        group: "research",
+        args: { flags: { p: "alpha", json: true } },
+      };
+      const rc = await runResearch(env, "evidence", ["assess", evidenceId], { flags: { p: "alpha", json: true }, _: ["research", "evidence", "assess", evidenceId] });
+      expect(rc).toBe(0);
+      expect(emitted).toMatchObject({ evidence_id: evidenceId, quality_score: 4, reliability: "high", reasoning: "verified on real PG" });
+      const afterNote = (await client.query("SELECT note FROM evidence WHERE id=$1", [evidenceId])).rows[0].note;
+      expect(afterNote).toContain("[assess:4/5 high] verified on real PG");
+      const evRows = (await client.query("SELECT payload FROM events WHERE kind='evidence.assess' AND entity='evidence' AND entity_id=$1", [evidenceId])).rows;
+      expect(evRows).toHaveLength(1);
+      expect(JSON.parse(evRows[0].payload)).toMatchObject({ quality_score: 4, reliability: "high", reasoning: "verified on real PG" });
+    } finally {
+      if (prevSid === undefined) delete process.env.YGL_SESSION; else process.env.YGL_SESSION = prevSid;
+      await asyncStore.close();
+      await ormFixture.closeOrm();
+    }
+
+    const foreign=cli(["research","evidence","assess",evidenceId,"-p","beta","--json"]);
+    expect(foreign.rc).toBe(1);
+    expect(JSON.parse(foreign.out).error).toContain("belongs to project 'alpha'");
+    const missing=cli(["research","evidence","assess","ev_missing_pg","--json"]);
+    expect(missing.rc).toBe(1);
+    expect(JSON.parse(missing.out).error).toContain("evidence not found: ev_missing_pg");
   });
 
   // #176 W1: `claim evaluate` is no longer behind the PG gate. A missing id is a

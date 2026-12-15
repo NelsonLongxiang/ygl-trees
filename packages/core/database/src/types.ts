@@ -62,6 +62,8 @@ export interface Env {
   dbFile?: string;
   /** Validated PG target, never a credential source from argv. */
   pgUrl?: string;
+  /** Deferred PG workspace binding for commands that must not bind before network/model success. */
+  bindPgWorkspace?: () => Promise<void>;
   /** Running application version for diagnostics and verifier provenance. */
   version?: string;
 }

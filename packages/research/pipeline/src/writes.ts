@@ -739,6 +739,52 @@ export async function claimEvaluateLog(
   });
 }
 
+/**
+ * #176 W1: Persist a successful `research evidence assess` verdict onto the target
+ * evidence row (`note`, preserving any prior human note and replacing any previous
+ * `[assess:...]` tag) and record an `evidence.assess` event in the same transaction.
+ * Offline/unavailable fallbacks (`quality_score === null`) never call this writer.
+ */
+export async function evidenceAssessRecord(
+  ds: DataSource,
+  projectId: string,
+  evidenceId: string,
+  verdict: { quality_score: number; reliability: string; reasoning: string },
+): Promise<{ note: string }> {
+  return runTx(ds, async (mgr) => {
+    const isPg = ormDialect(mgr) === "postgres";
+    if (isPg) {
+      await requirePgColumns(mgr, {
+        evidence: ["id", "project_id", "note"],
+        projects: ["id", "status"],
+        events: ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"],
+      });
+      await assertPgWriteTarget(mgr);
+      await assertPgProjectWritable(mgr, projectId);
+    }
+    const rows = (await stateRows(
+      mgr,
+      isPg
+        ? "SELECT id, note FROM evidence WHERE id=? AND project_id=? FOR UPDATE"
+        : "SELECT id, note FROM evidence WHERE id=? AND project_id=?",
+      [evidenceId, projectId],
+    )) as Array<{ id: string; note?: string | null }>;
+    if (!rows.length) {
+      throw isPg ? new PgWriteError(`evidence not found: ${evidenceId}`) : new Error(`evidence not found: ${evidenceId}`);
+    }
+    const tag = `[assess:${verdict.quality_score}/5 ${verdict.reliability}]${verdict.reasoning ? ` ${verdict.reasoning}` : ""}`;
+    const prior = String(rows[0].note || "").replace(/(?:^|\n)\[assess:[^\n]*$/m, "").trim();
+    const nextNote = prior ? `${prior}\n${tag}` : tag;
+    await stateRows(mgr, "UPDATE evidence SET note=? WHERE id=? AND project_id=?", [nextNote, evidenceId, projectId]);
+    await logEvent(mgr, "evidence.assess", "evidence", evidenceId, {
+      quality_score: verdict.quality_score,
+      reliability: verdict.reliability,
+      reasoning: verdict.reasoning,
+    });
+    return { note: nextNote };
+  });
+}
+
 export async function claimResolve(ds: DataSource, claimId: string, status: string, note = ""): Promise<void> {
   return runTx(ds, async (mgr) => {
     if (ormDialect(mgr) === "postgres") await preparePgClaimMutation(mgr, claimId);

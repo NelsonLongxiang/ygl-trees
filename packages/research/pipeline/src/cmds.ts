@@ -12,14 +12,14 @@ import { validateScope } from "../../../core/text/src/scope";
 
 import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { resolveProject, ambiguousProject, projectSample, projectCount, currentSelectionVia, selectionChangeWarning, idNotFound, ownerProjectName } from "../../../core/database/src/selection";
-import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, claimEvaluateLog as writes_claimEvaluateLog, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
+import { PgWriteError as writes_PgWriteError, QuoteMismatchError as writes_QuoteMismatchError, type WriteResult as writes_WriteResult, claimAdd as writes_claimAdd, claimAddBatch as writes_claimAddBatch, claimRescope as writes_claimRescope, claimLink as writes_claimLink, claimResolve as writes_claimResolve, claimUnlink as writes_claimUnlink, claimUnresolve as writes_claimUnresolve, claimEvaluateLog as writes_claimEvaluateLog, evidenceAdd as writes_evidenceAdd, evidenceAddBatch as writes_evidenceAddBatch, evidenceAssessRecord as writes_evidenceAssessRecord, evidenceRemove as writes_evidenceRemove, queryAdd as writes_queryAdd, queryAttach as writes_queryAttach, queryDone as writes_queryDone, sourceAdd as writes_sourceAdd, sourceAddBatch as writes_sourceAddBatch, sourceRemove as writes_sourceRemove } from "./writes";
 import { run as runPredictions } from "./predict-cmds";
-import { configGet, configGetNumber } from "../../../core/database/src/config";
+import { configGet, configGetNumber, specOf } from "../../../core/database/src/config";
 // 0.91a: bare claim.eval INSERTs gain bus emission — static import per
 // direct-032bf3b4 (require-in-catch silently dies under ESM hosts).
 import { emitEvent } from "../../../core/text/src/eventbus";
 import { Claim, Evidence, Query, Source } from "./entities";
-import { unavailableClaimEvaluation } from "./claim-eval-result";
+import { unavailableClaimEvaluation, unavailableEvidenceAssessment } from "./claim-eval-result";
 
 // #83（评审席 direct-f5453873 裁点）：research source/claim add --batch <file.jsonl>。
 // 整批拒——先行全量校验（坏行点名行号+字段，rc2，零写入），通过后在**单个**事务内落库；
@@ -543,75 +543,92 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: research source fetch <http(s)://url> [--tags ..] [--confidence A|B|C]");
         return 2;
       }
+      const timeoutMsRaw = env.pgUrl
+        ? Number(await env.asyncStore.configValue("fetch.timeout_ms", specOf("fetch.timeout_ms")?.def ?? "15000"))
+        : configGetNumber(env.db, "fetch.timeout_ms");
+      const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0 ? timeoutMsRaw : 15_000;
+      const userAgent = env.pgUrl
+        ? await env.asyncStore.configValue("fetch.user_agent", specOf("fetch.user_agent")?.def ?? "ygl-trees/0.1 (research-agent)")
+        : configGet(env.db, "fetch.user_agent");
+      const defaultConf = args.flags.confidence
+        ? String(args.flags.confidence)
+        : env.pgUrl
+          ? await env.asyncStore.configValue("default_confidence", specOf("default_confidence")?.def ?? "B")
+          : configGet(env.db, "default_confidence");
       // Node 18+ global fetch; nothing is stored unless the whole pipeline
       // succeeds, so a failed fetch leaves zero side effects. Returns a
       // promise so main() keeps the db open until the fetch settles.
-      return fetch(url, {
-        redirect: "follow",
-        signal: AbortSignal.timeout(configGetNumber(env.db, "fetch.timeout_ms")),
-        headers: { "user-agent": configGet(env.db, "fetch.user_agent") },
-      })
-        .then(async (res): Promise<number> => {
-          if (!res.ok) {
-            bad(ctx, `fetch failed: HTTP ${res.status} ${url}`);
-            return 1;
-          }
-          const ct = res.headers.get("content-type") || "";
-          if (!/text\/html|application\/xhtml|text\/plain/i.test(ct)) {
-            bad(ctx, `unsupported content-type '${ct || "(none)"}' — fetch handles html/plain only (no JS rendering)`);
-            return 1;
-          }
-          const raw = await res.text();
-          const title = (/<title[^>]*>([^<]*)<\/title>/i.exec(raw)?.[1] || url).replace(/\s+/g, " ").trim().slice(0, 200);
-          const metaDesc =
-            (/<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(raw)?.[1] ||
-              /<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']/i.exec(raw)?.[1] ||
-              "").replace(/\s+/g, " ").trim();
-          const text = raw
-            .replace(/<script[\s\S]*?<\/script>/gi, " ")
-            .replace(/<style[\s\S]*?<\/style>/gi, " ")
-            .replace(/<!--[\s\S]*?-->/g, " ")
-            .replace(/<\/(p|div|li|h[1-6]|tr|section|article|blockquote)>/gi, "\n")
-            .replace(/<br\s*\/?>/gi, "\n")
-            .replace(/<[^>]+>/g, " ")
-            .replace(/&nbsp;/gi, " ")
-            .replace(/&amp;/gi, "&")
-            .replace(/&lt;/gi, "<")
-            .replace(/&gt;/gi, ">")
-            .replace(/&quot;/gi, '"')
-            .replace(/&#39;/gi, "'")
-            .replace(/[ \t]+/g, " ")
-            .replace(/\n\s*\n+/g, "\n")
-            .trim()
-            .slice(0, 50_000);
-          const thin = text.replace(/\s/g, "").length < 500;
-          const ds = await sqliteOrm(env);
-          const r = await writes_sourceAdd(ds, project.id, {
-            title,
-            url,
-            abstract: metaDesc.slice(0, 500),
-            content: text,
-            engine: "fetch",
-            relevance: 0,
-            confidence: String(args.flags.confidence || configGet(env.db, "default_confidence")),
-            tags: String(args.flags.tags || (thin ? "needs_review" : "")),
-          });
-          writeResult(ctx, r as any, (row) => `fetched: ${row.id}  ${clip(title, 60)}`);
-          if (!ctx.json)
-            out(
-              ctx,
-              paint(
-                C.dim,
-                `  ${(text.length / 1000).toFixed(1)}k chars text · ${metaDesc ? "meta description" : "no meta"}${thin ? " · thin content → tagged needs_review" : ""}`,
-                ctx.color
-              )
-            );
-          return 0;
-        })
-        .catch((e: any): number => {
-          bad(ctx, `fetch failed: ${e?.message || e} (15s timeout; JS-rendered sites unsupported)`);
-          return 1;
+      let title = "", metaDesc = "", text = "", thin = false;
+      try {
+        const res = await fetch(url, {
+          redirect: "follow",
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { "user-agent": userAgent },
         });
+        if (!res.ok) {
+          bad(ctx, `fetch failed: HTTP ${res.status} ${url}`);
+          return 1;
+        }
+        const ct = res.headers.get("content-type") || "";
+        if (!/text\/html|application\/xhtml|text\/plain/i.test(ct)) {
+          bad(ctx, `unsupported content-type '${ct || "(none)"}' — fetch handles html/plain only (no JS rendering)`);
+          return 1;
+        }
+        const raw = await res.text();
+        title = (/<title[^>]*>([^<]*)<\/title>/i.exec(raw)?.[1] || url).replace(/\s+/g, " ").trim().slice(0, 200);
+        metaDesc =
+          (/<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(raw)?.[1] ||
+            /<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']/i.exec(raw)?.[1] ||
+            "").replace(/\s+/g, " ").trim();
+        text = raw
+          .replace(/<script[\s\S]*?<\/script>/gi, " ")
+          .replace(/<style[\s\S]*?<\/style>/gi, " ")
+          .replace(/<!--[\s\S]*?-->/g, " ")
+          .replace(/<\/(p|div|li|h[1-6]|tr|section|article|blockquote)>/gi, "\n")
+          .replace(/<br\s*\/?>/gi, "\n")
+          .replace(/<[^>]+>/g, " ")
+          .replace(/&nbsp;/gi, " ")
+          .replace(/&amp;/gi, "&")
+          .replace(/&lt;/gi, "<")
+          .replace(/&gt;/gi, ">")
+          .replace(/&quot;/gi, '"')
+          .replace(/&#39;/gi, "'")
+          .replace(/[ \t]+/g, " ")
+          .replace(/\n\s*\n+/g, "\n")
+          .trim()
+          .slice(0, 50_000);
+        thin = text.replace(/\s/g, "").length < 500;
+      } catch (e: any) {
+        bad(ctx, `fetch failed: ${e?.message || e} (15s timeout; JS-rendered sites unsupported)`);
+        return 1;
+      }
+      try {
+        if (env.pgUrl) await env.bindPgWorkspace?.();
+        const ds = await workspaceOrm(env);
+        const r = await writes_sourceAdd(ds, project.id, {
+          title,
+          url,
+          abstract: metaDesc.slice(0, 500),
+          content: text,
+          engine: "fetch",
+          relevance: 0,
+          confidence: defaultConf,
+          tags: String(args.flags.tags || (thin ? "needs_review" : "")),
+        });
+        writeResult(ctx, r as any, (row) => `fetched: ${row.id}  ${clip(title, 60)}`);
+        if (!ctx.json)
+          out(
+            ctx,
+            paint(
+              C.dim,
+              `  ${(text.length / 1000).toFixed(1)}k chars text · ${metaDesc ? "meta description" : "no meta"}${thin ? " · thin content → tagged needs_review" : ""}`,
+              ctx.color
+            )
+          );
+        return 0;
+      } catch (e: any) {
+        return reportFailure(env, writeError(env, e));
+      }
     }
     if (subAction === "list") {
       const min = Number(args.flags.min || -1);
@@ -803,19 +820,20 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         bad(ctx, "usage: research evidence assess <evidenceId>");
         return 2;
       }
-      const ev = store.db.get(
+      const ev = await readOne(
+        env,
         `SELECT e.quote, e.locator, s.title AS source_title, s.url AS source_url
            FROM evidence e LEFT JOIN sources s ON s.id = e.source_id
           WHERE e.id = ? AND e.project_id = ?`,
         [id, project.id]
       ) as any;
       if (!ev) {
-        bad(ctx, idNotFound(env.db, "evidence", id, "evidence"));
+        bad(ctx, await mutationNotFound(env, "evidence", id, "evidence"));
         return 1;
       }
       // 0.86 M7-1: model-eval via ctx.ops (Cordis service) — no cross-package
-      // require. Fallback = offline-shaped result when the service isn't up
-      // (crash-safety boot path constructs env without full services).
+      // require. Fallback = shared offline result matching SQLite when no model
+      // token is configured or the service isn't loaded (#176 W1).
       const opsEval = (env as any).cordis?.ops;
       const assess = opsEval
         ? opsEval.assessEvidence({
@@ -824,8 +842,21 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
             source_title: ev.source_title || "(无来源)",
             source_url: ev.source_url,
           })
-        : Promise.resolve({ quality_score: null, reliability: "unavailable", reasoning: "eval service unavailable (ops plugin not loaded)" });
-      return assess.then((result: any) => {
+        : Promise.resolve(unavailableEvidenceAssessment());
+      return assess.then(async (result: any) => {
+      if (result.quality_score !== null && result.quality_score !== undefined) {
+        try {
+          if (env.pgUrl) await env.bindPgWorkspace?.();
+          const ds = await workspaceOrm(env);
+          await writes_evidenceAssessRecord(ds, project.id, id, {
+            quality_score: Number(result.quality_score),
+            reliability: String(result.reliability ?? "uncertain"),
+            reasoning: String(result.reasoning ?? ""),
+          });
+        } catch (e: any) {
+          return reportFailure(env, writeError(env, e));
+        }
+      }
       if (ctx.json) {
         emitJson(ctx, {
           evidence_id: id,
