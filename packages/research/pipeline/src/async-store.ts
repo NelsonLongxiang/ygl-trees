@@ -83,7 +83,31 @@ export class AsyncResearchStore {
   async sourceList(projectId: string, minRelevance?: number): Promise<Row[]> {
     this.guard(); return this.sync!.sourceList(projectId, minRelevance);
   }
+  /** #176 W1: search sources.ngram_tsv in the selected project and use the
+   *  SQLite-style title/abstract fallback when FTS finds nothing. Ranking
+   *  differences are recorded in docs/pg-compat-drift.md. */
   async sourceSearch(projectId: string, q: string): Promise<Row[]> {
+    if (this.adb.dialect === "pg") {
+      const tokens = this.searchTokens(q);
+      if (tokens.length) {
+        const rows = await this.aggregateTsv(
+          "sources", "sources s ON s.id=f.id", "s.project_id=?", [projectId], "s.title", tokens, 50,
+          (r) => ({ id: r.id, title: r.__title, url: r.__url, relevance: r.__relevance, confidence: r.__confidence, tags: r.__tags }),
+          ", s.title AS __title, s.url AS __url, s.relevance AS __relevance, s.confidence AS __confidence, s.tags AS __tags",
+        );
+        // Store.fts() falls back when no row matched any token; keep the same recall.
+        if (rows.length) return rows;
+      }
+      // SQLite fallback: title LIKE ? OR abstract LIKE ? (ASCII case folded on PG).
+      const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      const lower = "abcdefghijklmnopqrstuvwxyz";
+      const pattern = "%" + String(q || "").replace(/[A-Z]/g, (ch) => ch.toLowerCase()) + "%";
+      return this.adb.all(
+        `SELECT id, title, url, relevance, confidence FROM sources WHERE project_id=?
+           AND (translate(title, '${upper}', '${lower}') LIKE ? ESCAPE '' OR translate(abstract, '${upper}', '${lower}') LIKE ? ESCAPE '') LIMIT 50`,
+        [projectId, pattern, pattern],
+      );
+    }
     this.guard(); return this.sync!.sourceSearch(projectId, q);
   }
   async sourceGet(id: string): Promise<Row | null> {
@@ -151,7 +175,7 @@ export class AsyncResearchStore {
   }
 
   /** One dialect's per-token candidate query for a base-table tsvector column. */
-  private async tsvCandidates(table: string, join: string, where: string, params: unknown[], boostExpr: string, tokens: string[], limit: number): Promise<Array<{ id: string; rank: number; row: Row }>> {
+  private async tsvCandidates(table: string, join: string, where: string, params: unknown[], boostExpr: string, tokens: string[], limit: number, cols?: string): Promise<Array<{ id: string; rank: number; row: Row }>> {
     const conds = [where, `f.ngram_tsv @@ to_tsquery('simple', ?)`].filter(Boolean).join(" AND ");
     const out: Array<{ id: string; rank: number; row: Row }> = [];
     for (const t of tokens) {
@@ -160,7 +184,7 @@ export class AsyncResearchStore {
       const clean = pgTsQuery(t);
       if (!clean) continue;
       const rows = await this.adb.all(
-        `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, to_tsquery('simple', ?)) AS rank${boostExpr ? `, lower(${boostExpr}) AS boost` : ""}${table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier"}`
+        `SELECT f.id AS id, ts_rank_cd(f.ngram_tsv, to_tsquery('simple', ?)) AS rank${boostExpr ? `, ${boostExpr} AS boost_text` : ""}${cols ?? (table === "kb_notes" ? ", k.title AS __title, k.tags AS __tags, k.confidence AS __confidence, k.reuse AS __reuse, k.origin AS __origin" : table === "skills" ? ", s.name AS __name, s.description AS __description, s.version AS __version" : ", n.key AS __key, n.name AS __name, n.tier AS __tier")}`
           + ` FROM ${table} f JOIN ${join} WHERE ${conds} ORDER BY rank DESC LIMIT ?`,
         [clean, ...params, clean, limit],
       );
@@ -192,7 +216,8 @@ export class AsyncResearchStore {
     const raw = includeRetired ? limit : limit + retired.size;
     let rows = tokens.length ? await this.aggregateTsv(
       "skills", "skills s ON s.id=f.id", "s.enabled=1", [], "s.name", tokens, raw,
-      (r) => ({ id: r.id, name: r.__name, description: r.__description, version: r.__version, hits: 0 }),
+      // Same projection as the SQLite skillMatch face; the hit count is `matched`.
+      (r) => ({ id: r.id, name: r.__name, description: r.__description, version: r.__version }),
     ) : [];
     if (!rows.length) {
       // Match the SQLite LIKE fallback: fold ASCII case and treat backslash literally.
@@ -213,17 +238,33 @@ export class AsyncResearchStore {
   }
 
   /** Aggregate per-token PG hits into Store.fts() ordering: hits DESC, boost DESC, rank DESC. */
-  private async aggregateTsv(table: string, join: string, where: string, params: unknown[], boostExpr: string, tokens: string[], limit: number, project: (r: any) => Row): Promise<Row[]> {
-    const agg = new Map<string, { hits: number; boost: number; rank: number; row: Row }>();
-    const candidates = await this.tsvCandidates(table, join, where, params, boostExpr, tokens, limit);
+  private async aggregateTsv(table: string, join: string, where: string, params: unknown[], boostExpr: string, tokens: string[], limit: number, project: (r: any) => Row, cols?: string): Promise<Row[]> {
+    const agg = new Map<string, { hits: number; rank: number; title: Row[string]; row: Row }>();
+    const candidates = await this.tsvCandidates(table, join, where, params, boostExpr, tokens, limit, cols);
     for (const c of candidates) {
       const prev = agg.get(c.id);
-      const lower = String((c.row as any).__title ?? (c.row as any).__name ?? (c.row as any).__key ?? "").toLowerCase();
-      const boosted = tokens.some((t) => lower.includes(t.toLowerCase())) ? 1 : 0;
-      if (prev) { prev.hits += 1; prev.rank += c.rank; prev.boost += boosted; }
-      else agg.set(c.id, { hits: 1, boost: boosted, rank: c.rank, row: project(c.row) });
+      if (prev) {
+        prev.hits += 1;
+        prev.rank += c.rank;
+      } else {
+        agg.set(c.id, { hits: 1, rank: c.rank, title: c.row.boost_text, row: project(c.row) });
+      }
     }
-    return [...agg.values()]
+    if (!agg.size) return [];
+
+    // SQLite checks every distinct query token against each candidate's title,
+    // even when that token did not produce a full-text hit for the candidate.
+    // Fold ASCII case only and keep LIKE wildcards and literal backslashes.
+    const titles = [...agg.values()];
+    const boosts = await this.adb.all(
+      `SELECT (SELECT count(*)::int FROM unnest(?::text[]) AS token(pattern)
+                  WHERE translate(candidate.title, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+                        COLLATE "C" LIKE token.pattern ESCAPE '') AS boost
+         FROM unnest(?::text[]) WITH ORDINALITY AS candidate(title, pos)
+        ORDER BY candidate.pos`,
+      [tokens.map((token) => "%" + token + "%"), titles.map((candidate) => candidate.title)],
+    );
+    return titles.map((candidate, i) => ({ ...candidate, boost: Number(boosts[i].boost) }))
       .sort((a, b) => b.hits - a.hits || b.boost - a.boost || b.rank - a.rank)
       .slice(0, limit)
       .map((a) => ({ ...a.row, score: -a.hits, bm25: -a.rank, matched: a.hits, title_matched: a.boost }) as Row);
