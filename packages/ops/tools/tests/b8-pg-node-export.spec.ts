@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { PgAsyncDb } from "../../../core/database/src/asyncdb";
 import { exportPgTree } from "../../../techtree/model/src/async-store";
+import { canForParity } from "../../../techtree/model/tests/can-parity";
 import { migrateToPg } from "../src/pgsync";
 
 const ROOT = resolve(__dirname, "../../../..");
@@ -143,10 +144,26 @@ describe.skipIf(!adminUrl)("B8 real PG node export (isolated database)", () => {
       await adb.close();
     }
   });
-  // #176 W4 opened node search on PG; the refusal now covers decision-model --eval only.
-  it("node --eval stays refused with rc 2 and the refusal names the SQLite-only faces", () => {
-    const r = cli(["node", "can", "q", "--eval"]);
-    expect(r.rc, r.text).toBe(2);
-    expect(JSON.parse(r.out).error).toMatch(/needs the SQLite workspace face/);
-  });
+  it("node can --eval returns the same offline judgment on both backends", () => {
+    const sqlite = { YGL_DB_URL: "", YGL_HOME: join(dir, "sqlite-home"), YGL_EVAL_OFFLINE: "1" };
+    const pg = { YGL_EVAL_OFFLINE: "1" };
+    for (const opts of [sqlite, pg]) {
+      const r = cli(["node", "cond", "add", "a", "--tree", "t", "--name", "semantic", "--op", "eval", "--value", "Is the gate satisfied?"], opts);
+      expect(r.rc, r.text).toBe(0);
+    }
+    const args = ["node", "can", "a", "--tree", "t", "--eval"];
+    const a = cli(args, pg);
+    const b = cli(args, sqlite);
+    expect(a.rc, a.text).toBe(0);
+    expect(b.rc, b.text).toBe(0);
+    const result = JSON.parse(a.out);
+    expect(result.evaluated).toMatchObject([{ name: "semantic", outcome: "pending" }]);
+    expect(canForParity(result)).toEqual(canForParity(JSON.parse(b.out)));
+    const pathArgs = ["node", "path", "a", "--tree", "t", "--eval"];
+    const pgPath = cli(pathArgs, pg);
+    const sqlitePath = cli(pathArgs, sqlite);
+    expect(pgPath.rc, pgPath.text).toBe(0);
+    expect(sqlitePath.rc, sqlitePath.text).toBe(0);
+    expect(JSON.parse(pgPath.out)).toEqual(JSON.parse(sqlitePath.out));
+  }, 60000);
 });

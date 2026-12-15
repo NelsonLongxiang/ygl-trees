@@ -22,11 +22,11 @@ const cleanEnv = () => {
   for (const key of ["YGL_DB_URL", "YGL_PG_URL", "YGL_PROJECT", "YGL_TREE", "YGL_SESSION", "DSH_SESSION_ID", "NODE_OPTIONS"]) delete env[key];
   return env;
 };
-function cli(backend: "pg" | "sqlite", args: string[]) {
+function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string, string> = {}) {
   const env = backend === "pg"
     ? { ...cleanEnv(), YGL_HOME: pgHome, YGL_DB_URL: target, YGL_SESSION: "b8-tree", YGL_NO_UPDATE_CHECK: "1" }
     : { ...cleanEnv(), YGL_HOME: sqliteHome, YGL_DB_URL: "", YGL_SESSION: "b8-tree", YGL_NO_UPDATE_CHECK: "1" };
-  const r = spawnSync(process.execPath, [BIN, ...args], { cwd: ROOT, encoding: "utf8", timeout: 30000, env });
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd: ROOT, encoding: "utf8", timeout: 30000, env: { ...env, ...overrides } });
   const text = (r.stdout || "") + (r.stderr || "");
   // A killed child means the CLI printed its answer but never exited: an open PG handle, not a slow machine.
   expect(r.signal, `${backend} ${args.join(" ")}: process did not exit (open connection?) — ${text.slice(0, 200)}`).toBeNull();
@@ -210,15 +210,50 @@ describe.skipIf(!adminUrl)("#176 W1-T1 techtree on PG (golden vs SQLite)", () =>
     expect(existsSync(join(unboundHome, "pg-binding.json"))).toBe(false);
   });
 
-  it("faces outside T1–T6 stay refused on PG with rc 2: --eval (incl. cond --due --eval), --global", () => {
-    const evalR = cli("pg", ["node", "can", "B", "--eval", "--json"]);
-    expect(evalR.rc).toBe(2);
-    expect(JSON.parse(evalR.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
-    const dueEval = cli("pg", ["node", "cond", "--due", "--eval", "--json"]);
-    expect(dueEval.rc).toBe(2);
-    expect(JSON.parse(dueEval.out).error).toMatch(/--eval \(decision model\) needs the SQLite workspace face/);
+  it("offline eval on PG matches SQLite and leaves the PG workspace untouched", async () => {
+    for (const side of ["pg", "sqlite"] as const) {
+      for (const args of [
+        ["tree", "new", "eval-parity"],
+        ["node", "add", "judge", "--tree", "eval-parity"],
+        ["node", "cond", "add", "judge", "--tree", "eval-parity", "--name", "review", "--op", "eval", "--value", "Is the review complete by 2000-01-01?"],
+        ["config", "set", "eval.offline", "true"],
+      ]) {
+        const result = cli(side, [...args, "--json"]);
+        expect(result.rc, result.text).toBe(0);
+      }
+    }
+    const { Client } = require("pg");
+    const c = new Client({ connectionString: target });
+    await c.connect();
+    const unboundHome = join(dir, "pg-eval-unbound-home");
+    const state = async () => (await c.query(`
+      SELECT (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM events e) AS events,
+             (SELECT jsonb_agg(to_jsonb(m) ORDER BY key) FROM meta m) AS meta,
+             (SELECT jsonb_agg(to_jsonb(s) ORDER BY tree_id, node_id, context) FROM node_state s) AS states
+    `)).rows[0];
+    try {
+      const before = await state();
+      const pairs = [
+        ["node", "can", "judge", "--tree", "eval-parity", "--eval"],
+        ["node", "ready", "--tree", "eval-parity", "--eval"],
+        ["node", "cond", "--due", "--days", "7", "--eval"],
+      ];
+      for (const args of pairs) {
+        const pg = cli("pg", [...args, "--json"], { YGL_HOME: unboundHome, YGL_EVAL_OFFLINE: "" });
+        const sq = cli("sqlite", [...args, "--json"], { YGL_EVAL_OFFLINE: "" });
+        expect(pg.rc, pg.text).toBe(0);
+        expect(sq.rc, sq.text).toBe(0);
+        const result = normalise(JSON.parse(pg.out));
+        expect(result).toEqual(normalise(JSON.parse(sq.out)));
+        if (args[1] === "can") expect(result.evaluated).toMatchObject([{ outcome: "pending" }]);
+        if (args[1] === "ready") expect(result.eval_pending).toMatchObject([{ key: "judge", results: [{ outcome: "pending" }] }]);
+        if (args[1] === "cond") expect(result).toEqual(expect.arrayContaining([expect.objectContaining({ tree: "eval-parity", name: "review", outcome: "pending" })]));
+      }
+      expect(await state()).toEqual(before);
+      expect(existsSync(unboundHome)).toBe(false);
+    } finally { await c.end(); }
     expect(cli("pg", ["tree", "use", "w1-tree", "--global", "--json"]).rc).toBe(2);
-  });
+  }, 60000);
 
   it("W4: node search matches SQLite on PG for Chinese, English and compound tokens, scopes to the tree and stays read-only", () => {
     // Distinct names per node so that equal-hit ties are broken by relevance, not by insertion order.
