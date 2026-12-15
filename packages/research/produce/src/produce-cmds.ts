@@ -1,4 +1,4 @@
-import { sqliteOrm, workspaceOrm } from "../../../core/database/src/orm-access";
+import { workspaceOrm } from "../../../core/database/src/orm-access";
 /** produce group — evidence-backed outline → sections → report.
  *  Writes run on the TypeORM write service (src/writes.ts); reads stay on
  *  Store until their own migration batch. */
@@ -416,110 +416,130 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     }
 
     case "report": {
-      const claimsAll = store.claimList(pid);
-      // #241: a claim with an outgoing superseded-by rel to another claim in the
-      // same project is replaced — the report lists its replacement instead of
-      // the old item (摘要/主要结论/待补证据 all see the filtered set).
-      const supRows = (store.db.all(
-        "SELECT r.src_id, r.dst_id FROM relations r JOIN claims c ON c.id=r.dst_id AND c.project_id=? WHERE r.src_type='claim' AND r.dst_type='claim' AND r.rel='superseded-by'",
-        [pid]
-      ) ?? []) as Array<{ src_id: string; dst_id: string }>;
-      const supersededBy = new Map(supRows.map((r) => [String(r.src_id), String(r.dst_id)]));
-      const claims = claimsAll.filter((c: any) => !supersededBy.has(String(c.id)));
-      const evidence = store.evidenceList(pid);
-      const sources = store.sourceList(pid);
-      // #240: a revised section (same title, higher version) replaces the old body in
-      // the report while staying where the title FIRST appeared — no command deletes
-      // sections, so "latest version per title" is the only clean-report reading.
-      // Older versions stay queryable via produce list / produce show.
-      const sections = store.db.all(
-        "SELECT a.title, a.content, a.version FROM artifacts a" +
-          " JOIN (SELECT title, MAX(version) AS mv FROM artifacts WHERE project_id=? AND kind='section' GROUP BY title) m" +
-          " ON a.title=m.title AND a.version=m.mv AND a.project_id=? AND a.kind='section'" +
-          " ORDER BY (SELECT MIN(created) FROM artifacts f WHERE f.project_id=a.project_id AND f.kind='section' AND f.title=a.title), a.created",
-        [pid, pid]
-      );
-      const evIndex = new Map(evidence.map((e: any, i: number) => [e.id, i + 1]));
-      const L: string[] = [];
-      L.push(`# ${project.name}`, "");
-      L.push(`_generated ${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC by ygl-trees_`, "");
-      if (project.question) L.push(`**研究问题**：${project.question}`, "");
+      try {
+        // Use the recorded event time in both databases. Migrated events may have no seq.
+        const claimsAll = await env.asyncStore.query(
+          `SELECT c.id, c.text, c.status, c.confidence,
+                  (SELECT e.payload FROM events e WHERE e.kind='claim.eval' AND e.entity_id=c.id
+                    ORDER BY e.ts DESC, e.seq DESC NULLS LAST, e.id DESC LIMIT 1) AS eval_payload
+             FROM claims c WHERE c.project_id=? ORDER BY c.created, c.id`,
+          [pid],
+        );
+        // #241: only same-project replacements suppress a claim.
+        const supRows = await env.asyncStore.query(
+          `SELECT r.src_id, r.dst_id FROM relations r
+             JOIN claims src ON src.id=r.src_id
+             JOIN claims dst ON dst.id=r.dst_id AND dst.project_id=src.project_id
+            WHERE src.project_id=? AND r.src_type='claim' AND r.dst_type='claim' AND r.rel='superseded-by'
+            ORDER BY r.src_id, r.dst_id`,
+          [pid],
+        );
+        const supersededBy = new Map(supRows.map((r) => [String(r.src_id), String(r.dst_id)]));
+        const claims = claimsAll.filter((c) => !supersededBy.has(String(c.id)));
+        const evidence = await env.asyncStore.query(
+          `SELECT e.id, s.title AS source, e.locator, e.quote FROM evidence e
+             JOIN sources s ON s.id=e.source_id AND s.project_id=e.project_id
+            WHERE e.project_id=? ORDER BY e.created, e.id`,
+          [pid],
+        );
+        const sources = await env.asyncStore.query(
+          "SELECT title, url, confidence FROM sources WHERE project_id=? AND relevance>=-1 ORDER BY relevance DESC, retrieved_at DESC, id",
+          [pid],
+        );
+        // #240: render the latest body at the position of the first version of each title.
+        const sections = await env.asyncStore.query(
+          `SELECT a.title, a.content FROM artifacts a
+             JOIN (SELECT title, MAX(version) AS version, MIN(created) AS first_created
+                     FROM artifacts WHERE project_id=? AND kind='section' GROUP BY title) s
+               ON a.title=s.title AND a.version=s.version
+            WHERE a.project_id=? AND a.kind='section' ORDER BY s.first_created, a.created, a.id`,
+          [pid, pid],
+        );
+        const links = await env.asyncStore.query(
+          `SELECT l.claim_id, l.evidence_id FROM claim_evidence l JOIN claims c ON c.id=l.claim_id
+            WHERE c.project_id=? ORDER BY l.claim_id, l.evidence_id`,
+          [pid],
+        );
+        const linksByClaim = new Map<string, string[]>();
+        for (const { claim_id, evidence_id } of links) {
+          const ids = linksByClaim.get(claim_id);
+          if (ids) ids.push(evidence_id);
+          else linksByClaim.set(claim_id, [evidence_id]);
+        }
+        const evIndex = new Map(evidence.map((e: any, i: number) => [e.id, i + 1]));
+        const L: string[] = [];
+        L.push(`# ${project.name}`, "");
+        L.push(`_generated ${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC by ygl-trees_`, "");
+        if (project.question) L.push(`**研究问题**：${project.question}`, "");
 
-      L.push("## 摘要", "");
-      const supported = claims.filter((c: any) => c.status === "supported");
-      const contested = claims.filter((c: any) => c.status === "contested");
-      const unverified = claims.filter((c: any) => c.status === "unverified");
-      L.push(
-        `共 ${claims.length} 条断言（${supported.length} 条已证实、${contested.length} 条存争议、${unverified.length} 条待验证），` +
-          `基于 ${evidence.length} 条证据、${sources.length} 个来源。`,
-        ""
-      );
-      // #241: name each replaced claim once, with its replacement.
-      for (const [oldId, newId] of supersededBy) {
-        const oldClaim = claimsAll.find((c: any) => String(c.id) === oldId);
-        if (!oldClaim) continue;
-        L.push(`> 已由新版替代：${oldClaim.text} → \`${newId}\``, "");
-      }
+        L.push("## 摘要", "");
+        const supported = claims.filter((c: any) => c.status === "supported");
+        const contested = claims.filter((c: any) => c.status === "contested");
+        const unverified = claims.filter((c: any) => c.status === "unverified");
+        L.push(
+          `共 ${claims.length} 条断言（${supported.length} 条已证实、${contested.length} 条存争议、${unverified.length} 条待验证），` +
+            `基于 ${evidence.length} 条证据、${sources.length} 个来源。`,
+          ""
+        );
+        // #241: name each replaced claim once, with its replacement.
+        for (const [oldId, newId] of supersededBy) {
+          const oldClaim = claimsAll.find((c: any) => String(c.id) === oldId);
+          if (!oldClaim) continue;
+          L.push(`> 已由新版替代：${oldClaim.text} → \`${newId}\``, "");
+        }
 
-      L.push("## 主要结论", "");
-      claims.forEach((c: any, i: number) => {
-        const links = store.db.all("SELECT evidence_id,stance FROM claim_evidence WHERE claim_id=?", [c.id]);
-        const cites = links.map((l: any) => `[${evIndex.get(l.evidence_id) ?? "?"}]`).join("");
-        const mark =
-          c.status === "supported" ? "✓" : c.status === "refuted" ? "✗" : c.status === "contested" ? "⚠" : "?";
-        L.push(`${i + 1}. ${mark} ${c.text} ${cites ? ` ${cites}` : "_（无证据支撑）_"}  `);
-        L.push(`   _置信度 ${c.confidence}，状态 ${c.status}_`);
-        // R15 深度集成：如果决策模型已评估过（events 表有 claim.eval），附上模型评分
-        try {
-          const lastEval = store.db.get(
-            `SELECT payload FROM events WHERE kind='claim.eval' AND entity_id=? ORDER BY rowid DESC LIMIT 1`,
-            [c.id]
-          ) as any;
-          if (lastEval) {
-            const p = JSON.parse(lastEval.payload);
-            if (typeof p.model_confidence === "number") {
-              L.push(`   _模型置信度 ${p.label}（${p.model_confidence}/5）_`);
+        L.push("## 主要结论", "");
+        claims.forEach((c: any, i: number) => {
+          const cites = (linksByClaim.get(c.id) ?? []).map((id) => `[${evIndex.get(id) ?? "?"}]`).join("");
+          const mark =
+            c.status === "supported" ? "✓" : c.status === "refuted" ? "✗" : c.status === "contested" ? "⚠" : "?";
+          L.push(`${i + 1}. ${mark} ${c.text} ${cites ? ` ${cites}` : "_（无证据支撑）_"}  `);
+          L.push(`   _置信度 ${c.confidence}，状态 ${c.status}_`);
+          // R15 深度集成：如果决策模型已评估过（events 表有 claim.eval），附上模型评分
+          try {
+            if (c.eval_payload) {
+              const p = JSON.parse(c.eval_payload);
+              if (typeof p.model_confidence === "number") {
+                L.push(`   _模型置信度 ${p.label}（${p.model_confidence}/5）_`);
+              }
             }
-          }
-        } catch { /* events read is best-effort */ }
-      });
-      L.push("");
-
-      for (const s of sections) {
-        L.push(`## ${s.title}`, "", s.content, "");
-      }
-
-      L.push("## 证据清单", "");
-      evidence.forEach((e: any, i: number) => {
-        L.push(`[${i + 1}] ${e.source}${e.locator ? ` · ${e.locator}` : ""} — ${e.quote}`);
-      });
-      L.push("");
-
-      L.push("## 来源", "");
-      for (const s of sources) {
-        L.push(`- ${s.title}${s.url ? ` — ${s.url}` : ""} （置信度 ${s.confidence}）`);
-      }
-      L.push("", "## 局限与未决问题", "");
-      const weak = claims.filter((c: any) => c.status !== "supported");
-      if (!weak.length) L.push("_无_");
-      else for (const c of weak) L.push(`- 待补证据：${c.text}`);
-
-      const content = L.join("\n");
-      return sqliteOrm(env)
-        .then((ds) => writes_artifactAdd(ds, pid, "report", `${project.name} report`, content))
-        .then((r): number => {
-          if (ctx.json) emitJson(ctx, r.row, 2);
-          else {
-            ok(ctx, `report generated: ${r.row.id} (v${r.version})`);
-            out(ctx, content);
-            out(ctx, paint(C.dim, `\n  hint: ygl-trees produce export ${r.row.id} report.md`, ctx.color));
-          }
-          return 0;
-        })
-        .catch((e: any): number => {
-          bad(ctx, e?.message || String(e));
-          return 1;
+          } catch { /* Historical model payloads may be malformed. */ }
         });
+        L.push("");
+
+        for (const s of sections) {
+          L.push(`## ${s.title}`, "", s.content, "");
+        }
+
+        L.push("## 证据清单", "");
+        evidence.forEach((e: any, i: number) => {
+          L.push(`[${i + 1}] ${e.source}${e.locator ? ` · ${e.locator}` : ""} — ${e.quote}`);
+        });
+        L.push("");
+
+        L.push("## 来源", "");
+        for (const s of sources) {
+          L.push(`- ${s.title}${s.url ? ` — ${s.url}` : ""} （置信度 ${s.confidence}）`);
+        }
+        L.push("", "## 局限与未决问题", "");
+        const weak = claims.filter((c: any) => c.status !== "supported");
+        if (!weak.length) L.push("_无_");
+        else for (const c of weak) L.push(`- 待补证据：${c.text}`);
+
+        const content = L.join("\n");
+        const ds = await workspaceOrm(env);
+        const r = await writes_artifactAdd(ds, pid, "report", `${project.name} report`, content);
+        if (ctx.json) emitJson(ctx, r.row, 2);
+        else {
+          ok(ctx, `report generated: ${r.row.id} (v${r.version})`);
+          out(ctx, content);
+          out(ctx, paint(C.dim, `\n  hint: ygl-trees produce export ${r.row.id} report.md`, ctx.color));
+        }
+        return 0;
+      } catch (e: any) {
+        bad(ctx, errMsg(e));
+        return 1;
+      }
     }
 
     case "list":

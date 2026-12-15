@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { migrateToPg } from "../src/pgsync";
@@ -28,8 +28,9 @@ const cleanEnv = () => {
   return env;
 };
 
-function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string, string> = {}) {
-  const r = spawnSync(process.execPath, [BIN, ...args], {
+function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string, string> = {}, frozenAt?: number) {
+  const preload = frozenAt === undefined ? [] : ["--require", join(dir, "frozen-clock.cjs")];
+  const r = spawnSync(process.execPath, [...preload, BIN, ...args], {
     cwd: exportDir,
     encoding: "utf8",
     timeout: 20_000,
@@ -41,6 +42,7 @@ function cli(backend: "pg" | "sqlite", args: string[], overrides: Record<string,
       YGL_PROJECT: "alpha",
       YGL_NO_UPDATE_CHECK: "1",
       ...overrides,
+      ...(frozenAt === undefined ? {} : { B8_PRODUCE_FROZEN_MS: String(frozenAt) }),
     },
   });
   return { rc: r.status ?? -1, out: r.stdout || "", err: r.stderr || "", text: (r.stdout || "") + (r.stderr || "") };
@@ -77,6 +79,20 @@ function seedFixture(db: DB) {
     db.run("INSERT INTO evidence(id,project_id,source_id,quote,created,content_hash) VALUES(?,?,?,?,?,?)", [id, pid, source, quote, t1, id]);
   }
   db.run("INSERT INTO projects(id,name,created,updated) VALUES(?,?,?,?)", ["p-empty", "empty", t1, t1]);
+  db.run("INSERT INTO claim_evidence(claim_id,evidence_id) VALUES(?,?),(?,?)", ["c-a", "e-b", "c-a", "e-a"]);
+  for (const [id, from, to] of [["r-local", "c-c", "c-a"], ["r-foreign", "c-z", "c-other"]]) {
+    db.run("INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel) VALUES(?,'claim',?,'claim',?,'superseded-by')", [id, from, to]);
+  }
+  for (const [id, ts, claim, seq, payload] of [
+    ["eval-middle", t2, "c-a", 5, '{"model_confidence":2,"label":"same-time old"}'],
+    ["eval-a", t2, "c-a", 7, '{"model_confidence":4,"label":"latest model"}'],
+    ["eval-z", t2, "c-a", null, '{"model_confidence":3,"label":"same-time no seq"}'],
+    ["eval-backdated", t1, "c-a", 9, '{"model_confidence":1,"label":"backdated model"}'],
+    ["eval-invalid", t2, "c-b", null, "invalid payload"],
+    ["eval-unsequenced", t2, "c-z", null, '{"model_confidence":3,"label":"migrated model"}'],
+  ]) {
+    db.run("INSERT INTO events(id,ts,kind,entity,entity_id,seq,payload) VALUES(?,?,'claim.eval','claim',?,?,?)", [id, ts, claim, seq, payload]);
+  }
   // A pre-existing section v1 so a new same-title section must become v2, and a
   // foreign artifact that export must refuse to hand out under project alpha.
   db.run(
@@ -101,6 +117,22 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
     pgHome = join(dir, "pg-home"); mkdirSync(pgHome, { recursive: true });
     sqHome = join(dir, "sq-home"); mkdirSync(sqHome, { recursive: true });
     exportDir = join(dir, "exports"); mkdirSync(exportDir, { recursive: true });
+    // Preload the clock only in the CLI children that generate reports for the parity check.
+    writeFileSync(join(dir, "frozen-clock.cjs"), `
+const frozenAt = Number(process.env.B8_PRODUCE_FROZEN_MS);
+if (!Number.isSafeInteger(frozenAt)) throw new Error("missing frozen CLI clock");
+globalThis.Date = new Proxy(Date, {
+  construct(RealDate, args, newTarget) {
+    return Reflect.construct(RealDate, args.length ? args : [frozenAt], newTarget);
+  },
+  apply(RealDate) {
+    return new RealDate(frozenAt).toString();
+  },
+  get(RealDate, property, receiver) {
+    return property === "now" ? () => frozenAt : Reflect.get(RealDate, property, receiver);
+  },
+});
+`);
 
     dbName = "b8_prod_w_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
     admin = new Client({ connectionString: adminUrl }); await admin.connect();
@@ -266,6 +298,65 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
       }
     }
     expect(readdirSync(pgHome).filter((f) => f.endsWith(".db"))).toEqual([]);
+  });
+
+  it("compares raw reports at the same instant and isolates the timestamp across a second boundary", async () => {
+    const boundary = Date.parse("2026-12-15T10:30:00.000Z");
+    const beforeBoundary = boundary - 1;
+    const afterBoundary = boundary + 1;
+    // Preserve all Markdown except the runtime value on the third line for the cross-second check.
+    const normalizeGeneratedAt = (markdown: string) => {
+      const lines = markdown.split("\n");
+      const header = /^_generated \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC by ygl-trees_$/;
+      expect(lines[2]).toMatch(header);
+      lines[2] = "_generated <UTC timestamp> UTC by ygl-trees_";
+      return lines.join("\n");
+    };
+    const reports: Record<"pg" | "sqlite", any[]> = { pg: [], sqlite: [] };
+    for (const backend of ["pg", "sqlite"] as const) {
+      json(cli(backend, ["produce", "section", "报告背景", "--body", "obsolete body", "--json"]));
+      json(cli(backend, ["produce", "section", "报告方法", "--body", "method body", "--json"]));
+      json(cli(backend, ["produce", "section", "报告背景", "--body", "current body", "--json"]));
+      for (const version of [1, 2]) {
+        const frozenAt = version === 2 && backend === "sqlite" ? afterBoundary : beforeBoundary;
+        const report = json(cli(backend, ["produce", "report", "--json"], {}, frozenAt));
+        expect(report).toMatchObject({ project_id: "p-alpha", title: "alpha report", kind: "report", format: "markdown", version });
+        expect(json(cli(backend, ["produce", "show", report.id, "--json"]))).toEqual({ ...report, updated: "" });
+        reports[backend].push(report);
+      }
+      const body = reports[backend][0].content;
+      expect(body).toContain("共 3 条断言（1 条已证实、1 条存争议、1 条待验证），基于 2 条证据、1 个来源。");
+      expect(body).toContain("已由新版替代：旧口径已推翻 → \u0060c-a\u0060");
+      expect(body).toContain("✓ 往来已核对  [1][2]");
+      expect(body).toContain("[1] 核对记录 — 完成   核对");
+      expect(body).toContain("模型置信度 latest model（4/5）");
+      expect(body).toContain("模型置信度 migrated model（3/5）");
+      expect(body).toContain("待补证据：待确认");
+      expect(body).not.toMatch(/same-time|backdated|obsolete body|foreign claim|foreign source|foreign evidence|beta only/);
+      expect(body).toContain("## 报告背景\n\ncurrent body\n\n## 报告方法\n\nmethod body");
+      const events = backend === "pg" ? await pgEvents("artifact.add") : sqEvents("artifact.add");
+      for (const report of reports[backend]) {
+        expect(events.filter((event) => event.entity_id === report.id)).toMatchObject([
+          { kind: "artifact.add", entity: "artifact", payload: "report:alpha report v" + report.version },
+        ]);
+      }
+    }
+    for (const [i, pgReport] of reports.pg.entries()) {
+      const { content: pgContent, ...pgFields } = clockFree(pgReport);
+      const { content: sqliteContent, ...sqliteFields } = clockFree(reports.sqlite[i]);
+      expect(pgFields).toEqual(sqliteFields);
+      const before = "_generated 2026-12-15 10:29:59 UTC by ygl-trees_";
+      const after = "_generated 2026-12-15 10:30:00 UTC by ygl-trees_";
+      expect(pgContent.split("\n")[2]).toBe(before);
+      if (i === 0) {
+        expect(pgContent).toBe(sqliteContent);
+      } else {
+        expect(sqliteContent.split("\n")[2]).toBe(after);
+        expect(pgContent).not.toBe(sqliteContent);
+        expect(normalizeGeneratedAt(pgContent)).toBe(normalizeGeneratedAt(sqliteContent));
+      }
+    }
+    expect(readdirSync(pgHome).filter((file) => file.endsWith(".db"))).toEqual([]);
   });
 
   it("keeps empty outlines and archived-project refusals consistent across both backends", async () => {

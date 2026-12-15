@@ -141,8 +141,6 @@ describe.skipIf(!adminUrl)("B8 W1-P1 produce read-only CLI (official PG migratio
     expect(cli("pg", ["produce", "list", "-p", "old-arch", "--json"]).rc).toBe(1);
     expect(cli("pg", ["produce", "show", "nope", "-p", "alpha", "--json"]).rc).toBe(1);
 
-    // Report assembly still needs the SQLite read path.
-    expect(cli("pg", ["produce", "report", "-p", "alpha", "--json"]).rc).toBe(2);
     // roHome was never bound: read commands create nothing there.
     expect(existsSync(roHome)).toBe(false);
     // bindHome carries only the file written by `db bind-pg --read-only` itself.
