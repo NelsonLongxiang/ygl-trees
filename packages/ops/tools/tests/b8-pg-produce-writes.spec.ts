@@ -282,9 +282,15 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
     expect(readdirSync(pgHome).filter((f) => f.endsWith(".db"))).toEqual([]);
   });
 
-  it("generates and versions the same report on PG and SQLite", async () => {
-    // The generated header contains the CLI clock. Compare the remaining Markdown byte for byte.
-    const generated = /^_generated \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC by ygl-trees_$/m;
+  it("compares and versions report content with only the header clock normalized on PG and SQLite", async () => {
+    // Each CLI run records its own UTC wall time. Preserve all Markdown except that value.
+    const normalizeGeneratedAt = (markdown: string) => {
+      const lines = markdown.split("\n");
+      const header = /^_generated \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC by ygl-trees_$/;
+      expect(lines[2]).toMatch(header);
+      lines[2] = "_generated <UTC timestamp> UTC by ygl-trees_";
+      return lines.join("\n");
+    };
     const reports: Record<"pg" | "sqlite", any[]> = { pg: [], sqlite: [] };
     for (const backend of ["pg", "sqlite"] as const) {
       json(cli(backend, ["produce", "section", "报告背景", "--body", "obsolete body", "--json"]));
@@ -293,7 +299,6 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
       for (const version of [1, 2]) {
         const report = json(cli(backend, ["produce", "report", "--json"]));
         expect(report).toMatchObject({ project_id: "p-alpha", title: "alpha report", kind: "report", format: "markdown", version });
-        expect(report.content).toMatch(generated);
         expect(json(cli(backend, ["produce", "show", report.id, "--json"]))).toEqual({ ...report, updated: "" });
         reports[backend].push(report);
       }
@@ -314,8 +319,12 @@ describe.skipIf(!adminUrl)("B8 W1-P2 produce writes on PG (official migration)",
         ]);
       }
     }
-    const normalize = (rows: any[]) => rows.map((row) => clockFree({ ...row, content: row.content.replace(generated, "_generated_") }));
-    expect(normalize(reports.pg)).toEqual(normalize(reports.sqlite));
+    for (const [i, pgReport] of reports.pg.entries()) {
+      const { content: pgContent, ...pgFields } = clockFree(pgReport);
+      const { content: sqliteContent, ...sqliteFields } = clockFree(reports.sqlite[i]);
+      expect(pgFields).toEqual(sqliteFields);
+      expect(normalizeGeneratedAt(pgContent)).toBe(normalizeGeneratedAt(sqliteContent));
+    }
     expect(readdirSync(pgHome).filter((file) => file.endsWith(".db"))).toEqual([]);
   });
 
