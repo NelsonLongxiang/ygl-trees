@@ -140,7 +140,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `skill add/import/rm/enable/disable/link` 与 `kb promote` 在 PG 上可用（#176 W1）：`skill add`/`import` 经 `skillUpsertIn` 在单事务内校验会话、`backend_binding` 与 `skills.ngram_tsv` 生成列，写入 `skills`（含 `ngram` 触发 `ngram_tsv` 自动生成）与 `skill.upsert` 事件，读回时去掉 `ngram`/`ngram_tsv` 与 SQLite 输出同形；`skill rm` 同事务清理 `promoted-with` 关系与技能行；`skill enable`/`disable` 更新启用状态；`skill link` 仅建立本地目录符号链接，不写库；`kb promote` 复用同一 `skillUpsertIn` 写服务，在单事务内完成准入/退役校验、继承笔记 `scope`、重写 `promoted-with` 支撑快照并记录 `kb.promote` 事件。`skill init` 与 `skill refs` 仍返回 rc2。真 PG 对照见 [B8 skill 测试](../packages/ops/tools/tests/b8-pg-skill.spec.ts)。
 
-检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 claims_fulltext 与 verify_on_pg 明确 skip 并给原因；verify 仍走 SQLite 快照链。
+检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。claims 原来在两个后端都没有全文检索，只提供基表/events/list/show；不声称检索 PASS、不新加检索 schema。doctor 的 `claims_fulltext` 明确 skip。绑定的 PG 工作区通过 `verify_on_pg` 实际物化 SQLite 快照并检查完整性。PG 发布门执行 `db snapshot`，再将快照逐例复制后运行核心 corpus。`verify --db postgres://…` 继续拒绝。
 
 ### 断言授权键（schema v16）
 

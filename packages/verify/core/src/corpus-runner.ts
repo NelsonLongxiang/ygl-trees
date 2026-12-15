@@ -7,7 +7,7 @@
  *
  * @module @ygl/verify-core/corpus-runner
  */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,14 +57,14 @@ export interface CaseRun {
   diffs: string[];
 }
 
-export async function runCase(c: CorpusCase): Promise<CaseRun> {
+export async function runCase(c: CorpusCase, snapshot?: string): Promise<CaseRun> {
   const work = mkdtempSync(join(tmpdir(), `yglverify-${c.name}-`));
   let runner: SqliteRunner | null = null;
   try {
     const dbPath = join(work, "case.sqlite");
+    if (snapshot) copyFileSync(snapshot, dbPath);
     const db = openDatabaseSync(dbPath);
-    db.exec(readFileSync(join(c.dir, "db.sql"), "utf8"));
-    db.close();
+    try { db.exec(readFileSync(join(c.dir, "db.sql"), "utf8")); } finally { db.close(); }
     runner = new SqliteRunner(dbPath);
     const attachments = join(c.dir, "attachments");
     try {
@@ -88,9 +88,9 @@ export async function runCase(c: CorpusCase): Promise<CaseRun> {
 }
 
 /** 红队案例：期望在构造/运行期抛错（G3 门禁的「必须拒绝」面）。 */
-export async function runThrowCase(c: CorpusCase, pattern: string): Promise<CaseRun> {
+export async function runThrowCase(c: CorpusCase, pattern: string, snapshot?: string): Promise<CaseRun> {
   try {
-    const run = await runCase(c);
+    const run = await runCase(c, snapshot);
     return { name: c.name, report: run.report, diffs: [`expected throw /${pattern}/, but run completed with ${run.report.overall}`] };
   } catch (e) {
     const msg = (e as Error).message;
@@ -129,10 +129,10 @@ export function diff(expected: ExpectedProjection | undefined, report: VerifyRep
   return out;
 }
 
-export async function runCorpus(root: string): Promise<CaseRun[]> {
+export async function runCorpus(root: string, snapshot?: string): Promise<CaseRun[]> {
   const runs: CaseRun[] = [];
   for (const c of loadCases(root)) {
-    runs.push(c.meta.expect_throw ? await runThrowCase(c, c.meta.expect_throw) : await runCase(c));
+    runs.push(c.meta.expect_throw ? await runThrowCase(c, c.meta.expect_throw, snapshot) : await runCase(c, snapshot));
   }
   return runs;
 }

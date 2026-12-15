@@ -1,3 +1,4 @@
+import { populatePgSnapshot } from "./db-cmds";
 import { requireOrm } from "../../../core/database/src/orm-access";
 /**
  * doctor — one-stop health check for a ygl-trees workspace.
@@ -18,7 +19,7 @@ import { CONFIG_REGISTRY, configGetNumber, countSecretEvents, redactSecretEvents
 import { jobViews } from "./job-cmds";
 import { jobFamilies, staleTasks, taskView } from "../../../research/pipeline/src/lifecycle";
 import { parseEvalSpec } from "../../../techtree/eval/src/eval";
-import { SCHEMA_VERSION, pidAlive, admissionGate, clearDeadAdmission } from "../../../core/database/src/db";
+import { DB, dbPath as workspaceDbPath, SCHEMA_VERSION, pidAlive, admissionGate, clearDeadAdmission } from "../../../core/database/src/db";
 import { checkNativeAbi, checkSqliteDriver } from "../../../core/database/src/native-abi";
 import { resolveProject, projectSessionKey, projectCount, sessionId } from "../../../core/database/src/selection";
 import { listPlugins, profileDir } from "./plugins";
@@ -123,7 +124,19 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           }
           checks.push({ name: "claims_fulltext", status: "skip", detail: "not implemented in either backend: claims provides base rows, events and list/show only" });
         } catch { checks.push({ name: "pg_health", status: "fail", detail: pgFailure() }); }
-        for (const name of ["sqlite_fts", "sqlite_lock", "verify_on_pg"]) checks.push({ name, status: "skip", detail: "not applicable: verify remains the SQLite snapshot chain; no PG verification claim" });
+        for (const name of ["sqlite_fts", "sqlite_lock"]) checks.push({ name, status: "skip", detail: "SQLite workspace check" });
+        try {
+          const snapshot = new DB(":memory:", { managed: true });
+          try {
+            await populatePgSnapshot(env, workspaceDbPath(env.home), snapshot);
+            if (!snapshot.all("PRAGMA quick_check").every(row => row.quick_check === "ok")) throw new Error("snapshot integrity check failed");
+          } finally {
+            snapshot.closeStrict();
+          }
+          checks.push({ name: "verify_on_pg", status: "pass", detail: "PG workspace captured as an integrity-checked SQLite snapshot" });
+        } catch {
+          checks.push({ name: "verify_on_pg", status: "fail", detail: "PG workspace snapshot probe failed" });
+        }
         checks.push(checkNativeAbi());
         if (ctx.json) emitJson(ctx, checks, 2);
         else { head(ctx, "doctor — PG business workspace"); for (const c of checks) out(ctx, (c.status === "pass" ? "  ✓ " : c.status === "skip" ? "  - " : "  ✗ ") + c.name + ": " + c.detail); }

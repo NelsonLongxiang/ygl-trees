@@ -196,7 +196,7 @@ describe.skipIf(!adminUrl)("B8 real PG CLI (isolated database)", () => {
     const r = cli(["doctor", "--json"]); expect(r.rc, r.text).toBe(0);
     const checks = JSON.parse(r.out); expect(checks.filter((c:any) => c.status === "fail" || c.status === "warn")).toEqual([]);
     expect(checks.find((c:any) => c.name === "backend_binding").status).toBe("pass");
-    expect(checks.find((c:any) => c.name === "verify_on_pg").status).toBe("skip");
+    expect(checks.find((c:any) => c.name === "verify_on_pg").status).toBe("pass");
   });
   it("W1-PT1: patrol list and patrol findings are read-only PG projections matching SQLite shape without creating binding files", async () => {
     await client.query(
