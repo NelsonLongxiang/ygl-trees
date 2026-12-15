@@ -597,7 +597,7 @@ ${cl.text}
           counts.push(`${t}:skipped`);
           continue;
         }
-        const rows = exportableRows(db, t);
+        const rows = exportableRows(db, t, false, { safeIntegers: true });
         for (const r of rows) {
           const cols = Object.keys(r);
           const vals = cols.map((c) => sqlLit(r[c])).join(",");
@@ -609,7 +609,7 @@ ${cl.text}
       // 保证往返后检索面可用（kbSearch/skillMatch/sourceSearch 等）。
       lines.push(...ftsDdl);
       for (const t of FTS_TABLES) {
-        const rows = db.all(`SELECT * FROM ${t}`);
+        const rows = db.all(`SELECT * FROM ${t}`, [], { safeIntegers: true });
         for (const r of rows) {
           const cols = Object.keys(r);
           const vals = cols.map((c) => sqlLit(r[c])).join(",");
@@ -1180,7 +1180,7 @@ function buildDumpLines(db: any, lean: boolean, header: string[]): string[] {
   const counts: string[] = [];
   for (const t of dataTables) {
     if (skip.has(t)) { counts.push(`${t}:skipped`); continue; }
-    const rows = exportableRows(db, t);
+    const rows = exportableRows(db, t, false, { safeIntegers: true });
     for (const r of rows) {
       const cols = Object.keys(r);
       const vals = cols.map((c) => sqlLit(r[c])).join(",");
@@ -1190,7 +1190,7 @@ function buildDumpLines(db: any, lean: boolean, header: string[]): string[] {
   }
   lines.push(...ftsDdl);
   for (const t of FTS_TABLES) {
-    const rows = db.all(`SELECT * FROM ${t}`);
+    const rows = db.all(`SELECT * FROM ${t}`, [], { safeIntegers: true });
     for (const r of rows) {
       const cols = Object.keys(r);
       const vals = cols.map((c) => sqlLit(r[c])).join(",");
@@ -1204,6 +1204,6 @@ function buildDumpLines(db: any, lean: boolean, header: string[]): string[] {
 
 function sqlLit(v: any): string {
   if (v === null || v === undefined) return "NULL";
-  if (typeof v === "number") return String(v);
+  if (typeof v === "number" || typeof v === "bigint") return String(v);
   return `'${String(v).replace(/'/g, "''")}'`;
 }
