@@ -730,6 +730,41 @@ describe("verify prune --check-budget (#259 C3/D3 read-only storage budget audit
     expect(tree(h)).toEqual(before);
   });
 
+  it.skipIf(process.platform === "win32")("bundled CLI refuses a linked prune journal (#259)", () => {
+    const h = home();
+    const log = join(h, "verify", "prune-log.jsonl");
+    const outside = join(h, "outside.jsonl");
+    const journal = JSON.stringify({ event: "complete", at: day(1) }) + "\n";
+    writeFileSync(outside, journal);
+    symlinkSync(outside, log);
+    const before = tree(h);
+
+    const env = { ...process.env, YGL_HOME: h, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+    const result = spawnSync(process.execPath, [BIN, "verify", "prune", "--check-budget", "--json"], { cwd: ROOT, encoding: "utf8", env });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      overall: "FAIL",
+      over_budget: false,
+      unreadable: [log + ": symbolic link"],
+      prune_log_entries: 0,
+      last_pruned_at: null,
+    });
+    expect(tree(h)).toEqual(before);
+    expect(readFileSync(outside, "utf8")).toBe(journal);
+  });
+
+  it("reports a directory in place of a prune journal as unreadable", () => {
+    const root = join(home(), "verify");
+    const journal = join(root, "prune-log.jsonl");
+    mkdirSync(journal);
+    expect(measureVerifyStorage(root)).toMatchObject({
+      verdict: "FAIL",
+      over_budget: false,
+      unreadable: [journal + ": not a regular file"],
+      prune_log_entries: 0,
+      last_pruned_at: null,
+    });
+  });
   it("bundled CLI counts completed prunes in a mixed-version journal (#259 C2)", () => {
     const h = home();
     const log = join(h, "verify", "prune-log.jsonl");
