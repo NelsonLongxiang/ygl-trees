@@ -170,7 +170,7 @@
     },
     {
       "path": "scripts/mutation-pins.mjs",
-      "sha256": "de85b9b4fe0648b1febe36e5efac1515af763f501b9e7ec35b75bf8b8ebde559",
+      "sha256": "a50ae62a054560fd927f9d567f30635e9f2c2d57054e2d865371fecdb9518b1c",
       "role": "gate"
     },
     {
@@ -2149,12 +2149,28 @@
       "at": "2026-12-17T13:06:42.177Z"
     },
     {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "de85b9b4fe0648b1febe36e5efac1515af763f501b9e7ec35b75bf8b8ebde559",
+      "new_sha256": "d1493bbfe396fdb8fc4a8ab575c551d715e9d426d87bb2dfd9e16ad33aa0d047",
+      "reason": "#96 G5: add fail-closed --verify <receipt.json> [--head <ref>] verifier for release mutation-pin receipts",
+      "actor": "agy-neon",
+      "at": "2026-12-17T13:30:58.092Z"
+    },
+    {
       "path": "scripts/ratchet.mjs",
       "old_sha256": "637833776ec05a2a88090f00312019685da61ab4b07505fd8f2a48bab2c53cde",
       "new_sha256": "4bfce8db90d2700985f6c61dfa40126d3bf829821ecb77719d6abc6b9dee9f83",
       "reason": "#96 G6 rework (#519): reject --record colliding with ratchet-baseline.json (including symlinks) with rc=2",
       "actor": "agy-neon",
       "at": "2026-12-17T13:39:45.549Z"
+    },
+    {
+      "path": "scripts/mutation-pins.mjs",
+      "old_sha256": "d1493bbfe396fdb8fc4a8ab575c551d715e9d426d87bb2dfd9e16ad33aa0d047",
+      "new_sha256": "a50ae62a054560fd927f9d567f30635e9f2c2d57054e2d865371fecdb9518b1c",
+      "reason": "#96 G5 rework (#521): emit single {\"error\"} JSON on --json CLI/fatal errors and enforce strict calendar ISO 8601 date validation in --verify",
+      "actor": "agy-neon",
+      "at": "2026-12-17T14:27:33.888Z"
     }
   ],
   "kind": "engine",
