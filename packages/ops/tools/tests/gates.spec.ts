@@ -361,6 +361,45 @@ describe("#96 G4 commit-claims", () => {
       const lineBadJson = JSON.parse(lineRefBad.stdout);
       expect(lineBadJson.misses).toHaveLength(1);
       expect(lineBadJson.misses[0]).toMatchObject({ path: "scripts/tool.mjs" });
+
+      // 4) Merge commit must diff ONLY against first parent: a file changed on master (second-parent diff only)
+      // must NOT satisfy a merge message claiming it was modified by the merge.
+      git("checkout", "-qb", "topic-second-parent");
+      writeFileSync(join(root, "docs/topic.md"), "topic\n");
+      git("add", "docs/topic.md");
+      git("commit", "-qm", "docs: add docs/topic.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "docs/master.md"), "master\n");
+      git("add", "docs/master.md");
+      git("commit", "-qm", "docs: add docs/master.md");
+      git("merge", "--no-ff", "-q", "-m", "merge: brings docs/topic.md and falsely claims docs/master.md", "topic-second-parent");
+      const secondParentMiss = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(secondParentMiss.status, secondParentMiss.stdout + secondParentMiss.stderr).toBe(1);
+      const secondParentJson = JSON.parse(secondParentMiss.stdout);
+      expect(secondParentJson.misses).toHaveLength(1);
+      expect(secondParentJson.misses[0]).toMatchObject({ path: "docs/master.md" });
+
+      // 5) Real tracked file whose name ends with a line-anchor suffix (e.g. docs/master.md#L12)
+      // must NOT be collapsed into docs/master.md when only docs/master.md was modified.
+      writeFileSync(join(root, "docs/master.md#L12"), "literal anchor file\n");
+      git("add", "docs/master.md#L12");
+      git("commit", "-qm", "docs: add `docs/master.md#L12`");
+      const realAnchorAdd = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(realAnchorAdd.status, realAnchorAdd.stdout + realAnchorAdd.stderr).toBe(0);
+
+      writeFileSync(join(root, "docs/master.md"), "master v2\n");
+      git("commit", "-qam", "docs: falsely claims `docs/master.md#L12` while only touching docs/master.md");
+      const realAnchorMiss = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(realAnchorMiss.status, realAnchorMiss.stdout + realAnchorMiss.stderr).toBe(1);
+      const realAnchorJson = JSON.parse(realAnchorMiss.stdout);
+      expect(realAnchorJson.misses).toHaveLength(1);
+      expect(realAnchorJson.misses[0]).toMatchObject({ path: "docs/master.md#L12" });
+
+      // Meanwhile, a non-existent line anchor (#L99) on docs/master.md still normalizes to docs/master.md.
+      writeFileSync(join(root, "docs/master.md"), "master v3\n");
+      git("commit", "-qam", "docs: update `docs/master.md#L99`");
+      const virtualAnchorOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(virtualAnchorOk.status, virtualAnchorOk.stdout + virtualAnchorOk.stderr).toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }

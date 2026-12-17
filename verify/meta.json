@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "4558b4924482c48e01ee7a543de0a43fa2324e0480bd0904d9023d16dd9d269d",
+      "sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
       "role": "gate"
     },
     {
@@ -2091,6 +2091,14 @@
       "reason": "#96 G8 enforce SemVer arg, npm/tag version parity, digest binding, and atomic --record",
       "actor": "agy-neon",
       "at": "2026-12-17T02:11:17.685Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "4558b4924482c48e01ee7a543de0a43fa2324e0480bd0904d9023d16dd9d269d",
+      "new_sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
+      "reason": "#96 G4 rework (#510): diff merges against first parent only and prefer real tracked paths before stripping line anchors",
+      "actor": "agy-neon",
+      "at": "2026-12-17T03:08:01.529Z"
     }
   ],
   "kind": "engine",
