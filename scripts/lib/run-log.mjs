@@ -85,6 +85,52 @@ export function isValidReleaseVersion(raw) {
   return typeof raw === "string" && RELEASE_SEMVER_RE.test(raw);
 }
 
+function runNpmProbe(args, { run, env, cwd, platform = process.platform }) {
+  const options = { cwd, env, encoding: "utf8", timeout: 60_000 };
+  return needsCmdShim("npm", platform)
+    ? run("cmd", ["/c", "npm", ...args], options)
+    : run("npm", args, options);
+}
+
+function parseRegistry(value) {
+  try {
+    const url = new URL(value);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.search || url.hash) return null;
+    return url;
+  } catch { return null; }
+}
+
+/** Confirm the full registry endpoint. Only the origin is safe to include in diagnostics. */
+export function confirmedReleaseRegistry(expected, options) {
+  const release = parseRegistry(expected);
+  if (!release || release.username || release.password || release.hostname.replace(/\.$/, "") === "registry.npmjs.org") return null;
+  const result = runNpmProbe(["config", "get", "registry"], options);
+  if (result.status !== 0) return null;
+  const effective = parseRegistry(result.stdout);
+  if (!effective || effective.origin !== release.origin) return null;
+  if (effective.pathname.replace(/\/$/, "") !== release.pathname.replace(/\/$/, "")) return null;
+  return release.origin;
+}
+
+/** Query the exact G8 release version. An ambiguous response leaves the regular bootstrap in charge. */
+export function npmVersionPublished(version, options) {
+  const spec = `ygl-trees@${version}`;
+  const result = runNpmProbe(["view", spec, "version", "--json"], options);
+  let data;
+  try { data = JSON.parse(result.stdout); } catch {}
+  if (result.status === 0) return data === version ? true : null;
+  if (result.error || result.signal) return null;
+  const missing = `No match found for version ${version}`;
+  if (data?.error?.code === "E404" && data.error.summary === missing) return false;
+  // Older npm versions may only report the version-specific error on stderr.
+  const lines = String(result.stderr ?? "").split(/\r?\n/);
+  for (const prefix of ["npm error", "npm ERR!"]) {
+    if (lines.includes(`${prefix} code E404`) && lines.includes(`${prefix} 404 ${missing}`)) return false;
+  }
+  return null;
+}
+
+
 /** Verify that `<pkgDir>/package.json` exists and matches the expected package name and exact version. */
 export function assertPackageVersion(pkgDir, expectedVersion, expectedName = "ygl-trees") {
   const pkgPath = join(pkgDir, "package.json");

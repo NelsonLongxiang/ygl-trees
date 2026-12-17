@@ -15,7 +15,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
+import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, confirmedReleaseRegistry, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
 
 const argv = process.argv.slice(2);
 let version = "";
@@ -48,13 +48,39 @@ if (!isValidReleaseVersion(version)) {
   console.error(`post-release-check: invalid release version '${version}' (expected bare SemVer like 0.131.0, without leading 'v')`);
   process.exit(2);
 }
-const REPO = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: pathname keeps %7E1 (8.3 short name) / %20 — fileURLToPath decodes
-// #98 复核（macOS）：工作目录**出仓**（os.tmpdir）——仓内会让 npm 向上找到仓库根的
-// workspace package.json（同名 ygl-trees + workspace: 依赖）而崩溃。
+const REPO = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: fileURLToPath decodes spaces and 8.3 names
+// Both npm commands share a fresh, private package root. This isolates project .npmrc and workspace lookup.
 const WORK = mkdtempSync(join(os.tmpdir(), "ygl-post-release-"));
+const npmDir = join(WORK, "npm-install");
+mkdirSync(npmDir);
+writeFileSync(join(npmDir, "package.json"), JSON.stringify({ name: "post-release-probe", version: "0.0.0", private: true }, null, 2));
+const droppedEnv = new Set();
+const npmEnv = stepEnv({ keepNpmRegistry: true });
+const npmProbe = { run: spawnSync, env: npmEnv, cwd: npmDir };
+const origin = confirmedReleaseRegistry(process.env.YGL_G8_RELEASE_REGISTRY, npmProbe);
+const published = origin ? npmVersionPublished(version, npmProbe) : null;
+if (published === false) {
+  const source = Object.keys(npmEnv).some(k => k.toLowerCase() === "npm_config_registry")
+    ? "npm_config_registry" : "npm user/global/default configuration";
+  const detail = `ygl-trees@${version} is not available in the npm registry (E404; ${source}, origin ${origin})`;
+  rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  const record = {
+    gate: "G8", version, tag_commit: null, npm_bin_sha256: null, tag_bin_sha256: null,
+    steps: [{ step: "npm-version-preflight", status: "fail", detail, logs: [] }],
+    rc: 1, at: new Date().toISOString(), work_dir: null, logs_dir: null, diagnostics: null,
+    env_dropped: [...droppedEnv].sort(),
+  };
+  saveReceipt(record);
+  console.log(JSON.stringify(record, null, 2));
+  console.error(`G8: ${detail}. Run G8 after the version is available.`);
+  process.exit(1);
+}
+if (!origin) console.error("G8: preflight skipped because the internal release registry is unconfirmed (YGL_G8_RELEASE_REGISTRY)");
+else if (published === null) console.error("G8: preflight skipped because npm did not confirm the version");
+
 const LOGS = join(WORK, "logs");
 mkdirSync(LOGS, { recursive: true });
-// #98: 平台分流——win 用 .cmd 垫片经 shell，非 win 直接可执行（npm/pnpm 带 shebang）。
+// #98: use the Windows shim only for commands that need it.
 const isWin = process.platform === "win32";
 
 /**
@@ -82,11 +108,22 @@ function run(cmd, args, { cwd, env, logName, timeout = 45 * 60_000 } = {}) {
  * （npm_* / pnpm_* / PNPM_* / YGL_* / INIT_CWD / B8_TEST_PG_ADMIN_URL / B8_SQLITE_BASELINE_BIN），
  * 防止宿主的 YGL_DB_URL 漏进 db init / verify meta 导致 rc=2，并按需绑定隔离 YGL_HOME。
  */
-const droppedEnv = new Set();
 function stepEnv(opts = {}) {
   const { env, dropped } = sanitizeG8Env(process.env, opts);
   for (const k of dropped) droppedEnv.add(k);
   return env;
+}
+
+/** Write the receipt atomically and report the write failure in the same JSON shape as a normal G8 failure. */
+function saveReceipt(record) {
+  if (!recordPath) return;
+  try {
+    writeReceiptAtomic(recordPath, JSON.stringify(record, null, 2) + "\n");
+  } catch (err) {
+    record.rc = 1;
+    record.record_error = String(err?.message || err);
+    console.error(`\nG8: failed to write receipt ${recordPath}: ${record.record_error}`);
+  }
 }
 
 /** 失败时把日志尾部带回记录里（仅作摘要，完整日志在 logFile）。 */
@@ -152,15 +189,11 @@ let tagBinSha256 = null;
 console.error(`[G8] version=${version} work=${WORK}`);
 
 try {
-  mkdirSync(join(WORK, "npm-install"), { recursive: true });
-  // 再兜一层：该目录写最小 package.json（私有、无依赖），npm 不会向上继承任何 workspace
-  writeFileSync(join(WORK, "npm-install", "package.json"), JSON.stringify({ name: "post-release-probe", version: "0.0.0", private: true }, null, 2));
-
   step("npm-bootstrap", (rec) => {
-    const inst = run("npm", ["install", `ygl-trees@${version}`, "--no-fund", "--no-audit"], { cwd: join(WORK, "npm-install"), env: stepEnv({ keepNpmRegistry: true }), logName: "npm-install.log" });
+    const inst = run("npm", ["install", `ygl-trees@${version}`, "--no-fund", "--no-audit"], { cwd: npmDir, env: npmEnv, logName: "npm-install.log" });
     rec(inst.logFile); // #178: 先记账再判 rc——失败的命令也要留下日志路径
     must("npm install", inst);
-    const npmPkgDir = join(WORK, "npm-install", "node_modules", "ygl-trees");
+    const npmPkgDir = join(npmDir, "node_modules", "ygl-trees");
     assertPackageVersion(npmPkgDir, version);
     const npmBin = join(npmPkgDir, "dist", "bundle", "bin.cjs");
     npmBinSha256 = hashFileSha256(npmBin);
@@ -236,24 +269,13 @@ try {
     // #178: 各子步运行前被摘掉的调用方工具链与工作区覆写键（可核对环境是否干净）
     env_dropped: [...droppedEnv].sort(),
   };
-  let recordError = null;
-  if (recordPath) {
-    try {
-      writeReceiptAtomic(recordPath, JSON.stringify(record, null, 2) + "\n");
-    } catch (err) {
-      recordError = String(err?.message || err);
-      record.rc = 1;
-      record.record_error = recordError;
-      record.work_dir = WORK;
-      record.logs_dir = LOGS;
-      failed += 1;
-    }
+  saveReceipt(record);
+  if (record.record_error) {
+    record.work_dir = WORK;
+    record.logs_dir = LOGS;
+    failed += 1;
   }
-  const payload = JSON.stringify(record, null, 2);
-  console.log(payload);
-  if (recordError) {
-    console.error(`\nG8: failed to write receipt ${recordPath}: ${recordError}`);
-  }
+  console.log(JSON.stringify(record, null, 2));
   if (failed) {
     console.error(`\nG8: ${failed} step(s) failed — full stdout/stderr kept at ${LOGS}`);
     if (diagFile) console.error(`G8: failure snapshot at ${diagFile}`);
