@@ -85,7 +85,7 @@ function replace(db: any, kind: string, id: string, value: any, stamp: string, e
   }
   db.prepare("INSERT OR REPLACE INTO files VALUES(?,?,?)").run(kind,id,stamp);
 }
-/** #222: drop pruned runs from the index in one transaction (same "missing" rows a reconcile would write). */
+/** #222/#259: drop pruned runs from the index in one transaction (same "missing" rows a reconcile would write). */
 export function dropFromListIndex(root: string, runIds: string[]): void {
   if (!runIds.length || !existsSync(listIndexPath(root))) return;
   let db: any;
