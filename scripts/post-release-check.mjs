@@ -48,17 +48,26 @@ if (!isValidReleaseVersion(version)) {
   console.error(`post-release-check: invalid release version '${version}' (expected bare SemVer like 0.131.0, without leading 'v')`);
   process.exit(2);
 }
-// #96 G8 preflight: G8 is the POST-release re-run, so the package must already be on npm.
-// A tag without a published package (v0.131.0 / v0.132.0 while npm latest was 0.130.0) used to
-// fail only after a full tag clone + `pnpm test`. Ask the registry first and stop here, BEFORE any
-// WORK directory exists, so nothing is left to clean up. Only a definite E404 stops the run; an
-// unknown registry answer (offline box, 5xx) falls through and npm-bootstrap reports the real error.
+// Only a version-specific E404 can short-circuit the post-release verification.
+const droppedEnv = new Set();
 const published = npmVersionPublished(version, { run: spawnSync, env: stepEnv({ keepNpmRegistry: true }) });
-if (published.published === false) {
-  console.error(`G8: ${published.detail} — nothing to re-run. Publish ygl-trees@${version} first (or pass the version that is on npm).`);
+if (published === false) {
+  const detail = `ygl-trees@${version} is not available in the npm registry (E404)`;
+  const payload = JSON.stringify({
+    gate: "G8", version, tag_commit: null, npm_bin_sha256: null, tag_bin_sha256: null,
+    steps: [{ step: "npm-version-preflight", status: "fail", detail, logs: [] }],
+    rc: 1, at: new Date().toISOString(), work_dir: null, logs_dir: null, diagnostics: null,
+    env_dropped: [...droppedEnv].sort(),
+  }, null, 2);
+  if (recordPath) {
+    try { writeReceiptAtomic(recordPath, payload + "\n"); }
+    catch { console.error("G8: failed to write preflight receipt"); }
+  }
+  console.log(payload);
+  console.error(`G8: ${detail}. Run G8 after the version is available.`);
   process.exit(1);
 }
-if (published.published === null) console.error(`G8: preflight skipped — ${published.detail}`);
+if (published === null) console.error("G8: preflight skipped because npm did not confirm the version");
 
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: pathname keeps %7E1 (8.3 short name) / %20 — fileURLToPath decodes
 // #98 复核（macOS）：工作目录**出仓**（os.tmpdir）——仓内会让 npm 向上找到仓库根的
@@ -94,7 +103,6 @@ function run(cmd, args, { cwd, env, logName, timeout = 45 * 60_000 } = {}) {
  * （npm_* / pnpm_* / PNPM_* / YGL_* / INIT_CWD / B8_TEST_PG_ADMIN_URL / B8_SQLITE_BASELINE_BIN），
  * 防止宿主的 YGL_DB_URL 漏进 db init / verify meta 导致 rc=2，并按需绑定隔离 YGL_HOME。
  */
-const droppedEnv = new Set();
 function stepEnv(opts = {}) {
   const { env, dropped } = sanitizeG8Env(process.env, opts);
   for (const k of dropped) droppedEnv.add(k);

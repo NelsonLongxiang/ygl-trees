@@ -162,61 +162,46 @@ describe("G8 log handle (#178)", () => {
     expect(existsSync(untouchedReceipt)).toBe(false);
   });
 
-  // #96 G8 preflight. Shapes below are copied from real npm 10 output captured on 2026-12-17:
-  // published → stdout is a JSON string ("0.130.0"), rc 0; unpublished → rc 1 with
-  // "npm error code E404" on stderr. Older npm prints "npm ERR! code E404".
-  describe("#96 G8 preflight: npm package must exist before the post-release re-run starts", () => {
-    const fake = (status, stdout, stderr, error) => ({ status, stdout, stderr, error });
-    const calls = [];
-    const run = (cmd, args, opts) => { calls.push({ cmd, args, env: opts.env }); return fake(...cur); };
-    let cur;
-
-    it("published only when the registry answers the exact version as JSON (observed: \"0.130.0\" on npm 11)", () => {
-      cur = [0, "\"0.130.0\"\n", "npm warn config\n"];
-      expect(npmVersionPublished("0.130.0", { run })).toMatchObject({ published: true, detail: "ygl-trees@0.130.0 is on npm" });
-      // Not the expected shape → UNKNOWN, so a mirror/proxy/format change never reads as "unpublished".
-      for (const out of ["\"0.131.0\"\n", "0.130.0\n", "{\"ygl-trees\":\"0.130.0\"}\n", "", "null\n"]) {
-        cur = [0, out, ""];
-        expect(npmVersionPublished("0.130.0", { run }).published, JSON.stringify(out)).toBeNull();
-      }
-      expect(calls[0].args).toEqual(["view", "ygl-trees@0.130.0", "version", "--json"]);
-    });
-
-    it("treats E404 (both npm wordings) as not published", () => {
-      cur = [1, '{\n  "error": {\n    "code": "E404"\n', "npm error code E404\nnpm error 404 No match found for version 0.132.0\n"];
-      expect(npmVersionPublished("0.132.0", { run })).toMatchObject({ published: false });
-      cur = [1, "", "npm ERR! code E404\nnpm ERR! 404 Not Found\n"];
-      expect(npmVersionPublished("0.132.0", { run }).published).toBe(false);
-    });
-
-    it("never reports unpublished when the answer is unknown (offline, 5xx, other code, missing npm)", () => {
-      const unknowns = [
-        [1, "", "npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/ failed\n"],
-        [1, "", "npm error code E503\nnpm error 503 (a /404/ appears in this text)\n"], // 404 in prose, code is E503
-        [1, "", "npm error code E403\n"],
-        [null, "", "", Object.assign(new Error("spawn npm ENOENT"), { code: "ENOENT" })],
-      ];
-      for (const u of unknowns) {
-        cur = u;
-        expect(npmVersionPublished("0.130.0", { run }).published, JSON.stringify(u.slice(0, 3))).toBeNull();
+  describe("#96 G8 npm preflight", () => {
+    it("checks the exact version and uses the Windows npm shim when required", () => {
+      const env = { npm_config_registry: "https://registry.example" };
+      for (const platform of ["linux", "win32"]) {
+        const run = (cmd, args, opts) => {
+          const view = ["view", "ygl-trees@0.130.0", "version", "--json"];
+          expect(cmd).toBe(platform === "win32" ? "cmd" : "npm");
+          expect(args).toEqual(platform === "win32" ? ["/c", "npm", ...view] : view);
+          expect(opts.env).toBe(env);
+          return { status: 0, stdout: JSON.stringify("0.130.0") };
+        };
+        expect(npmVersionPublished("0.130.0", { run, env, platform })).toBe(true);
       }
     });
 
-    it("passes the sanitized registry env to npm view (no raw process.env)", () => {
-      calls.length = 0; cur = [0, '"0.130.0"', ""];
-      const env = sanitizeG8Env({ ...process.env, YGL_DB_URL: "postgres://x", npm_config_registry: "https://r.example" }, { keepNpmRegistry: true }).env;
-      npmVersionPublished("0.130.0", { run, env });
-      expect(calls[0].env).toBe(env);
-      expect(calls[0].env.YGL_DB_URL).toBeUndefined();
+    it("short-circuits only for the requested version's E404", () => {
+      const version = "0.132.0";
+      const missing = "No match found for version " + version;
+      const probe = (response) => npmVersionPublished(version, { run: () => response });
+      expect(probe({ status: 1, stdout: JSON.stringify({ error: { code: "E404", summary: missing } }) })).toBe(false);
+      for (const prefix of ["npm error", "npm ERR!"]) {
+        expect(probe({ status: 1, stderr: prefix + " code E404\n" + prefix + " 404 " + missing })).toBe(false);
+      }
+      for (const response of [
+        { status: 1, stderr: "npm error code E404\nnpm error 404 Not Found" },
+        { status: 1, stderr: "npm error code E503\nnpm error 503 request for /404/ failed" },
+        { status: 1, stderr: "npm error code EAI_AGAIN" },
+        { status: null, error: new Error("could not start npm") },
+        { status: 0, stdout: JSON.stringify("0.130.0") },
+        { status: 0, stdout: version },
+      ]) expect(probe(response)).toBeNull();
     });
   });
 
-  describe("#96 G8 preflight wiring in post-release-check.mjs", () => {
+  // These executable PATH stubs use POSIX shebangs. Windows command selection is covered above.
+  describe.skipIf(process.platform === "win32")("#96 G8 preflight wiring in post-release-check.mjs", () => {
     const mkBin = (name, npmRc, npmOut, npmErr) => {
       const bin = join(dir, "g8pre-" + name, "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "npm"), '#!/usr/bin/env bash\n' + npmErr.map((l) => "echo " + JSON.stringify(l) + " >&2").join("\n") + "\n" + (npmOut ? "echo " + JSON.stringify(npmOut) + "\n" : "") + "exit " + npmRc + "\n");
-      // git/pnpm stubs record that the script got past the preflight
       // git/pnpm stubs record that the script got past the preflight; the real install step is npm's.
       writeFileSync(join(bin, "git"), '#!/usr/bin/env bash\necho "GIT_REACHED" >> "$G8_PRE_TRACE"\necho stub >&2\nexit 1\n');
       writeFileSync(join(bin, "pnpm"), '#!/usr/bin/env bash\necho "PNPM_REACHED" >> "$G8_PRE_TRACE"\nexit 1\n');
@@ -229,16 +214,17 @@ describe("G8 log handle (#178)", () => {
 
     it("unpublished version: rc 1, one clear line, no clone, no WORK dir, no receipt overwrite", () => {
       const bin = mkBin("e404", 1, "", ["npm error code E404", "npm error 404 No match found for version 9.9.9"]);
-      const trace = join(dir, "g8pre-e404.trace"); const receipt = join(dir, "g8pre-e404.json");
-      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot, G8_PRE_TRACE: trace };
+      const trace = join(dir, "g8pre-e404.trace");
+      const receipt = join(dir, "g8pre-e404.json");
+      writeFileSync(receipt, '{"rc":0}\n');
+      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot, G8_PRE_TRACE: trace, YGL_DB_URL: "fixture" };
       const r = spawnSync(process.execPath, [G8_SCRIPT, "9.9.9", "--record", receipt], { env, encoding: "utf8", timeout: 20_000 });
       expect(r.status, r.stderr).toBe(1);
-      expect(r.stderr).toMatch(/ygl-trees@9\.9\.9 is not published to npm \(E404\)/);
-      expect(r.stderr).toMatch(/Publish ygl-trees@9\.9\.9 first/);
-      expect(existsSync(trace)).toBe(false); // git/pnpm never ran
-      expect(workDirs()).toEqual([]); // stopped before mkdtemp
-      expect(existsSync(receipt)).toBe(false); // nothing to record: no step ran
-      expect(r.stdout).toBe(""); // --json-ish stdout stays pure: no partial record
+      expect(r.stderr).toContain("ygl-trees@9.9.9 is not available in the npm registry (E404)");
+      expect(existsSync(trace)).toBe(false);
+      expect(workDirs()).toEqual([]);
+      expect(readFileSync(receipt, "utf8")).toBe(r.stdout);
+      expect(JSON.parse(r.stdout)).toMatchObject({ rc: 1, work_dir: null, env_dropped: ["YGL_DB_URL"], steps: [{ step: "npm-version-preflight", status: "fail" }] });
     });
 
     it("published version: no preflight noise, the run proceeds to the real steps", () => {

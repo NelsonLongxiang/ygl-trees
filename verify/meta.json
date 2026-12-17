@@ -155,7 +155,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "ab90c183784305d3e7a68f0a8b2e0328efae1a5e4c3bd8b7857447235ec0b857",
+      "sha256": "1468d628b06044d751abdbbe5663e3dced50628e138e0c0da3e21005de5f4b19",
       "role": "gate"
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "cf43cb01f94311d39c61eabdd57bec4536a429c6775d1a7b8fdbcb5ada3f9258",
+      "sha256": "0335b7fb92a9db5db4697933fbe0df9aa30bd2cf8e317d802283d35e45f7223a",
       "role": "gate"
     },
     {
@@ -2211,6 +2211,22 @@
       "reason": "#96 G8: stop before mkdtemp when the requested version is not on npm (E404), instead of failing after a full tag clone + pnpm test",
       "actor": "8ef12279",
       "at": "2026-12-17T19:06:03.137Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "ab90c183784305d3e7a68f0a8b2e0328efae1a5e4c3bd8b7857447235ec0b857",
+      "new_sha256": "1468d628b06044d751abdbbe5663e3dced50628e138e0c0da3e21005de5f4b19",
+      "reason": "#96 G8: use Windows npm shim and require a version-specific registry error",
+      "actor": "8ef12279",
+      "at": "2026-12-17T19:23:06.996Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "cf43cb01f94311d39c61eabdd57bec4536a429c6775d1a7b8fdbcb5ada3f9258",
+      "new_sha256": "0335b7fb92a9db5db4697933fbe0df9aa30bd2cf8e317d802283d35e45f7223a",
+      "reason": "#96 G8: preserve failure receipts and initialize sanitized env tracking before registry lookup",
+      "actor": "8ef12279",
+      "at": "2026-12-17T19:23:07.040Z"
     }
   ],
   "kind": "engine",
