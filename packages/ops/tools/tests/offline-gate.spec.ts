@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {spawnSync} from 'node:child_process';
-import {existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync,symlinkSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {chmodSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync,symlinkSync} from 'node:fs';
+import {delimiter,dirname,join,resolve} from 'node:path';
 const ROOT=resolve(__dirname,'../../../..');
 function fixture(mode:string){
  mkdirSync(join(ROOT,'tmp'),{recursive:true});const base=mkdtempSync(join(ROOT,'tmp/g1 temp-')),repo=join(base,'source');
@@ -179,6 +179,129 @@ describe('#96 G1 auditable release-tag receipt (--record / --json) and CLI guard
       });
     } finally {
       rmSync(badCtx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+});
+
+describe('#96 G1 real env -i home and credential isolation', () => {
+  function runRealEnvG1(opts: { failInstall?: boolean } = {}) {
+    mkdirSync(join(ROOT, 'tmp'), { recursive: true });
+    const base = mkdtempSync(join(ROOT, 'tmp/g1-iso-'));
+    const repo = join(base, 'source');
+    const fakeHostHome = join(base, 'host-home');
+    const fakeBin = join(base, 'bin');
+    const capturePath = join(base, 'captured.jsonl');
+    const receiptPath = join(base, 'g1-receipt.json');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    mkdirSync(join(fakeHostHome, '.ygl-trees'), { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+
+    // Seed host credential files that must never leak into the G1 test phase.
+    writeFileSync(join(fakeHostHome, '.vercel.ai-gateway.env'), 'token=host-secret-token\n', 'utf8');
+    writeFileSync(join(fakeHostHome, '.ygl-trees', 'config.json'), JSON.stringify({ decision_model_llm_token: 'host-db-secret' }), 'utf8');
+
+    writeFileSync(join(repo, 'scripts/offline-gate.sh'), readFileSync(join(ROOT, 'scripts/offline-gate.sh')));
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { 'build:bundle:only': 'tsdown --config ./tsdown.config.mjs apps/cli/src/bin.ts' } }));
+    writeFileSync(join(repo, 'tsdown.config.mjs'), 'export default {};');
+
+    const git = (gArgs: string[]) => {
+      const r = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...gArgs], { cwd: repo, encoding: 'utf8', timeout: 10000 });
+      expect(r.error).toBeUndefined();
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+    };
+    git(['init', '-q']);
+    git(['add', 'scripts/offline-gate.sh', 'package.json', 'tsdown.config.mjs']);
+    git(['commit', '-qm', 'g1 isolation fixture']);
+
+    // Stub `pnpm` only (do NOT stub `env`): exercises the real `env -i` invocations in offline-gate.sh.
+    const probeJs = join(fakeBin, 'pnpm-probe.cjs');
+    writeFileSync(probeJs, [
+      'const fs = require("node:fs");',
+      'const os = require("node:os");',
+      'const path = require("node:path");',
+      'const home = os.homedir();',
+      'const rec = {',
+      '  argv: process.argv.slice(2),',
+      '  homeEnv: process.env.HOME ?? null,',
+      '  userProfileEnv: process.env.USERPROFILE ?? null,',
+      '  tmpdirEnv: process.env.TMPDIR ?? null,',
+      '  homedir: home,',
+      '  hasGatewayEnvFile: fs.existsSync(path.join(home, ".vercel.ai-gateway.env")),',
+      '  hasYglHomeDir: fs.existsSync(path.join(home, ".ygl-trees")),',
+      '  leakedVars: ["AI_GATEWAY_API_KEY", "YGL_DB_URL", "YGL_PG_URL", "YGL_HOME", "YGL_EVAL_OFFLINE"].filter((k) => process.env[k] !== undefined),',
+      '};',
+      `fs.appendFileSync(${JSON.stringify(capturePath)}, JSON.stringify(rec) + "\\n", "utf8");`,
+      ...(opts.failInstall ? ['if (process.argv[2] === "install") process.exit(1);'] : []),
+    ].join('\n'), 'utf8');
+
+    const pnpmShim = join(fakeBin, 'pnpm');
+    writeFileSync(pnpmShim, `#!/usr/bin/env bash\nexec "${process.execPath.replaceAll('\\', '/')}" "${probeJs.replaceAll('\\', '/')}" "$@"\n`, 'utf8');
+    chmodSync(pnpmShim, 0o755);
+
+    const pathWithNodeAndStub = [fakeBin, dirname(process.execPath), process.env.PATH ?? ''].filter(Boolean).join(delimiter);
+    const chain = `bash "${repo.replaceAll('\\', '/')}/scripts/offline-gate.sh" HEAD --record "${receiptPath.replaceAll('\\', '/')}" --json`;
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts/run-sh.mjs'), chain], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        HOME: fakeHostHome,
+        USERPROFILE: fakeHostHome,
+        PATH: pathWithNodeAndStub,
+        AI_GATEWAY_API_KEY: 'env-secret-key',
+        YGL_DB_URL: 'postgres://user:pass@127.0.0.1:5432/prod',
+        YGL_PG_URL: 'postgres://user:pass@127.0.0.1:5432/prod',
+        YGL_HOME: join(fakeHostHome, '.ygl-trees'),
+        YGL_EVAL_OFFLINE: '0',
+      },
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    const records = existsSync(capturePath)
+      ? readFileSync(capturePath, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l))
+      : [];
+    const receipt = existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, 'utf8')) : null;
+    return { base, repo, fakeHostHome, r, records, receipt };
+  }
+
+  it('strips env credentials in both phases and isolates HOME/USERPROFILE/TMPDIR in the test phase so ~/.vercel.ai-gateway.env and ~/.ygl-trees cannot leak', () => {
+    const ctx = runRealEnvG1();
+    try {
+      expect(ctx.r.status, ctx.r.stdout + ctx.r.stderr).toBe(0);
+      expect(ctx.receipt).toMatchObject({ gate: 'G1', ok: true, exit_code: 0, failed_step: null });
+      expect(ctx.records).toHaveLength(2);
+
+      const [installRec, testRec] = ctx.records;
+      expect(installRec.argv).toEqual(['install', '--frozen-lockfile']);
+      expect(installRec.leakedVars).toEqual([]);
+      expect(installRec.hasGatewayEnvFile).toBe(true); // install keeps host HOME for pnpm store/cache
+      expect(installRec.tmpdirEnv).toMatch(/offline-gate\.[^/\\]+[/\\]tmp$/);
+
+      expect(testRec.argv).toEqual(['test']);
+      expect(testRec.leakedVars).toEqual([]);
+      expect(testRec.homeEnv).toMatch(/offline-gate\.[^/\\]+[/\\]home$/);
+      expect(testRec.userProfileEnv).toMatch(/offline-gate\.[^/\\]+[/\\]home$/);
+      expect(testRec.tmpdirEnv).toMatch(/offline-gate\.[^/\\]+[/\\]tmp$/);
+      expect(testRec.homedir).not.toBe(ctx.fakeHostHome);
+      expect(testRec.hasGatewayEnvFile).toBe(false);
+      expect(testRec.hasYglHomeDir).toBe(false);
+
+      // Entire WORK directory (repo + isolated home + isolated tmp) is cleaned on exit.
+      expect(require('node:fs').readdirSync(join(ctx.repo, 'tmp'))).toEqual([]);
+    } finally {
+      rmSync(ctx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('records failed_step=install and cleans up WORK when offline install fails', () => {
+    const ctx = runRealEnvG1({ failInstall: true });
+    try {
+      expect(ctx.r.status).toBe(1);
+      expect(ctx.records).toHaveLength(1);
+      expect(ctx.records[0].argv).toEqual(['install', '--frozen-lockfile']);
+      expect(ctx.receipt).toMatchObject({ gate: 'G1', ok: false, exit_code: 1, failed_step: 'install' });
+      expect(require('node:fs').readdirSync(join(ctx.repo, 'tmp'))).toEqual([]);
+    } finally {
+      rmSync(ctx.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 });

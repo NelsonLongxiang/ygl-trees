@@ -60,7 +60,7 @@ bash scripts/offline-gate.sh [ref] [--record <path>] [--json]  # 干净克隆 + 
 
 Bundle入口显式传`tsdown --config ./tsdown.config.mjs`，保留仓内minify/keepNames，不发现父目录配置。G1在干净环境校验构建命令固定该相对路径，并检查配置realpath位于本仓根（缺失或symlink指向仓外即拒绝），输出`offline-gate: tsdown config: <绝对路径>`。不可用外层配置读数或忽略仓内压缩配置的产物充当候选制品验收。
 
-G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为空或不在预期临时路径内时立即退出，不开始 clone 或注册删除 trap。只有已校验且存在的本轮工作目录才会在退出时清理。
+G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为空或不在预期临时路径内时立即退出，不开始 clone 或注册删除 trap。只有已校验且存在的本轮工作目录才会在退出时清理。`install` 阶段保留宿主 `HOME`/`USERPROFILE` 以复用本机 pnpm 缓存，`test` 阶段将 `HOME`（及 Windows `USERPROFILE`）切换至本轮隔离空目录、将 `TMPDIR` 切换至本轮隔离临时目录，阻断 `~/.vercel.ai-gateway.env` 与 `~/.ygl-trees` 等宿主主目录凭据或工作区状态泄漏进 `pnpm test`。
 
 ### G2 全量 diff 门 / G3 真调用门（评审过程门禁，检查清单项）
 
