@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync, execSync, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -422,7 +423,7 @@ describe("#96 G6 ratchet attribution", () => {
       const r = run([join(root, "scripts/ratchet.mjs"), "--json"], { cwd: root });
       expect(r.error).toBeUndefined(); expect(r.signal).toBeNull();
       expect(r.status, r.stdout + r.stderr).toBe(expectedRc);
-      const report = JSON.parse(r.stdout.slice(r.stdout.indexOf("{")));
+      const report = JSON.parse(r.stdout);
       expect(report.report.find((m: any) => m.metric === "bundle_bytes").value).toBe(Buffer.byteLength(entry) + chunkBytes);
       expect(readFileSync(join(root, "ratchet-baseline.json"), "utf8")).toBe(baseline);
     } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
@@ -557,7 +558,7 @@ describe("#96 G6 ratchet attribution", () => {
 
       const okDarwin = run([script, "--platform", "darwin", "--json"], { cwd: root });
       expect(okDarwin.status, okDarwin.stdout + okDarwin.stderr).toBe(0);
-      const darwinJson = JSON.parse(okDarwin.stdout.slice(okDarwin.stdout.indexOf("{")));
+      const darwinJson = JSON.parse(okDarwin.stdout);
       expect(darwinJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
         base: 8000,
         platform: "darwin",
@@ -572,7 +573,7 @@ describe("#96 G6 ratchet attribution", () => {
 
       const fallbackFreebsd = run([script, "--platform", "freebsd", "--json"], { cwd: root });
       expect(fallbackFreebsd.status, fallbackFreebsd.stdout + fallbackFreebsd.stderr).toBe(0);
-      const freebsdJson = JSON.parse(fallbackFreebsd.stdout.slice(fallbackFreebsd.stdout.indexOf("{")));
+      const freebsdJson = JSON.parse(fallbackFreebsd.stdout);
       expect(freebsdJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
         base: 5000,
         platform: "freebsd",
@@ -581,7 +582,7 @@ describe("#96 G6 ratchet attribution", () => {
 
       const nonNumericSolaris = run([script, "--platform", "solaris", "--json"], { cwd: root });
       expect(nonNumericSolaris.status, nonNumericSolaris.stdout + nonNumericSolaris.stderr).toBe(0);
-      const solarisJson = JSON.parse(nonNumericSolaris.stdout.slice(nonNumericSolaris.stdout.indexOf("{")));
+      const solarisJson = JSON.parse(nonNumericSolaris.stdout);
       expect(solarisJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
         base: 5000,
         platform: "solaris",
@@ -590,7 +591,7 @@ describe("#96 G6 ratchet attribution", () => {
 
       const failWin = run([script, "--platform", "win32", "--json"], { cwd: root });
       expect(failWin.status, failWin.stdout + failWin.stderr).toBe(1);
-      const winJson = JSON.parse(failWin.stdout.slice(failWin.stdout.indexOf("{")));
+      const winJson = JSON.parse(failWin.stdout);
       expect(winJson.ok).toBe(false);
       expect(winJson.report.find((m: any) => m.metric === "cold_start_ms")).toMatchObject({
         base: 1,
@@ -693,12 +694,125 @@ describe("#96 G6 ratchet attribution", () => {
         ["--platform", "__proto__"],
         ["--platform", "constructor"],
         ["--platform", "win32", "--platform", "linux"],
+        ["--platform=linux"],
       ]) {
         const r = run([script, ...flags]);
         expect(r.status, JSON.stringify(flags) + "\n" + r.stderr).toBe(2);
         expect(r.stderr).toMatch(/--platform requires one valid platform name/);
         expect(readFileSync(baselinePath, "utf8")).toBe(original);
       }
+    });
+  });
+
+  it("#96 G6: keeps --json stdout pure when metrics tighten or seed, rejects invalid read-only/duplicate CLI args with rc2, and writes atomic --record receipts", () => {
+    withAttributionFixture((script, baselinePath, original, root) => {
+      for (const dir of ["dist/bundle", "dist/apps/web/dist"]) mkdirSync(join(root, dir), { recursive: true });
+      const entry = 'console.log("fixture-version");';
+      writeFileSync(join(root, "dist/bundle/bin.cjs"), entry);
+      writeFileSync(join(root, "dist/apps/web/dist/index.html"), "123456");
+
+      // 1) Read-only and duplicate CLI errors exit rc2 without touching baseline or writing a receipt.
+      const badReceipt = join(root, "receipts/should-not-exist.json");
+      const dirTarget = join(root, "receipts/existing-dir");
+      mkdirSync(dirTarget, { recursive: true });
+      const symlinkTarget = join(root, "receipts/baseline-link.json");
+      if (process.platform !== "win32") symlinkSync(baselinePath, symlinkTarget);
+      for (const flags of [
+        ["--bogus"],
+        ["--reason", "#96: forgot --write"],
+        ["--reason=#96: eq-form"],
+        ["--json", "--json"],
+        ["--write", "--write", "--reason", "#96: dup write"],
+        ["--record"],
+        ["--record", "   "],
+        ["--record", "--json"],
+        ["--record", badReceipt, "--record", badReceipt],
+        ["--record=" + badReceipt],
+        ["--record", dirTarget],
+        ["--record", baselinePath],
+        ["--record", "ratchet-baseline.json"],
+        ["--write", "--reason", "#96: collide baseline", "--record", baselinePath],
+        ...(process.platform !== "win32" ? [["--record", symlinkTarget], ["--write", "--reason", "#96: collide symlink", "--record", symlinkTarget]] : []),
+      ]) {
+        const r = run([script, ...flags], { cwd: root });
+        expect(r.status, JSON.stringify(flags) + "\n" + r.stderr).toBe(2);
+        expect(readFileSync(baselinePath, "utf8")).toBe(original);
+        expect(existsSync(badReceipt)).toBe(false);
+      }
+
+      // 2) Seeded baseline under --json produces pure parseable JSON (no leading human prose).
+      const seededRun = run([script, "--json"], { cwd: root });
+      expect(seededRun.status, seededRun.stdout + seededRun.stderr).toBe(0);
+      expect(seededRun.stdout.trimStart().startsWith("{")).toBe(true);
+      const seededBody = JSON.parse(seededRun.stdout);
+      expect(seededBody.ok).toBe(true);
+      expect(seededBody.report.every((m: any) => m.status === "seeded")).toBe(true);
+
+      // 3) Tightened check + --record writes atomic ygl-g6-ratchet/1 receipt with baseline_sha256 and pure --json stdout.
+      const passBaseline = JSON.stringify({
+        version: 1,
+        metrics: {
+          bundle_bytes: { value: Buffer.byteLength(entry) + 500 },
+          web_dist_bytes: { value: 6 },
+          cold_start_ms: { value: 10000 },
+        },
+      });
+      writeFileSync(baselinePath, passBaseline);
+      const passRecPath = join(root, "receipts/pass.json");
+      const passRun = run([script, "--json", "--record", passRecPath], { cwd: root });
+      expect(passRun.status, passRun.stdout + passRun.stderr).toBe(0);
+      expect(passRun.stdout.trimStart().startsWith("{")).toBe(true);
+      const passStdout = JSON.parse(passRun.stdout);
+      expect(passStdout).toMatchObject({ ok: true, record_path: passRecPath });
+      const passReceipt = JSON.parse(readFileSync(passRecPath, "utf8"));
+      expect(passReceipt).toMatchObject({
+        schema: "ygl-g6-ratchet/1",
+        gate: "G6",
+        ok: true,
+        mode: "check",
+        platform: process.platform,
+        baseline_sha256: createHash("sha256").update(passBaseline).digest("hex"),
+      });
+      expect(passReceipt.report.find((m: any) => m.metric === "bundle_bytes")?.status).toBe("tightened");
+      expect(readdirSync(join(root, "receipts")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+
+      // 4) Regression still writes --record receipt with ok: false and exits rc1.
+      const failBaseline = JSON.stringify({
+        version: 1,
+        metrics: {
+          bundle_bytes: { value: 1 },
+          web_dist_bytes: { value: 6 },
+          cold_start_ms: { value: 10000 },
+        },
+      });
+      writeFileSync(baselinePath, failBaseline);
+      const failRecPath = join(root, "receipts/fail.json");
+      const failRun = run([script, "--json", "--record", failRecPath], { cwd: root });
+      expect(failRun.status, failRun.stdout + failRun.stderr).toBe(1);
+      expect(JSON.parse(failRun.stdout).ok).toBe(false);
+      const failReceipt = JSON.parse(readFileSync(failRecPath, "utf8"));
+      expect(failReceipt).toMatchObject({ schema: "ygl-g6-ratchet/1", gate: "G6", ok: false, mode: "check" });
+      expect(failReceipt.report.find((m: any) => m.metric === "bundle_bytes")?.status).toBe("regressed");
+
+      // 5) Scoped --write --record persists baseline atomically and records attribution + updated baseline_sha256.
+      const writeRecPath = join(root, "receipts/write.json");
+      const reason = "#96: lock web_dist_bytes in fixture";
+      const writeRun = run([script, "--write", "--reason", reason, "--metric", "web_dist_bytes", "--record", writeRecPath, "--json"], { cwd: root });
+      expect(writeRun.status, writeRun.stdout + writeRun.stderr).toBe(0);
+      expect(JSON.parse(writeRun.stdout)).toMatchObject({ ok: true, record_path: writeRecPath });
+      const writeReceipt = JSON.parse(readFileSync(writeRecPath, "utf8"));
+      const updatedBaselineRaw = readFileSync(baselinePath);
+      expect(writeReceipt).toMatchObject({
+        schema: "ygl-g6-ratchet/1",
+        gate: "G6",
+        ok: true,
+        mode: "write",
+        attribution: reason,
+        metric: "web_dist_bytes",
+        baseline_sha256: createHash("sha256").update(updatedBaselineRaw).digest("hex"),
+      });
+      expect(readdirSync(root).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+      expect(readdirSync(join(root, "receipts")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     });
   });
 });

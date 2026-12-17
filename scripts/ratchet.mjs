@@ -15,52 +15,185 @@
  * 不测墙钟总量（单测总时长）——并行负载下它测的是机器忙闲，不是产品快慢；
  * 与墙钟不相关的测量点一律先修测量方式再上闸（评测文章的反面教训）。
  *
- * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>" [--metric <key>]] [--platform <os>] [--json]
+ * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>" [--metric <key>]] [--platform <os>] [--record <file.json>] [--json]
  */
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+const SCHEMA = "ygl-g6-ratchet/1";
 const ROOT = fileURLToPath(new URL("..", import.meta.url)); // #267: decode %XX path escapes (8.3 short name, spaces, non-ASCII)
 const BASELINE = join(ROOT, "ratchet-baseline.json");
 const BUNDLE = join(ROOT, "dist/bundle");
 const BIN = join(BUNDLE, "bin.cjs");
 const WEB = join(ROOT, "dist/apps/web/dist");
 
-const args = process.argv.slice(2);
-const write = args.includes("--write");
-const asJson = args.includes("--json");
-// #385: allow explicit --platform <os> override for deterministic cross-platform testing;
-// reject missing/duplicate/invalid values or prototype keys before touching bundle or baseline.
-const platformIdx = args.indexOf("--platform");
-const platformRaw = platformIdx >= 0 ? args[platformIdx + 1] ?? "" : "";
+const VALID_METRIC_KEYS = ["bundle_bytes", "web_dist_bytes", "cold_start_ms"];
+const VALID_METRIC_SET = new Set(VALID_METRIC_KEYS);
 const platformFormat = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64})[ \t]*:[ \t]*\S/i;
+
+const args = process.argv.slice(2);
+let writeCount = 0;
+let jsonCount = 0;
+const platformValues = [];
+const reasonValues = [];
+const metricValues = [];
+const recordValues = [];
+let platformEqBad = false;
+let reasonEqBad = false;
+let metricEqBad = false;
+let recordEqBad = false;
+const unknownArgs = [];
+
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
+  if (arg === "--write") {
+    writeCount += 1;
+  } else if (arg === "--json") {
+    jsonCount += 1;
+  } else if (arg === "--platform") {
+    platformValues.push(args[++i] ?? "");
+  } else if (arg === "--reason") {
+    reasonValues.push(args[++i] ?? "");
+  } else if (arg === "--metric") {
+    metricValues.push(args[++i] ?? "");
+  } else if (arg === "--record") {
+    recordValues.push(args[++i] ?? "");
+  } else if (arg.startsWith("--platform=")) {
+    platformEqBad = true;
+  } else if (arg.startsWith("--reason=")) {
+    reasonEqBad = true;
+  } else if (arg.startsWith("--metric=")) {
+    metricEqBad = true;
+  } else if (arg.startsWith("--record=")) {
+    recordEqBad = true;
+  } else {
+    unknownArgs.push(arg);
+  }
+}
+
+const write = writeCount > 0;
+const asJson = jsonCount > 0;
+
+// #385: allow explicit --platform <os> override for deterministic cross-platform testing;
+// reject missing/duplicate/invalid values or prototype keys before touching bundle or baseline.
 if (
-  platformIdx >= 0 &&
-  (platformIdx !== args.lastIndexOf("--platform") ||
-    !platformFormat.test(platformRaw) ||
-    RESERVED_KEYS.has(platformRaw))
+  platformEqBad ||
+  platformValues.length > 1 ||
+  (platformValues.length === 1 && (!platformFormat.test(platformValues[0]) || RESERVED_KEYS.has(platformValues[0])))
 ) {
   console.error("ratchet: --platform requires one valid platform name (e.g. win32, linux, darwin)");
   process.exit(2);
 }
-const platform = platformIdx >= 0 ? platformRaw : process.platform;
-if (write && platformIdx >= 0 && platform !== process.platform) {
+const platform = platformValues.length === 1 ? platformValues[0] : process.platform;
+if (write && platformValues.length === 1 && platform !== process.platform) {
   console.error(
     `ratchet: --platform ${platform} cannot be combined with --write on host platform ${process.platform} (--platform is read-only for cross-platform comparison)`
   );
   process.exit(2);
 }
+
+// #493: single-metric relock requires --write and one valid metric key.
+if (
+  metricEqBad ||
+  metricValues.length > 1 ||
+  (metricValues.length === 1 && (!write || !VALID_METRIC_SET.has(metricValues[0])))
+) {
+  console.error(`ratchet: --metric requires --write and one metric key (${VALID_METRIC_KEYS.join(", ")})`);
+  process.exit(2);
+}
+const metricKey = metricValues.length === 1 ? metricValues[0] : undefined;
+
 // G6（roadmap/#96 条目 5）：先校验裁定号和增量归因，再测量或写入。
 // 校验格式，不查询裁定是否存在；_attribution 保留原始理由。
-const reasonIdx = args.indexOf("--reason");
-const reason = reasonIdx >= 0 ? args[reasonIdx + 1] ?? "" : "";
-const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64})[ \t]*:[ \t]*\S/i;
-if (write && (reasonIdx !== args.lastIndexOf("--reason") || !reasonFormat.test(reason.trim()))) {
+const reason = reasonValues.length === 1 ? reasonValues[0] : "";
+if (write && (reasonEqBad || reasonValues.length !== 1 || !reasonFormat.test(reason.trim()))) {
   console.error('ratchet: --write requires one --reason "<ruling id>: <attribution>" (G6; e.g. "#83: bundle +6.2 KB; drift ~14.6 KB")');
   process.exit(2);
+}
+if (!write && (reasonEqBad || reasonValues.length > 0)) {
+  console.error("ratchet: --reason requires --write");
+  process.exit(2);
+}
+
+if (
+  recordEqBad ||
+  recordValues.length > 1 ||
+  (recordValues.length === 1 && (!recordValues[0].trim() || recordValues[0].startsWith("-")))
+) {
+  console.error("ratchet: --record requires one output file path");
+  process.exit(2);
+}
+function canonicalPath(p) {
+  const real = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+  const abs = resolve(p);
+  const tailParts = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tailParts.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(real(cur), ...tailParts);
+  } catch {
+    return abs;
+  }
+}
+
+function isSameFilePath(a, b) {
+  const ca = canonicalPath(a);
+  const cb = canonicalPath(b);
+  if (ca === cb || (process.platform === "win32" && ca.toLowerCase() === cb.toLowerCase())) return true;
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (sa.dev && sb.dev && sa.ino && sb.ino && sa.dev === sb.dev && sa.ino === sb.ino) return true;
+  } catch {}
+  return false;
+}
+
+const recordPath = recordValues.length === 1 ? resolve(recordValues[0]) : null;
+if (recordPath && existsSync(recordPath) && statSync(recordPath).isDirectory()) {
+  console.error(`ratchet: --record path is a directory: ${recordPath}`);
+  process.exit(2);
+}
+if (recordPath && isSameFilePath(recordPath, BASELINE)) {
+  console.error(`ratchet: --record path must not collide with ratchet-baseline.json: ${recordPath}`);
+  process.exit(2);
+}
+
+if (writeCount > 1) {
+  console.error("ratchet: duplicate flag: --write");
+  process.exit(2);
+}
+if (jsonCount > 1) {
+  console.error("ratchet: duplicate flag: --json");
+  process.exit(2);
+}
+if (unknownArgs.length > 0) {
+  console.error(`ratchet: unrecognized argument: ${unknownArgs[0]}`);
+  process.exit(2);
+}
+
+function writeAtomicJson(filePath, data) {
+  const abs = resolve(filePath);
+  mkdirSync(dirname(abs), { recursive: true });
+  const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
+  const body = JSON.stringify(data, null, 2) + "\n";
+  try {
+    writeFileSync(tmp, body, "utf8");
+    renameSync(tmp, abs);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
+  return { path: abs, sha256: createHash("sha256").update(body, "utf8").digest("hex") };
 }
 
 function dirBytes(dir) {
@@ -147,29 +280,7 @@ function writeMetricEntry(prevEntry, m, value, plat, now) {
   };
 }
 
-const metricIdx = args.indexOf("--metric");
-const metricKey = args[metricIdx + 1];
-const selectedMetric = metricIdx < 0 ? undefined : METRICS.find((m) => m.key === metricKey);
-if (args.some((arg) => arg.startsWith("--metric=")) ||
-    (metricIdx >= 0 && (!write || metricIdx !== args.lastIndexOf("--metric") || !selectedMetric))) {
-  console.error(`ratchet: --metric requires --write and one metric key (${METRICS.map((m) => m.key).join(", ")})`);
-  process.exit(2);
-}
-
-// A typo must not broaden a scoped relock into a full baseline write.
-if (write) {
-  const flags = new Set(["--write", "--json"]);
-  const options = new Set(["--reason", "--platform", "--metric"]);
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (options.has(arg)) {
-      i++; // The recognized option and its value have already been validated above.
-    } else if (!flags.has(arg)) {
-      console.error(`ratchet: unrecognized argument with --write: ${arg}`);
-      process.exit(2);
-    }
-  }
-}
+const selectedMetric = metricKey ? METRICS.find((m) => m.key === metricKey) : undefined;
 
 if (selectedMetric?.key !== "web_dist_bytes" && !existsSync(BIN)) {
   console.error("ratchet: 缺少 dist/bundle/bin.cjs —— 先 pnpm build");
@@ -249,23 +360,46 @@ const next = selectedMetric ? { ...previous, _attribution: reason, metrics } : {
 // `pnpm publish` then refused with ERR_PNPM_GIT_UNCLEAN. A gate that changes
 // what it measures is not a gate — `--write` is the operator's signature.
 if (write) {
-  writeFileSync(BASELINE, JSON.stringify(next, null, 2) + "\n", "utf8");
+  writeAtomicJson(BASELINE, next);
 }
-const tightened = report.filter((r) => r.status === "tightened").length;
-if (tightened > 0 && !write) {
-  console.log(`\nratchet: ${tightened} metric(s) measured tighter than the baseline — run \`node scripts/ratchet.mjs --write --reason "<ruling>: <why>"\` to lock them in (baseline left untouched)`);
-}
-// A missing baseline (fresh checkout, new metric) used to be measured and then
-// silently dropped: nothing failed, nothing was written, and the next run
-// repeated the same no-op. Name the state and the command that fixes it.
-const seeded = report.filter((r) => r.status === "seeded").length;
-if (seeded > 0 && !write) {
-  console.log(`ratchet: ${seeded} metric(s) had no baseline — run \`node scripts/ratchet.mjs --write --reason "<ruling>: <why>"\` to seed the ratchet`);
+
+const baselineSha256 = existsSync(BASELINE)
+  ? createHash("sha256").update(readFileSync(BASELINE)).digest("hex")
+  : null;
+
+let recordedPath = null;
+if (recordPath) {
+  const receipt = {
+    schema: SCHEMA,
+    gate: "G6",
+    recorded_at: new Date().toISOString(),
+    ok: !failed,
+    mode: write ? "write" : "check",
+    node: process.version,
+    platform,
+    baseline: BASELINE,
+    baseline_sha256: baselineSha256,
+    ...(write ? { attribution: reason } : {}),
+    ...(selectedMetric ? { metric: selectedMetric.key } : {}),
+    report,
+  };
+  recordedPath = writeAtomicJson(recordPath, receipt).path;
 }
 
 if (asJson) {
-  console.log(JSON.stringify({ ok: !failed, baseline: BASELINE, report }, null, 2));
+  console.log(JSON.stringify({ ok: !failed, baseline: BASELINE, ...(recordedPath ? { record_path: recordedPath } : {}), report }, null, 2));
 } else {
+  const tightened = report.filter((r) => r.status === "tightened").length;
+  if (tightened > 0 && !write) {
+    console.log(`\nratchet: ${tightened} metric(s) measured tighter than the baseline — run \`node scripts/ratchet.mjs --write --reason "<ruling>: <why>"\` to lock them in (baseline left untouched)`);
+  }
+  // A missing baseline (fresh checkout, new metric) used to be measured and then
+  // silently dropped: nothing failed, nothing was written, and the next run
+  // repeated the same no-op. Name the state and the command that fixes it.
+  const seeded = report.filter((r) => r.status === "seeded").length;
+  if (seeded > 0 && !write) {
+    console.log(`ratchet: ${seeded} metric(s) had no baseline — run \`node scripts/ratchet.mjs --write --reason "<ruling>: <why>"\` to seed the ratchet`);
+  }
   for (const r of report) {
     const mark = r.status === "regressed" ? "✗" : r.status === "held" ? "·" : r.status === "accepted" ? "!" : r.status === "rebaked" ? "~" : "✓";
     const delta = r.base === null ? "seed" : r.status === "tightened" ? `${r.base} → ${r.value}` : r.status === "regressed" ? `${r.base} → ${r.value} (tolerance +${r.tolerance})` : r.status === "accepted" ? `${r.base} → ${r.value} (accepted)` : String(r.value);
@@ -276,6 +410,9 @@ if (asJson) {
     console.log(`\nratchet: 已重锁 ${selectedMetric.key}`);
   } else {
     console.log(failed ? "\nratchet: 指标回归 —— 优化，或显式 --write --reason '<ruling>: <why>' 认账重设基线（G6 归因）" : "\nratchet: 全部指标未退化");
+  }
+  if (recordedPath) {
+    console.log(`  recorded: ${recordedPath}`);
   }
 }
 
