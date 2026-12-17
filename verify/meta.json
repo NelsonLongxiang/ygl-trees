@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "50fd9b6e211d4683d92c2279d710777fcd4d40e96df2842ffd6f49fd4ca8b0d5",
+      "sha256": "722f7c5a9793a6505a2819e33c5f9cc4e80b0befa630fbaa6c90aa767e5ad4d8",
       "role": "gate"
     },
     {
@@ -2051,6 +2051,14 @@
       "reason": "#176 W3.1: PG leg snapshots before corpus self-check",
       "actor": "3bfee4b9",
       "at": "2026-12-15T20:07:32.007Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "50fd9b6e211d4683d92c2279d710777fcd4d40e96df2842ffd6f49fd4ca8b0d5",
+      "new_sha256": "722f7c5a9793a6505a2819e33c5f9cc4e80b0befa630fbaa6c90aa767e5ad4d8",
+      "reason": "W6.2 checks the drift ledger before the PG leg can pass",
+      "actor": "612d91ad",
+      "at": "2026-12-17T00:12:26.216Z"
     }
   ],
   "kind": "engine",

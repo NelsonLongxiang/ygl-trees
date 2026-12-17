@@ -6,6 +6,30 @@ import {pathToFileURL} from "node:url";
 import {spawnSync} from "node:child_process";
 const loadGate=()=>import(pathToFileURL(resolve(__dirname,"../../../../scripts/dual-backend-matrix.mjs")).href);
 const root=resolve(__dirname,"../../../..");
+describe("#176 W6.2 drift registry", () => {
+ const table = [
+  "## 已登记项",
+  "| # | 发现时间 | 面 | SQLite 行为 | PG 行为 | 处置口径 | 状态 |",
+  "|---|---|---|---|---|---|---|",
+ ];
+ const settled = "| 1 | 2026-12-15 | 输入 | a \\| b | c | 保留差异 | 最终口径（#176 W4） |";
+ it("accepts the real ledger, an empty table, and an escaped cell separator", async () => {
+  const { checkDriftRegistry } = await loadGate();
+  expect(checkDriftRegistry(readFileSync(join(root, "docs/pg-compat-drift.md"), "utf8"))).toBeGreaterThan(0);
+  expect(checkDriftRegistry(table.join("\n"))).toBe(0);
+  expect(checkDriftRegistry([...table, settled, "## 纪律", "后续说明"].join("\r\n"))).toBe(1);
+ });
+ it("fails closed on unsettled or malformed entries", async () => {
+  const { checkDriftRegistry } = await loadGate();
+  expect(() => checkDriftRegistry([...table, settled.replace("最终口径（#176 W4）", "待裁定")].join("\n"))).toThrow(/#1.*待裁定/);
+  expect(() => checkDriftRegistry([...table, settled.replace("最终口径（#176 W4）", "已登记")].join("\n"))).toThrow(/出处/);
+  expect(() => checkDriftRegistry([...table, settled.replace("保留差异", "")].join("\n"))).toThrow(/七个非空/);
+  expect(() => checkDriftRegistry([...table, settled, settled].join("\n"))).toThrow(/编号无效或重复/);
+  expect(() => checkDriftRegistry([table[0], table[1], settled].join("\n"))).toThrow(/分隔行/);
+  expect(() => checkDriftRegistry("")).toThrow(/已登记项/);
+ });
+});
+
 describe("#124 B8 release gate wiring",()=>{
  it("G7 supplies its own container admin URL and runs B8 before the matrix",()=>{
   const s=readFileSync(resolve(root,"scripts/pg-gate.sh"),"utf8");
@@ -54,6 +78,7 @@ describe("#124 B8 release gate wiring",()=>{
      expect(children[6].argv.slice(1)).toEqual(["db", "stats", "--json"]);
      expect(children[8].argv.slice(1,4)).toEqual(["db", "snapshot", "--out"]);
      expect(children[9].snapshot).toBe(children[8].argv[4]);
+     expect(children[10].argv).toEqual(["scripts/dual-backend-matrix.mjs", "--check-drift-registry"]);
      expect(report.legs[1].status).toBe("pass");expect(report.overall).toBe("pass");
     }else{expect(report.legs[1].status).toBe("skipped");expect(report.overall).toBe("fail");}
    }

@@ -5,7 +5,7 @@
  * 设计（PG 方案 §5 B6 / 护栏①）：
  * - **SQLite 腿**：unit → contract-audit → demo → self-check-init → sqlite-stats → self-check。
  *   readme:verify 在独立的 scripts/test-full.sh 测试链中复用 unit 的 JSON 报告。
- * - **PG 腿**：pg-stats → contract-audit → self-check → drift-registry（当前为 process.exit(0) 占位）。
+ * - **PG 腿**：pg-stats → contract-audit → snapshot → self-check → drift-registry。
  *   pg-stats 直连真实 PG，contract-audit 使用 SQLite，
  *   self-check 在 PG 环境下运行独立语料自检，语料使用临时 SQLite。
  *   **PG 侧 unit 覆盖 = B8 真库 spec 全跑且零跳过**（#176 W6① 裁定口径）：由 G7 前置的
@@ -38,6 +38,47 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 import { readdirSync, readFileSync, mkdirSync, writeFileSync, openSync, closeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
+
+const DRIFT_HEADER = "| # | 发现时间 | 面 | SQLite 行为 | PG 行为 | 处置口径 | 状态 |";
+
+/** Validate the canonical Markdown table. Discovery of new drift remains a separate check. */
+export function checkDriftRegistry(text) {
+  const lines = text.split(/\r?\n/);
+  const headings = lines.flatMap((line, index) => line.trim() === "## 已登记项" ? [index] : []);
+  if (headings.length !== 1) throw new Error("须有且仅有一个‘已登记项’章节");
+  const start = headings[0];
+  const end = lines.findIndex((line, i) => i > start && /^#{1,2}\s/.test(line));
+  const table = lines.slice(start + 1, end < 0 ? lines.length : end)
+    .map((line, i) => ({ text: line.trim(), number: start + i + 2 }))
+    .filter(row => row.text);
+  if (table[0]?.text !== DRIFT_HEADER || !/^\|(?:\s*:?-{3,}:?\s*\|){7}$/.test(table[1]?.text ?? "")) {
+    throw new Error("‘已登记项’的七列表头或分隔行无效");
+  }
+  const seen = new Set();
+  for (const row of table.slice(2)) {
+    const cells = row.text.split(/(?<!\\)\|/).map(cell => cell.trim());
+    if (cells.length !== 9 || cells[0] || cells[8] || cells.slice(1, 8).some(cell => !cell)) {
+      throw new Error(`第 ${row.number} 行必须有七个非空登记字段`);
+    }
+    const id = cells[1];
+    if (!/^[1-9]\d*$/.test(id) || seen.has(id)) throw new Error(`第 ${row.number} 行的编号无效或重复：${id}`);
+    seen.add(id);
+    if (!/^(?:已修|已登记|最终口径)（#[1-9]\d*(?:[②③]| [^）]+)?）$/.test(cells[7])) {
+      throw new Error(`第 ${row.number} 行（#${id}）缺少已登记的处置状态与出处：${cells[7]}`);
+    }
+  }
+  return seen.size;
+}
+
+function driftRegistryMain() {
+  try {
+    const count = checkDriftRegistry(readFileSync(join(ROOT, "docs/pg-compat-drift.md"), "utf8"));
+    console.log(`drift-registry: ${count} 条登记，均有处置口径和出处`);
+  } catch (error) {
+    console.error(`drift-registry: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
 
 export function pgSpecs(root = ROOT) {
   return ["packages/ops/tools/tests", "packages/research/pipeline/tests"].flatMap(dir =>
@@ -244,7 +285,7 @@ if (!pgUrl) {
     ["snapshot", ["node", "dist/bundle/bin.cjs", "db", "snapshot", "--out", pgSnapshot, "--json"], { env: { YGL_HOME: pgHome, YGL_DB_URL: pgUrl } }],
     ["self-check", ["node", "dist/bundle/bin.cjs", "verify", "self-check", "--json"], { timeoutMs: 20 * 60_000, env: { YGL_HOME: join(home, "pg-corpus-home"), YGL_VERIFY_CORPUS_SNAPSHOT: pgSnapshot } }],
     // 行为漂移登记册（护栏②）：空清单或全登记才算过
-    ["drift-registry", ["node", "-e", "process.exit(0)"], {}],
+    ["drift-registry", ["node", "scripts/dual-backend-matrix.mjs", "--check-drift-registry"], {}],
   ];
   const results = [];
   for (const [name, cmd, opts] of steps) {
@@ -291,5 +332,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     sqliteGoldenMain().catch(e => { console.error("b8_sqlite_golden: FAIL — " + e.message); process.exitCode = 1; });
   } else if (process.argv.includes("--b8-pg-only")) {
     b8Main().catch(e => { console.error("b8_pg: FAIL — " + e.message); process.exitCode = 1; });
+  } else if (process.argv.includes("--check-drift-registry")) {
+    driftRegistryMain();
   } else matrixMain();
 }
