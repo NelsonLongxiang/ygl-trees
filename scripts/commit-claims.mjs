@@ -200,8 +200,9 @@ for (const rev of revs) {
     const cleaned = m[1].replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\/+$/, "");
     if (cleaned) readsDeclared.push(cleaned);
   }
-  // List a rename as a deletion and an addition so both paths are available for claim matching.
-  const stat = git(["show", "--format=", "--name-only", "--no-renames", "-z", rev]);
+  // List changed paths relative to the first parent (covering normal, root, and merge commits)
+  // with --no-renames so both old and new paths of a rename are available for claim matching.
+  const stat = git(["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-m", "--first-parent", "--root", "-z", rev]);
   const changed = stat.split("\0").filter(Boolean);
   // 路径样 token：反引号内含 / 的串、裸含 / 且不带空格的词、<path> 形
   const tokens = new Set();
@@ -211,10 +212,16 @@ for (const rev of revs) {
   }
   for (const m of msg.matchAll(/(^|[\s（(【\[；，、：）])\n?([A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-/]+)/g)) tokens.add(m[2]);
   for (const m of msg.matchAll(/<([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+)>/g)) tokens.add(m[1]);
+  const seenNorms = new Set();
   for (const tok of tokens) {
-    // 归一：剥首尾标点；含通配/参数样尾部（=、空格）截断
-    const norm = tok.replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "");
+    // 归一：剥首尾标点、反引号内尾随行号/锚点（:42 / :42-50 / :42:5 / #L26-L47）与尾随斜杠
+    const norm = tok
+      .replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "")
+      .replace(/(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/, "")
+      .replace(/\/+$/, "");
     if (!norm || norm.length < 3) continue;
+    if (seenNorms.has(norm)) continue;
+    seenNorms.add(norm);
     // 明显非路径放行过检：纯版本号（0.116.0）、数字/数字（0.92/85、60/60 计分）、
     // 旗标（--batch/--file）、单字符目录段（a/b 试写）
     if (/^v?\d+(\.\d+)+$/.test(norm)) continue;

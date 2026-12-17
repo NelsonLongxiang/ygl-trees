@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "456e62366d222093ee04391796990900ace58e80777a0743585b2a440474103c",
+      "sha256": "4558b4924482c48e01ee7a543de0a43fa2324e0480bd0904d9023d16dd9d269d",
       "role": "gate"
     },
     {
@@ -2059,6 +2059,14 @@
       "reason": "W6.2 checks the drift ledger before the PG leg can pass",
       "actor": "612d91ad",
       "at": "2026-12-17T00:12:26.216Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "456e62366d222093ee04391796990900ace58e80777a0743585b2a440474103c",
+      "new_sha256": "4558b4924482c48e01ee7a543de0a43fa2324e0480bd0904d9023d16dd9d269d",
+      "reason": "#96 G4 support merge commits, deduplicate normalized misses, and strip backtick line refs",
+      "actor": "agy-neon",
+      "at": "2026-12-17T02:00:37.177Z"
     }
   ],
   "kind": "engine",
