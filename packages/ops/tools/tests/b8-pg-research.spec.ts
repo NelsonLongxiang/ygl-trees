@@ -144,7 +144,7 @@ describe.skipIf(!adminUrl)("B8 batch 2 real PG CLI (official migration)", () => 
     expect((await client.query("SELECT value FROM meta WHERE key='current_project@fresh'")).rows).toEqual([]);
   });
   it("out-of-scope verbs and global selection remain refused",()=>{
-    for(const args of [["kb","ingest","missing"],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
+    for(const args of [["job","tick"],["project","use","alpha","--global"]])expect(cli([...args,"--json"]).rc).toBe(2);
   });
 
   // #176 W1: `research source fetch` and `research evidence assess` on real PG.
