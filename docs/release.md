@@ -64,7 +64,7 @@ G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为
 
 ### G2 全量 diff 门 / G3 真调用门（评审过程门禁，检查清单项）
 
-- [ ] **G2**：任何快审/双审盖章前**读完整 diff**——按 grep 过滤过的行不算读过（PR#140 事故）。用 `node scripts/full-diff-gate.mjs <base>..<head> --reviewer <席位> --record <receipt.json>` 产出逐文件完整补丁哈希回执，复核走 `node scripts/full-diff-gate.mjs --verify <receipt.json> --head <head> --require-reviewer`（防陈旧头、防手改回执：漏文件、截断 hunk、陈旧 head、篡改摘要均判红）。
+- [ ] **G2**：任何快审/双审盖章前**读完整 diff**——按 grep 过滤过的行不算读过（PR#140 事故）。用 `node scripts/full-diff-gate.mjs <base>..<head> --reviewer <席位> --record <receipt.json>` 产出逐文件完整补丁哈希回执，复核走 `node scripts/full-diff-gate.mjs --verify <receipt.json> --head <head> --require-reviewer`（防陈旧头、防手改回执：漏文件、截断 hunk、陈旧 head、篡改摘要、`range_mode`/`recorded_at` 非法、三点区间无共同祖先及未带 `--allow-empty` 的空 diff 回执均判红；重复参数与非法路径返 `rc=2`）。
 - [ ] **G3**：工具/MCP 类判据必须有**一次真实往返**——`tools/list` 里出现不算证明。登记表 `docs/reviews/real-calls.md`（判据/工具/往返/rc/反证 五件齐且非空），`node scripts/real-calls.mjs --check --commit <完整 40 位候选 SHA> --record <receipt.json> --json` 判红空证、空字段与未绑定候选提交的陈旧登记。
 - [ ] **G4**：`node scripts/commit-claims.mjs <发版区间>` ——提交说明声称的路径逐条对 `--stat`，声称了却不在 diff = 红。
       提交说明用 `reads:<path>` 声明只读引用。核实历史引用后，可重复传 `--allow-at <完整提交 SHA>:<仓内路径>`，每条只匹配该提交中的确切路径，并在发布记录注明理由。`--json` 或 `--record` 会列出传入的 `allow_at` 和用到的 `exempted`。原 `--allow p1,p2` 作用于整个区间。

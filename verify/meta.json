@@ -120,7 +120,7 @@
     },
     {
       "path": "scripts/full-diff-gate.mjs",
-      "sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "sha256": "bd166c8f4a1ff5d140f48e9897363e9708c942da1d4596d2b1e1dbcfe6b813e9",
       "role": "gate"
     },
     {
@@ -2083,6 +2083,14 @@
       "reason": "#96 G8 enforce SemVer arg, npm/tag version parity, digest binding, and atomic --record",
       "actor": "agy-neon",
       "at": "2026-12-17T02:11:17.685Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "new_sha256": "bd166c8f4a1ff5d140f48e9897363e9708c942da1d4596d2b1e1dbcfe6b813e9",
+      "reason": "#96 G2: enforce --verify empty-diff symmetry, range_mode/recorded_at checks, fail-closed three-dot merge-base, strict CLI rc=2, and atomic tmp cleanup",
+      "actor": "agy-neon",
+      "at": "2026-12-17T03:41:37.896Z"
     }
   ],
   "kind": "engine",
