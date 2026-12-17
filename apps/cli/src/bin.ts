@@ -733,6 +733,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     if (group === "kb") {
       const kbMsg = action === "promote" && !args._[2] ? "usage: kb promote <noteId> [--name <skill>] [--force]"
+        : action === "ingest" && !args._[2] ? "usage: kb ingest <artifactId> [--scope <key>] [--force]"
         : (action === "rm" || action === "remove") && !args._[2] ? "usage: kb rm <id>"
         : action === "unsupersede" && !args._[2] ? "usage: kb unsupersede <old>"
         : action === "undeprecate" && !args._[2] ? "usage: kb undeprecate <id>"
@@ -741,14 +742,6 @@ export async function main(argv: string[]): Promise<number> {
         : action === "deprecate" && (!args._[2] || !args.flags.reason) ? "usage: kb deprecate <id> --reason \"...\""
         : "";
       if (kbMsg) { bad(ctx, kbMsg); return 2; }
-    }
-    if (group === "kb" && action === "ingest") {
-      if (!args._[2]) { bad(ctx, "usage: kb ingest <artifactId> [--scope <key>] [--force]"); return 2; }
-      if (args.flags.scope !== undefined) {
-        if (args.flags.scope === true) { bad(ctx, "--scope requires a value"); return 2; }
-        try { (await import("../../../packages/research/pipeline/src/writes")).validateScope(args.flags.scope); }
-        catch (e: any) { bad(ctx, e.message); return 2; }
-      }
     }
     if (PG_RESEARCH && action === "source" && args._[2] === "fetch" && (!args._[3] || !/^https?:\/\//i.test(String(args._[3])))) {
       bad(ctx, "usage: research source fetch <http(s)://url> [--tags ..] [--confidence A|B|C]"); return 2;
@@ -773,7 +766,7 @@ export async function main(argv: string[]): Promise<number> {
           await requirePgColumns(ds, action === "link" ? { kb_notes: ["id", "title"], kb_links: kbLinkCols }
             : action === "rm" || action === "remove" ? { kb_notes: ["id", "title"], kb_links: kbLinkCols, events: eventColumns }
             : ["supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "") ? { kb_notes: "id title scope origin".split(" "), artifacts: ["id", "project_id"], relations: relCols, events: eventColumns }
-            : action === "list" || action === "show" ? { kb_notes: "id title body source_url origin tags confidence reuse content_hash scope created updated".split(" "), ...(action === "show" ? { kb_links: kbLinkCols } : {}), relations: relCols, events: eventColumns }
+            : action === "list" || action === "show" ? { kb_notes: kbCols.slice(0, -2), ...(action === "show" ? { kb_links: kbLinkCols } : {}), relations: relCols, events: eventColumns }
             : action === "promote" ? { kb_notes: "id title body tags scope".split(" "), relations: relCols, evidence: ["id"], claims: ["id"], skills: "id name version description body tags origin enabled hits scope created updated ngram ngram_tsv".split(" "), events: eventColumns }
             : action === "ingest" ? { artifacts: ["id", "title", "content", "kind"], kb_notes: kbCols, events: eventColumns }
             : { kb_notes: kbCols });

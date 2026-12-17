@@ -340,7 +340,7 @@ describe.skipIf(!HAS_BIN)("#176 W1: kb lifecycle PG CLI preflight & boundary", (
     return { rc: r.status ?? -1, out: r.stdout || "", err: r.stderr || "", raw: (r.stdout || "") + (r.stderr || "") };
   };
 
-  it("enforces session gate, I/O-free usage preflight, SQLite conflict, PG dispatch without secret leak, and keeps kb ingest refused", () => {
+  it("enforces session gate, I/O-free usage preflight, SQLite conflict, PG dispatch without secret leak, and keeps permanent SQLite-only commands refused", () => {
     // Missing session -> rc2 without creating SQLite file
     for (const cmd of [
       ["kb", "rm", "n1", "--json"],
@@ -378,10 +378,14 @@ describe.skipIf(!HAS_BIN)("#176 W1: kb lifecycle PG CLI preflight & boundary", (
     expect(conn.raw).not.toContain("supersecret");
     expect(existsSync(join(home, "ygl-trees.db"))).toBe(false);
 
-    // kb ingest remains refused (rc=2)
+    // kb ingest now enters PG path (rc=1 masked on unreachable PG, zero secret leak); job tick stays refused (rc=2)
     const ing = cli(["kb", "ingest", "art1", "--json"], { YGL_SESSION: "preflight-sess" });
-    expect(ing.rc, ing.raw).toBe(2);
-    expect(JSON.parse(ing.out).error).toContain("needs the SQLite workspace face");
+    expect(ing.rc, ing.raw).toBe(1);
+    expect(JSON.parse(ing.out).error).not.toContain("needs the SQLite workspace face");
+    expect(ing.raw).not.toContain("supersecret");
+    const refused = cli(["job", "tick", "--json"], { YGL_SESSION: "preflight-sess" });
+    expect(refused.rc, refused.raw).toBe(2);
+    expect(JSON.parse(refused.out).error).toContain("needs the SQLite workspace face");
 
     // Conflicting local SQLite file -> rc=2
     writeFileSync(join(home, "ygl-trees.db"), "");

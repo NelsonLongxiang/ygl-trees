@@ -203,10 +203,28 @@ describe.skipIf(!adminUrl)("B8 batch 3 D knowledge CLI (official migration)", ()
     expect((await client.query("SELECT id FROM events WHERE kind='kb.rm' AND entity_id=$1",[n1])).rows).toHaveLength(1);
     expect(cli(["kb","remove",n1,"--json"]).rc).toBe(1);
   });
-  it("kb ingest reads PG artifacts in one transaction, populates ngram_tsv, preserves scope on duplicate, supports --force, and rolls back on event failure",async()=>{
+  it("kb ingest reads PG artifacts in one transaction, matches real SQLite CLI receipts, populates ngram_tsv, preserves scope on duplicate, supports --force, and rolls back on event failure",async()=>{
+    const sqHome=join(dir,"sq-ingest-parity");
+    const sqCli=(args:string[])=>cli(args,{YGL_HOME:sqHome,YGL_DB_URL:""});
+    const norm=(row:any,artId:string)=>({
+      keys:Object.keys(row).sort(),
+      title:row.title,body:row.body,source_url:row.source_url,
+      origin:String(row.origin).replace(artId,"<art>"),
+      tags:row.tags,confidence:row.confidence,reuse:row.reuse,
+      content_hash:row.content_hash,scope:row.scope,duplicate:row.duplicate,
+    });
+
+    json(sqCli(["db","init","--json"]));
+    json(sqCli(["project","new","ingest-proj","--json"]));
+    const sqArt=json(sqCli(["produce","section","Ingest Fixture","--body","searchable 中文 artifact body","--json"]));
+    const sqFirst=json(sqCli(["kb","ingest",sqArt.id,"--scope=dept:ops","--json"]));
+    const sqDup=json(sqCli(["kb","ingest",sqArt.id,"--scope=restricted","--json"]));
+    const sqForced=json(sqCli(["kb","ingest",sqArt.id,"--force","--scope=bench:shared","--json"]));
+    const sqMissing=sqCli(["kb","ingest","no-such-art","--json"]);
     json(cli(["project","new","ingest-proj","--json"]));
     const art=json(cli(["produce","section","Ingest Fixture","--body","searchable 中文 artifact body","--json"]));
     const first=json(cli(["kb","ingest",art.id,"--scope=dept:ops","--json"]));
+    expect(norm(first,art.id)).toEqual(norm(sqFirst,sqArt.id));
     expect(first).toMatchObject({title:"Ingest Fixture",body:"searchable 中文 artifact body",tags:"section",origin:`artifact:${art.id}`,confidence:"B",scope:"dept:ops"});
     expect(first.duplicate).toBeUndefined();
     expect(first.ngram).toBeUndefined();
@@ -215,16 +233,21 @@ describe.skipIf(!adminUrl)("B8 batch 3 D knowledge CLI (official migration)", ()
     expect((await client.query("SELECT id FROM events WHERE kind='kb.add' AND entity_id=$1",[first.id])).rows).toHaveLength(1);
 
     const dup=json(cli(["kb","ingest",art.id,"--scope=restricted","--json"]));
+    expect(norm(dup,art.id)).toEqual(norm(sqDup,sqArt.id));
     expect(dup).toMatchObject({id:first.id,scope:"dept:ops",duplicate:true});
     expect((await client.query("SELECT id FROM events WHERE kind='kb.add' AND entity_id=$1",[first.id])).rows).toHaveLength(1);
 
     const forced=json(cli(["kb","ingest",art.id,"--force","--scope=bench:shared","--json"]));
     expect(forced.id).not.toBe(first.id);
+    expect(sqForced.id).not.toBe(sqFirst.id);
+    expect({...norm(forced,art.id),content_hash:"<forced>"}).toEqual({...norm(sqForced,sqArt.id),content_hash:"<forced>"});
     expect(forced).toMatchObject({origin:`artifact:${art.id}`,scope:"bench:shared"});
     expect(forced.duplicate).toBeUndefined();
 
     const missing=cli(["kb","ingest","no-such-art","--json"]);
     expect(missing.rc).toBe(1);
+    expect(sqMissing.rc).toBe(1);
+    expect(JSON.parse(missing.out)).toEqual(JSON.parse(sqMissing.out));
     expect(JSON.parse(missing.out).error).toContain("artifact not found: no-such-art");
 
     const rbArt=json(cli(["produce","section","Ingest Rollback","--body","rollback body","--json"]));

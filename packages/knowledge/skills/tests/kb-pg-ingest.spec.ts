@@ -258,4 +258,30 @@ describe("#176 W1 S3: kb ingest on PostgreSQL (offline parity)", () => {
       pgDb.close();
     }
   });
+
+  it("rolls back kb_notes, kb_fts, and events atomically on SQLite when event insert fails mid-transaction", async () => {
+    const sqliteFile = join(dir, "sqlite-rollback.db");
+    const sqDb = new DB(sqliteFile, { lock: false });
+    const sqConn = await openOrmConnection(
+      { dialect: "sqlite", file: sqliteFile },
+      sealEntityCatalog(
+        createEntitySelection([CORE_ENTITY_MANIFEST, RESEARCH_ENTITY_MANIFEST]),
+        [...CORE_ENTITY_REGISTRATIONS, ...RESEARCH_ENTITY_REGISTRATIONS],
+      ),
+      () => false,
+    );
+    try {
+      seedArtifact(sqDb, "art-rb", "SQLite Rollback Note", "rollback content", "report");
+      sqDb.exec(
+        "CREATE TRIGGER sq_kbingest_abort BEFORE INSERT ON events WHEN NEW.kind='kb.add' AND NEW.payload='SQLite Rollback Note' BEGIN SELECT RAISE(ABORT, 'fixture sqlite event failure'); END",
+      );
+      await expect(kbIngestArtifact(sqConn.dataSource, "art-rb", false, "dept:ops")).rejects.toThrow(/fixture sqlite event failure/);
+      expect(sqDb.all("SELECT id FROM kb_notes WHERE title='SQLite Rollback Note'")).toEqual([]);
+      expect(sqDb.all("SELECT id FROM kb_fts WHERE title='SQLite Rollback Note'")).toEqual([]);
+      expect(sqDb.all("SELECT id FROM events WHERE kind='kb.add' AND payload='SQLite Rollback Note'")).toEqual([]);
+    } finally {
+      await sqConn.close();
+      sqDb.close();
+    }
+  });
 });
