@@ -295,6 +295,115 @@ describe("#96 G4 commit-claims", () => {
     expect(jOk.exempted).toHaveLength(1);
     expect(jOk.exempted[0]).toMatchObject({ short: "e8600f2f", path: "verify/meta.json", via: "allow", matched: "verify/meta.json" });
   });
+
+  it("G4 handles clean merge commits, deduplicates normalized misses per commit, and strips backtick line refs", () => {
+    const scratch = join(REPO, "tmp");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "ygl-g4-merge-dedup-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("-c", "init.defaultBranch=master", "init", "-q");
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "t");
+      mkdirSync(join(root, "docs"), { recursive: true });
+      mkdirSync(join(root, "scripts"), { recursive: true });
+      writeFileSync(join(root, "docs/guide.md"), "v1\n");
+      writeFileSync(join(root, "scripts/tool.mjs"), "v1\n");
+      git("add", "-A");
+      git("commit", "-qm", "init docs/guide.md and scripts/tool.mjs");
+
+      // 1) Clean two-parent merge commit: changed paths from the merged branch must match,
+      // while an unmerged claimed path still fails closed.
+      git("checkout", "-qb", "topic");
+      writeFileSync(join(root, "docs/guide.md"), "v2\n");
+      git("commit", "-qam", "docs: update docs/guide.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "scripts/tool.mjs"), "v2\n");
+      git("commit", "-qam", "chore: update scripts/tool.mjs");
+      git("merge", "--no-ff", "-q", "-m", "merge: bring in `docs/guide.md:1-2` and `docs/guide.md#L1-L2`", "topic");
+      const mergeOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(mergeOk.status, mergeOk.stdout + mergeOk.stderr).toBe(0);
+      expect(JSON.parse(mergeOk.stdout)).toMatchObject({ ok: true, commits: 1, misses: [] });
+
+      // 2) Merge commit claiming an untouched file still fails, and repeated forms of the same path
+      // (bare + punctuation + backtick line ref) are deduplicated to one miss per commit.
+      git("checkout", "-qb", "topic-bad");
+      writeFileSync(join(root, "docs/guide.md"), "v3\n");
+      git("commit", "-qam", "docs: update docs/guide.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "scripts/tool.mjs"), "v3\n");
+      git("commit", "-qam", "chore: update scripts/tool.mjs");
+      git(
+        "merge",
+        "--no-ff",
+        "-q",
+        "-m",
+        "merge: touches docs/guide.md but falsely claims `scripts/missing.mjs`, scripts/missing.mjs., and `scripts/missing.mjs:42`",
+        "topic-bad"
+      );
+      const mergeBad = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(mergeBad.status).toBe(1);
+      const badJson = JSON.parse(mergeBad.stdout);
+      expect(badJson.ok).toBe(false);
+      expect(badJson.misses).toHaveLength(1);
+      expect(badJson.misses[0]).toMatchObject({ path: "scripts/missing.mjs" });
+
+      // 3) Backticked path:line / path#L... matches when the file IS modified and fails when it is NOT.
+      writeFileSync(join(root, "docs/guide.md"), "v4\n");
+      git("commit", "-qam", "docs: edit `docs/guide.md:12`, `docs/guide.md:12:5`, and `docs/guide.md#L12-L20`");
+      const lineRefOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(lineRefOk.status, lineRefOk.stdout + lineRefOk.stderr).toBe(0);
+
+      writeFileSync(join(root, "docs/guide.md"), "v5\n");
+      git("commit", "-qam", "docs: cite untouched `scripts/tool.mjs:99` and `scripts/tool.mjs#L1-L5`");
+      const lineRefBad = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(lineRefBad.status).toBe(1);
+      const lineBadJson = JSON.parse(lineRefBad.stdout);
+      expect(lineBadJson.misses).toHaveLength(1);
+      expect(lineBadJson.misses[0]).toMatchObject({ path: "scripts/tool.mjs" });
+
+      // 4) Merge commit must diff ONLY against first parent: a file changed on master (second-parent diff only)
+      // must NOT satisfy a merge message claiming it was modified by the merge.
+      git("checkout", "-qb", "topic-second-parent");
+      writeFileSync(join(root, "docs/topic.md"), "topic\n");
+      git("add", "docs/topic.md");
+      git("commit", "-qm", "docs: add docs/topic.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "docs/master.md"), "master\n");
+      git("add", "docs/master.md");
+      git("commit", "-qm", "docs: add docs/master.md");
+      git("merge", "--no-ff", "-q", "-m", "merge: brings docs/topic.md and falsely claims docs/master.md", "topic-second-parent");
+      const secondParentMiss = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(secondParentMiss.status, secondParentMiss.stdout + secondParentMiss.stderr).toBe(1);
+      const secondParentJson = JSON.parse(secondParentMiss.stdout);
+      expect(secondParentJson.misses).toHaveLength(1);
+      expect(secondParentJson.misses[0]).toMatchObject({ path: "docs/master.md" });
+
+      // 5) Real tracked file whose name ends with a line-anchor suffix (e.g. docs/master.md#L12)
+      // must NOT be collapsed into docs/master.md when only docs/master.md was modified.
+      writeFileSync(join(root, "docs/master.md#L12"), "literal anchor file\n");
+      git("add", "docs/master.md#L12");
+      git("commit", "-qm", "docs: add `docs/master.md#L12`");
+      const realAnchorAdd = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(realAnchorAdd.status, realAnchorAdd.stdout + realAnchorAdd.stderr).toBe(0);
+
+      writeFileSync(join(root, "docs/master.md"), "master v2\n");
+      git("commit", "-qam", "docs: falsely claims `docs/master.md#L12` while only touching docs/master.md");
+      const realAnchorMiss = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(realAnchorMiss.status, realAnchorMiss.stdout + realAnchorMiss.stderr).toBe(1);
+      const realAnchorJson = JSON.parse(realAnchorMiss.stdout);
+      expect(realAnchorJson.misses).toHaveLength(1);
+      expect(realAnchorJson.misses[0]).toMatchObject({ path: "docs/master.md#L12" });
+
+      // Meanwhile, a non-existent line anchor (#L99) on docs/master.md still normalizes to docs/master.md.
+      writeFileSync(join(root, "docs/master.md"), "master v3\n");
+      git("commit", "-qam", "docs: update `docs/master.md#L99`");
+      const virtualAnchorOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(virtualAnchorOk.status, virtualAnchorOk.stdout + virtualAnchorOk.stderr).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
 
 describe("#96 G6 ratchet attribution", () => {

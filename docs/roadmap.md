@@ -14,7 +14,7 @@ kind: 设计
 
 1. **主线太多。** 同时在推的有：PG 写后端（B0–B7）、验证器 SDK 与验证器包（SDK-0..5、VP-0..4）、品味提取（#27）、研究工作台本体（#80、#82），以及 Rust 双实现、Bun 运行时。
 2. **节奏快于质量。** 0.115.0 → 0.116.0 约两天，期间 #86–#93 共 8 个回归或缺陷，多数是推送之后才由评审发现，例如离线测试依赖线上服务（#90）、提交说明声称改了实际没提交、门禁假绿（#93：PG 腿对着不可达的 PG 也判通过）。
-3. **关键路径没有排期。** `verify tree run`（SDK-2）挡着 VP-3 及之后的组合能力；verify-on-PG 挡着 PG 腿的真实验收（`pg-write-backend-plan.md` 护栏 ① 的原始目标）。
+3. **关键路径没有排期。** `verify tree run`（SDK-2）挡着 VP-3 及之后的组合能力；verify-on-PG 的验收已由 #505（#176 W3.1）交付，`pg-write-backend-plan.md` 护栏 ① 已恢复原始表述，剩余缺口是 B6 严格矩阵在真 PG 上全绿。
 
 ## 二、三段主题
 
@@ -53,8 +53,8 @@ kind: 设计
    - 让各验证器仓库不再手写编排；是 VP-3「模式即树模板」的前置（验证器包 D6 裁定）。
    - 出口：评审验证器改用 `verify tree run` 组合，连续 2 轮根结论、叶子结论与现行编排一致（K=2，属主 2026-10-27 裁定，见 #94 第零节）。
 2. **PG B5 / B6 收尾**
-   - verify-on-PG、webui 读 PG、D2 库内绑定记录、D4 会话 id 要求。
-   - 出口：双后端矩阵在真 PG 上全绿（unit + demo + contract-audit + readme-verify + verify 链），再把 `pg-write-backend-plan.md` 护栏 ① 恢复为原始表述（self-check 双后端）。
+   - webui 读 PG、D2 库内绑定记录、D4 会话 id 要求（verify-on-PG 已由 #505 交付）。
+   - 出口：双后端矩阵在真 PG 上全绿（unit + demo + contract-audit + readme-verify + verify 链）。`pg-write-backend-plan.md` 护栏 ① 已随 #176 W3.1 恢复为原始表述（self-check 双后端）。
 3. **研究工作台缺口**
    - #80 verify 谓词能力（视图 / 派生表 / pragma）、#82 `project rm`。
    - 出口：两个 issue 的完成清单在发布包上复核通过。
