@@ -37,19 +37,57 @@ while [ "$#" -gt 0 ]; do
       usage
       ;;
     -*)
-      echo "pg-gate: unknown flag: $1" >&2
+      echo "pg-gate: unknown flag (expected --json or --record <path>)" >&2
       usage
       ;;
     *)
-      echo "pg-gate: unexpected positional argument: $1" >&2
+      echo "pg-gate: unexpected positional argument (expected only --json or --record <path>)" >&2
       usage
       ;;
   esac
 done
 
+is_valid_pg_image() {
+  local img="$1"
+  if [ -z "$img" ] || [[ "$img" =~ [[:space:]] ]] || [[ "$img" == *"://"* ]] || [[ "$img" == /* ]] || [[ "$img" == */ ]] || [[ "$img" == *//* ]]; then
+    return 1
+  fi
+  local name_part="$img"
+  local has_digest=0
+  if [[ "$img" == *@* ]]; then
+    local digest_part="${img#*@}"
+    name_part="${img%%@*}"
+    if [ -z "$name_part" ] || [[ "$digest_part" == *@* ]] || ! [[ "$digest_part" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      return 1
+    fi
+    has_digest=1
+  fi
+  local last_seg="${name_part##*/}"
+  if [ -z "$last_seg" ]; then
+    return 1
+  fi
+  if [[ "$last_seg" == *:* ]]; then
+    local repo_seg="${last_seg%%:*}"
+    local tag_seg="${last_seg#*:}"
+    if [ -z "$repo_seg" ] || [ -z "$tag_seg" ] || [[ "$tag_seg" == *:* ]]; then
+      return 1
+    fi
+    if ! [[ "$tag_seg" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+      return 1
+    fi
+    local tag_lower
+    tag_lower="$(printf '%s' "$tag_seg" | tr '[:upper:]' '[:lower:]')"
+    if [ "$tag_lower" = "latest" ]; then
+      return 1
+    fi
+    return 0
+  fi
+  [ "$has_digest" = "1" ]
+}
+
 if [ "${PG_IMAGE+set}" = "set" ]; then
-  if [ -z "${PG_IMAGE//[[:space:]]/}" ] || [[ "$PG_IMAGE" =~ [[:space:]] ]] || [[ "$PG_IMAGE" == *:latest ]] || { [[ "$PG_IMAGE" != *:* ]] && [[ "$PG_IMAGE" != *@sha256:* ]]; }; then
-    echo "pg-gate: PG_IMAGE must be a pinned image tag or digest (not empty or :latest), got: '$PG_IMAGE'" >&2
+  if ! is_valid_pg_image "$PG_IMAGE"; then
+    echo "pg-gate: PG_IMAGE must be a pinned image tag (not :latest) or @sha256:<64-hex> digest" >&2
     exit 2
   fi
 else
@@ -57,8 +95,8 @@ else
 fi
 
 if [ "${PG_PORT+set}" = "set" ]; then
-  if ! [[ "$PG_PORT" =~ ^[0-9]+$ ]] || [ "$PG_PORT" -gt 65535 ]; then
-    echo "pg-gate: PG_PORT must be 0 or an integer port 1-65535, got: '$PG_PORT'" >&2
+  if ! [[ "$PG_PORT" =~ ^(0|[1-9][0-9]{0,4})$ ]] || [ "$PG_PORT" -gt 65535 ]; then
+    echo "pg-gate: PG_PORT must be 0 or an integer port 1-65535" >&2
     exit 2
   fi
 else
@@ -69,7 +107,7 @@ RECORD_ABS=""
 if [ -n "$RECORD_ARG" ]; then
   RECORD_ABS="$(node -e 'const path=require("node:path");console.log(path.resolve(process.argv[1],process.argv[2]))' "$CALLER_PWD" "$RECORD_ARG")" || exit 2
   if [ -d "$RECORD_ABS" ]; then
-    echo "pg-gate: --record path is a directory: $RECORD_ABS" >&2
+    echo "pg-gate: --record path must be a regular file, not a directory" >&2
     exit 2
   fi
 fi
@@ -147,14 +185,17 @@ emit_receipt() {
     };
     const text = JSON.stringify(payload, null, 2) + "\n";
     if (recordAbs) {
-      fs.mkdirSync(path.dirname(recordAbs), { recursive: true });
-      const tmp = recordAbs + ".tmp-" + process.pid + "-" + Date.now();
+      let tmp = "";
       try {
+        fs.mkdirSync(path.dirname(recordAbs), { recursive: true });
+        tmp = recordAbs + ".tmp-" + process.pid + "-" + Date.now();
         fs.writeFileSync(tmp, text, "utf8");
         fs.renameSync(tmp, recordAbs);
       } catch (err) {
-        try { fs.unlinkSync(tmp); } catch {}
-        throw err;
+        if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
+        const code = err && err.code ? String(err.code) : "WRITE_ERROR";
+        process.stderr.write("pg-gate: failed to write receipt (" + code + ")\n");
+        process.exit(1);
       }
     }
     if (jsonOut === "1") process.stdout.write(text);
@@ -218,10 +259,12 @@ RC=$?
 if [ "$RC" -eq 0 ]; then
   ST_MATRIX="pass"
   log "pg-gate: rc=$RC image=$PG_IMAGE${IMAGE_DIGEST:+ digest=$IMAGE_DIGEST} legs=sqlite+pg (G7)"
-  emit_receipt true 0 ""
+  if ! emit_receipt true 0 ""; then
+    RC=1
+  fi
 else
   ST_MATRIX="fail"
   log "pg-gate: rc=$RC image=$PG_IMAGE${IMAGE_DIGEST:+ digest=$IMAGE_DIGEST} legs=sqlite+pg (G7)"
-  emit_receipt false "$RC" "matrix"
+  emit_receipt false "$RC" "matrix" || true
 fi
 exit $RC

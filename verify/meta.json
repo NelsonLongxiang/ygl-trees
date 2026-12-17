@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "0abd635d31077ebafae4f83e4427075a3046bd3ad88f3d354633a882a2cbdb4c",
+      "sha256": "3e731475bc4b4fffceb22bb31dd4119ff2447d3ceaa447e78d748a35272e3c20",
       "role": "gate"
     },
     {
@@ -2179,6 +2179,14 @@
       "reason": "#96 G5 rework (#521): emit single {\"error\"} JSON on --json CLI/fatal errors and enforce strict calendar ISO 8601 date validation in --verify",
       "actor": "agy-neon",
       "at": "2026-12-17T14:27:33.888Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "0abd635d31077ebafae4f83e4427075a3046bd3ad88f3d354633a882a2cbdb4c",
+      "new_sha256": "3e731475bc4b4fffceb22bb31dd4119ff2447d3ceaa447e78d748a35272e3c20",
+      "reason": "#96 G7 rework (#520): stop echoing raw CLI/env values, propagate --record write/rename errors on pass path, and harden PG_PORT/PG_IMAGE validation",
+      "actor": "agy-neon",
+      "at": "2026-12-17T15:07:48.532Z"
     }
   ],
   "kind": "engine",

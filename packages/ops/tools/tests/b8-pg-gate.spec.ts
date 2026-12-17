@@ -208,9 +208,13 @@ describe("#124 B8 release gate wiring",()=>{
    { cwd: root, env: { ...process.env, G7_TEST_TRACE: trace, ...extraEnv }, encoding: "utf8", timeout: 10000 },
   );
   try {
+   const secretToken = "SYNTH_SECRET_987654";
+   const secretUrl = `postgres://fixture:${secretToken}@127.0.0.1:5432/ygl`;
    for (const argStr of [
     "--bogus",
+    `--${secretToken}`,
     "unexpected-arg",
+    secretUrl,
     "--json --json",
     "--record",
     '--record "   "',
@@ -221,22 +225,55 @@ describe("#124 B8 release gate wiring",()=>{
    ]) {
     const r = runCase(argStr);
     expect(r.status, `${argStr}\n${r.stderr}`).toBe(2);
+    expect(r.stdout + r.stderr, argStr).not.toContain(secretToken);
+    expect(r.stdout + r.stderr, argStr).not.toContain("postgres://");
     expect(existsSync(badRec), argStr).toBe(false);
     expect(existsSync(trace), argStr).toBe(false);
    }
-   for (const img of ["", "   ", "postgres", "postgres:latest", "postgres:16 alpine"]) {
+   const validDigest = "a".repeat(64);
+   for (const img of [
+    "",
+    "   ",
+    "postgres",
+    "postgres:",
+    ":16",
+    "postgres:latest",
+    "postgres:LATEST",
+    "postgres:16 alpine",
+    "registry.invalid:5443/postgres",
+    "registry.invalid:5443/postgres:",
+    "postgres@sha256:short",
+    `postgres:latest@sha256:${validDigest}`,
+    `postgres:@sha256:${validDigest}`,
+    secretUrl,
+   ]) {
     const r = runCase(`--record "${badRec}"`, { PG_IMAGE: img });
     expect(r.status, `PG_IMAGE=${img}\n${r.stderr}`).toBe(2);
     expect(r.stderr).toContain("PG_IMAGE");
+    expect(r.stdout + r.stderr, img).not.toContain(secretToken);
+    expect(r.stdout + r.stderr, img).not.toContain("postgres://");
+    expect(r.stdout + r.stderr, img).not.toContain("registry.invalid");
     expect(existsSync(badRec)).toBe(false);
     expect(existsSync(trace)).toBe(false);
    }
-   for (const port of ["", "abc", "70000"]) {
+   for (const port of ["", "abc", "00", "01", "65536", "70000", "99999999999999999999999999999999999999", secretUrl]) {
     const r = runCase(`--record "${badRec}"`, { PG_PORT: port });
     expect(r.status, `PG_PORT=${port}\n${r.stderr}`).toBe(2);
     expect(r.stderr).toContain("PG_PORT");
+    expect(r.stdout + r.stderr, port).not.toContain(secretToken);
+    expect(r.stdout + r.stderr, port).not.toContain("postgres://");
     expect(existsSync(badRec)).toBe(false);
     expect(existsSync(trace)).toBe(false);
+   }
+   // Positive validation: registry-ported pinned tag and @sha256 digest pass preflight and reach docker.
+   for (const goodImg of ["registry.local:5443/org/postgres:16.4-alpine", `registry.local:5443/postgres@sha256:${validDigest}`]) {
+    const r = spawnSync(
+     process.execPath,
+     [resolve(root, "scripts/run-sh.mjs"), `docker() { return 127; }; export -f docker; bash scripts/pg-gate.sh --json`],
+     { cwd: root, env: { ...process.env, PG_IMAGE: goodImg, PG_PORT: "0" }, encoding: "utf8", timeout: 10000 },
+    );
+    expect(r.status, goodImg + "\n" + r.stderr).toBe(1);
+    expect(JSON.parse(r.stdout)).toMatchObject({ failed_stage: "docker", image: goodImg });
    }
   } finally {
    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -351,6 +388,73 @@ describe("#124 B8 release gate wiring",()=>{
     stages: { build: "pass", b8_pg: "fail", b8_sqlite_golden: "not-run", seed_init: "not-run", seed_migrate: "not-run", matrix: "not-run" },
    });
    expect(readFileSync(failTrace, "utf8")).toContain("rm -f " + id);
+
+   // Receipt write failure propagation on an all-pass run:
+   // (a) parent path is a regular file -> rc=1, empty JSON stdout
+   const blockerFile = join(scratch, "not-a-dir");
+   writeFileSync(blockerFile, "blocker");
+   const blockedRun = runStub(join(blockerFile, "receipt.json"), join(scratch, "blocked-docker.log"));
+   expect(blockedRun.status, blockedRun.stdout + blockedRun.stderr).toBe(1);
+   expect(blockedRun.stdout).toBe("");
+   expect(blockedRun.stderr).toContain("failed to write receipt");
+
+   // (b) renameSync throws EIO -> rc=1, prior receipt bytes preserved, temp files cleaned, empty stdout
+   const eioRec = join(scratch, "out/eio.json");
+   const priorBytes = JSON.stringify({ sentinel: "prior-receipt" }) + "\n";
+   writeFileSync(eioRec, priorBytes, "utf8");
+   const eioPreload = join(scratch, "inject-eio.cjs");
+   writeFileSync(
+    eioPreload,
+    `const fs = require("node:fs");
+const orig = fs.renameSync;
+fs.renameSync = function(src, dst) {
+  if (String(dst) === process.env.G7_EIO_TARGET) {
+    const e = new Error("injected EIO");
+    e.code = "EIO";
+    throw e;
+  }
+  return orig.call(this, src, dst);
+};
+`,
+    "utf8",
+   );
+   const eioRun = spawnSync(
+    process.execPath,
+    [
+     resolve(root, "scripts/run-sh.mjs"),
+     [
+      'docker() { printf "%s\\n" "$*" >> "$G7_TRACE"; case "$1" in',
+      '  info) return 0 ;;',
+      '  image) printf "%s\\n" "$G7_DIGEST"; return 0 ;;',
+      '  run) printf "%s\\n" "$G7_ID"; return 0 ;;',
+      '  exec) return 0 ;;',
+      '  port) printf "127.0.0.1:54321\\n"; return 0 ;;',
+      '  rm) return 0 ;;',
+      'esac; return 0; }',
+      'pnpm() { echo "stub pnpm build ok"; return 0; }',
+      'export -f docker pnpm',
+      `bash scripts/pg-gate.sh --json --record "${eioRec}"`,
+     ].join("\n"),
+    ],
+    {
+     cwd: scratch,
+     env: {
+      ...process.env,
+      G7_TRACE: join(scratch, "eio-docker.log"),
+      G7_ID: id,
+      G7_DIGEST: digest,
+      G7_EIO_TARGET: eioRec,
+      NODE_OPTIONS: `--require ${eioPreload}`,
+     },
+     encoding: "utf8",
+     timeout: 15000,
+    },
+   );
+   expect(eioRun.status, eioRun.stdout + eioRun.stderr).toBe(1);
+   expect(eioRun.stdout).toBe("");
+   expect(eioRun.stderr).toContain("failed to write receipt (EIO)");
+   expect(readFileSync(eioRec, "utf8")).toBe(priorBytes);
+   expect(readdirSync(join(scratch, "out")).filter((f) => f.includes(".tmp-"))).toEqual([]);
   } finally {
    rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
