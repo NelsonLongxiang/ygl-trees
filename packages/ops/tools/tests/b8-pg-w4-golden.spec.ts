@@ -28,7 +28,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { ngram } from "../../../core/text/src/text";
@@ -220,5 +220,19 @@ describe.skipIf(!adminUrl)("#176 W4 real-PG golden search parity (9 cells)", () 
       const r = await client.query("SELECT COUNT(*)::int AS n FROM " + t + " WHERE ngram_tsv IS NOT NULL");
       expect(r.rows[0].n, t + " rows with ngram_tsv").toBeGreaterThan(0);
     }
+  });
+
+  it("reports the W4.2 boundary before setting up a PG workspace", () => {
+    const emptyHome = mkdtempSync(join(dir, "claim-search-"));
+    const refusal = cli("pg", ["research", "claim", "search", "账单", "--json"], { YGL_HOME: emptyHome });
+    expect(refusal.rc, refusal.text).toBe(2);
+    expect(JSON.parse(refusal.out)).toEqual({
+      error: "Claim full-text search is unavailable on both SQLite and PostgreSQL. Use research claim list or show.",
+    });
+    expect(readdirSync(emptyHome)).toEqual([]);
+
+    const doctor = cli("pg", ["doctor", "--json"], { YGL_SESSION: SESSION });
+    expect(doctor.rc, doctor.text).toBe(0);
+    expect(JSON.parse(doctor.out)).toContainEqual(expect.objectContaining({ name: "claims_fulltext", status: "skip" }));
   });
 });
