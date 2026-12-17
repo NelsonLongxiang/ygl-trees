@@ -200,6 +200,38 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
     expect(existsSync(join(pgHome, "ygl-trees.db"))).toBe(false);
   });
 
+  it("agent log and agent metrics read PG snapshots without writing PG or local SQLite", async () => {
+    const state = async () => (await client!.query(
+      "SELECT (SELECT COUNT(*) FROM events) AS events, (SELECT pg_catalog.json_agg(meta ORDER BY key) FROM meta) AS meta",
+    )).rows[0];
+    const before = await state();
+    const binding = readFileSync(join(pgHome, "pg-binding.json"));
+
+    const logs = ok(["agent", "log", "--limit", "5"], pgHome, target) as Array<{ ts: string; seq?: number | null; kind: string; payload: string }>;
+    expect(Array.isArray(logs)).toBe(true);
+    expect(logs.length).toBeGreaterThan(0);
+    expect(logs.length).toBeLessThanOrEqual(5);
+    for (let i = 1; i < logs.length; i += 1) {
+      expect(logs[i - 1]!.ts >= logs[i]!.ts).toBe(true);
+    }
+    const usage = ok(["agent", "log", "--usage"], pgHome, target);
+    expect(usage).toMatchObject({ calls: expect.any(Number), inputTokens: expect.any(Number), outputTokens: expect.any(Number) });
+
+    const pgMetrics = ok(["agent", "metrics"], pgHome, target);
+    const sqliteMetrics = ok(["agent", "metrics"], sqliteHome);
+    expect(pgMetrics.knowledge.total_notes).toBe(sqliteMetrics.knowledge.total_notes);
+    expect(pgMetrics.research).toEqual(sqliteMetrics.research);
+    expect(pgMetrics.skills).toEqual(sqliteMetrics.skills);
+    expect(pgMetrics.trees).toEqual(sqliteMetrics.trees);
+
+    const refusedAsk = cli(["agent", "ask", "what projects"], pgHome, target);
+    expect(refusedAsk.rc).toBe(2);
+
+    expect(await state()).toEqual(before);
+    expect(readFileSync(join(pgHome, "pg-binding.json"))).toEqual(binding);
+    expect(existsSync(join(pgHome, "ygl-trees.db"))).toBe(false);
+  });
+
   it("reads PG without writing it, the binding, or any SQLite workspace", async () => {
     const counts = async () => (await client!.query("SELECT (SELECT count(*) FROM events) AS events, (SELECT count(*) FROM projects) AS projects")).rows[0];
     const before = await counts();

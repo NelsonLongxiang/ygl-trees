@@ -207,9 +207,14 @@ function runMatch(env: Env, rest: string[], args: any): number | Promise<number>
 
 export function run(env: Env, action: string, rest: string[], args: any): number | Promise<number> {
   if (action === "match") return runMatch(env, rest, args);
-  if (env.pgUrl && action === "brief") {
+  if (env.pgUrl && (action === "brief" || action === "log" || action === "metrics")) {
     return withPgDashboardSnapshot(env, async db => runLocal({ ...env, db, store: new Store(db), dbFile: undefined }, action, rest, args));
   }
+  return runLocal(env, action, rest, args);
+}
+
+/** Exported for offline PG-snapshot unit tests (order & redaction parity without live PG). */
+export function runAgentOnSnapshot(env: Env, action: string, rest: string[], args: any): number {
   return runLocal(env, action, rest, args);
 }
 
@@ -453,7 +458,9 @@ function runLocal(env: Env, action: string, rest: string[], args: any): number {
         sql += " AND payload LIKE ?";
         params.push(`%"run":"${run}"%`);
       }
-      sql += " ORDER BY rowid DESC LIMIT ?";
+      sql += env.pgUrl
+        ? " ORDER BY ts DESC, CASE WHEN seq IS NULL THEN 1 ELSE 0 END ASC, seq DESC, id DESC LIMIT ?"
+        : " ORDER BY rowid DESC LIMIT ?";
       params.push(Number(args.flags.limit || 30));
       const rows = env.db.all(sql, params);
       if (ctx.json) {

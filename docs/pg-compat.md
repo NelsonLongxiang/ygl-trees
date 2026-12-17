@@ -126,6 +126,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `agent brief` 复用仪表盘的 PG 只读快照和 SQLite 的项目解析、输出格式。PG 的 JSON `db` 字段为 `null`。CLI 与 MCP 均可传入项目，读取不更新绑定文件或选择。
 
+`agent log`（含 `--level`、`--run`、`--limit`、`--usage`）与 `agent metrics` 在 PG 上复用同一只读事务快照（机密配置与 `config.set` 机密审计事件已脱敏），零写库、不更新绑定文件、不创建本地 SQLite。PG 模式下 `agent log` 按确定性的 `ts DESC, seq DESC NULLS LAST, id DESC` 排序，避免快照内无序 `rowid` 依赖。`agent ask` 保持拒绝（rc2）。
+
 `research claim calibration` 在 PG 上可按项目读取。`--all` 可在无项目选择时读取整个工作区。两端共用校准计算，按事件时间和序号取每条断言的最新评估。同一条查询读取评估和当前裁定，调用不写绑定文件或评估事件。
 
 `research claim evaluate` 在 PG 上按项目读取断言及其关联证据，判定仍由 `ctx.ops.evalClaim` 给出，输出字段与 SQLite 相同。判定成功时写入一条 `claim.eval` 审计事件，走与其它断言写入相同的事务、会话与 `backend_binding` 校验，actor 取自会话；判定不可用（未配置决策模型）时返回离线结果且不写事件。断言不存在或不属于当前项目时按 not-found 拒绝，不写事件。
