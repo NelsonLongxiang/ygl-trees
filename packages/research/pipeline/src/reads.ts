@@ -309,9 +309,9 @@ export class Store {
    *  #321: retired notes (superseded / deprecated) are hidden unless includeRetired. */
   kbList(scope?: string, includeRetired = false): Row[] {
     const rows = scope === undefined
-      ? this.db.all("SELECT id,title,tags,confidence,reuse,updated FROM kb_notes ORDER BY reuse DESC, updated DESC")
+      ? this.db.all("SELECT id,title,tags,confidence,reuse,updated FROM kb_notes ORDER BY reuse DESC, updated DESC, id ASC")
       : this.db.all(
-          "SELECT id,title,tags,confidence,reuse,updated,scope FROM kb_notes WHERE scope=? ORDER BY reuse DESC, updated DESC",
+          "SELECT id,title,tags,confidence,reuse,updated,scope FROM kb_notes WHERE scope=? ORDER BY reuse DESC, updated DESC, id ASC",
           [scope]
         );
     const retired = this.kbRetired();

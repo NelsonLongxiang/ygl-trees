@@ -86,4 +86,121 @@ describe.skipIf(!adminUrl)("B8 batch 3 D knowledge CLI (official migration)", ()
     try{expect(cli(["kb","link",b,a,"--rel","rollback","--json"]).rc).toBe(1);expect((await client.query("SELECT from_id FROM kb_links WHERE from_id=$1 AND to_id=$2 AND rel='rollback'",[b,a])).rows).toEqual([]);}
     finally{await client.query("DROP TRIGGER b8_kblink_abort ON events");await client.query("DROP FUNCTION b8_kblink_abort()");}
   });
+  it("kb supersede/unsupersede, deprecate/undeprecate, rm and PG kb list/show retired parity + rollback",async()=>{
+    const sqHome=join(dir,"sqlite-parity");
+    const sq=(args:string[])=>{
+      const r=spawnSync(process.execPath,[BIN,...args],{cwd:ROOT,encoding:"utf8",timeout:20000,env:{...cleanEnv(),YGL_HOME:sqHome,YGL_NO_UPDATE_CHECK:"1"}});
+      return {rc:r.status,out:r.stdout||"",err:r.stderr||"",text:(r.stdout||"")+(r.stderr||"")};
+    };
+    const sqJson=(r:ReturnType<typeof sq>)=>{expect(r.rc,r.text).toBe(0);return JSON.parse(r.out);};
+    sqJson(sq(["db","init","--json"]));
+
+    const n1=json(cli(["kb","add","--title","retire-old","--body","old guidance","--scope","dept:eng","--json"])).id;
+    const n2=json(cli(["kb","add","--title","retire-new","--body","new guidance","--scope","dept:eng","--json"])).id;
+    const n3=json(cli(["kb","add","--title","retire-third","--body","third guidance","--scope","dept:eng","--json"])).id;
+    const nOther=json(cli(["kb","add","--title","retire-other-scope","--body","other scope","--scope","dept:ops","--json"])).id;
+
+    const s1=sqJson(sq(["kb","add","--title","retire-old","--body","old guidance","--scope","dept:eng","--json"])).id;
+    const s2=sqJson(sq(["kb","add","--title","retire-new","--body","new guidance","--scope","dept:eng","--json"])).id;
+    const s3=sqJson(sq(["kb","add","--title","retire-third","--body","third guidance","--scope","dept:eng","--json"])).id;
+    const sOther=sqJson(sq(["kb","add","--title","retire-other-scope","--body","other scope","--scope","dept:ops","--json"])).id;
+
+    const normErr=(raw:string,ids:[string,string,string,string])=>
+      String(JSON.parse(raw).error||"")
+        .replaceAll(ids[0],"<n1>").replaceAll(ids[1],"<n2>").replaceAll(ids[2],"<n3>").replaceAll(ids[3],"<nOther>");
+    const pgRels=async()=>(await client.query("SELECT id,src_type,src_id,dst_type,dst_id,rel FROM relations ORDER BY id")).rows;
+
+    // 1) Pre-supersede guards (rc=2): self & cross-scope match SQLite rc + JSON error and do not mutate relations
+    const rels0=await pgRels();
+    const pgSelf=cli(["kb","supersede",n1,n1,"--json"]), sqSelf=sq(["kb","supersede",s1,s1,"--json"]);
+    expect(pgSelf.rc).toBe(2); expect(sqSelf.rc).toBe(2);
+    expect(normErr(pgSelf.out,[n1,n2,n3,nOther])).toBe(normErr(sqSelf.out,[s1,s2,s3,sOther]));
+    const pgScope=cli(["kb","supersede",n1,nOther,"--json"]), sqScope=sq(["kb","supersede",s1,sOther,"--json"]);
+    expect(pgScope.rc).toBe(2); expect(sqScope.rc).toBe(2);
+    expect(normErr(pgScope.out,[n1,n2,n3,nOther])).toBe(normErr(sqScope.out,[s1,s2,s3,sOther]));
+    expect(await pgRels()).toEqual(rels0);
+
+    // 2) Supersede + idempotent duplicate (duplicate:true on repeat on both PG and SQLite)
+    const pgSup1=json(cli(["kb","supersede",n1,n2,"--reason","v2","--json"]));
+    const sqSup1=sqJson(sq(["kb","supersede",s1,s2,"--reason","v2","--json"]));
+    expect(pgSup1).toMatchObject({old:n1,new:n2,reason:"v2"}); expect(pgSup1.duplicate).toBeUndefined();
+    expect(sqSup1).toMatchObject({old:s1,new:s2,reason:"v2"}); expect(sqSup1.duplicate).toBeUndefined();
+    expect(json(cli(["kb","supersede",n1,n2,"--reason","v2","--json"]))).toMatchObject({old:n1,new:n2,reason:"v2",duplicate:true});
+    expect(sqJson(sq(["kb","supersede",s1,s2,"--reason","v2","--json"]))).toMatchObject({old:s1,new:s2,reason:"v2",duplicate:true});
+    expect((await client.query("SELECT id FROM events WHERE kind='kb.supersede' AND entity_id=$1",[n1])).rows).toHaveLength(1);
+
+    // 3) Second replacement & cycle guards (rc=2): match SQLite rc + JSON error and leave relations unchanged
+    const rels1=await pgRels();
+    const pgSecond=cli(["kb","supersede",n1,n3,"--json"]), sqSecond=sq(["kb","supersede",s1,s3,"--json"]);
+    expect(pgSecond.rc).toBe(2); expect(sqSecond.rc).toBe(2);
+    expect(normErr(pgSecond.out,[n1,n2,n3,nOther])).toBe(normErr(sqSecond.out,[s1,s2,s3,sOther]));
+    const pgCycle=cli(["kb","supersede",n2,n1,"--json"]), sqCycle=sq(["kb","supersede",s2,s1,"--json"]);
+    expect(pgCycle.rc).toBe(2); expect(sqCycle.rc).toBe(2);
+    expect(normErr(pgCycle.out,[n1,n2,n3,nOther])).toBe(normErr(sqCycle.out,[s1,s2,s3,sOther]));
+    expect(await pgRels()).toEqual(rels1);
+
+    // 4) PG kb list hides retired by default; --all shows retired; kb show surfaces superseded_by/supersedes
+    const liveList=json(cli(["kb","list","--scope","dept:eng","--json"])) as any[];
+    expect(liveList.map(r=>r.id)).not.toContain(n1);
+    expect(liveList.map(r=>r.id)).toContain(n2);
+    const allList=json(cli(["kb","list","--scope","dept:eng","--all","--json"])) as any[];
+    expect(allList.find(r=>r.id===n1)).toMatchObject({id:n1,superseded_by:n2});
+    expect(json(cli(["kb","show",n1,"--json"]))).toMatchObject({id:n1,superseded_by:n2});
+    expect(json(cli(["kb","show",n2,"--json"]))).toMatchObject({id:n2,supersedes:[n1]});
+
+    // 5) Unsupersede + repeat rc=1
+    expect(json(cli(["kb","unsupersede",n1,"--json"]))).toMatchObject({id:n1,was:[n2]});
+    expect(cli(["kb","unsupersede",n1,"--json"]).rc).toBe(1);
+
+    // 6) Deprecate + idempotent duplicate (duplicate:true on both backends) + list/show + undeprecate
+    const pgDep1=json(cli(["kb","deprecate",n3,"--reason","obsolete","--json"]));
+    const sqDep1=sqJson(sq(["kb","deprecate",s3,"--reason","obsolete","--json"]));
+    expect(pgDep1).toMatchObject({id:n3,reason:"obsolete"}); expect(pgDep1.duplicate).toBeUndefined();
+    expect(sqDep1).toMatchObject({id:s3,reason:"obsolete"}); expect(sqDep1.duplicate).toBeUndefined();
+    expect(json(cli(["kb","deprecate",n3,"--reason","obsolete","--json"]))).toMatchObject({id:n3,reason:"obsolete",duplicate:true});
+    expect(sqJson(sq(["kb","deprecate",s3,"--reason","obsolete","--json"]))).toMatchObject({id:s3,reason:"obsolete",duplicate:true});
+    expect(json(cli(["kb","show",n3,"--json"]))).toMatchObject({id:n3,deprecated:true,deprecated_reason:"obsolete"});
+    expect((json(cli(["kb","list","--scope","dept:eng","--json"])) as any[]).map(r=>r.id)).not.toContain(n3);
+    expect((json(cli(["kb","list","--scope","dept:eng","--all","--json"])) as any[]).find(r=>r.id===n3)).toMatchObject({id:n3,deprecated:true,deprecated_reason:"obsolete"});
+    expect(json(cli(["kb","undeprecate",n3,"--json"]))).toMatchObject({id:n3});
+    expect(cli(["kb","undeprecate",n3,"--json"]).rc).toBe(1);
+
+    // 7) Deterministic id tie-breaker on kb list --all when retired notes share identical reuse & updated
+    const tieTs="2026-12-17T10:00:00.000Z";
+    const sqDb=new DB(join(sqHome,"ygl-trees.db"),{lock:false});
+    try{
+      for(const [id,title] of [["kb_tie_c","tie-c"],["kb_tie_a","tie-a"],["kb_tie_b","tie-b"]] as const){
+        sqDb.run("INSERT INTO kb_notes(id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",[id,title,"body","","","t","B",0,`hash_${id}`,"dept:tie",tieTs,tieTs]);
+        await client.query("INSERT INTO kb_notes(id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated,ngram) VALUES($1,$2,'body','','','t','B',0,$3,'dept:tie',$4,$4,$2)",[id,title,`hash_${id}`,tieTs]);
+      }
+    }finally{sqDb.close();}
+    json(cli(["kb","deprecate","kb_tie_c","--reason","r-c","--json"]));
+    json(cli(["kb","supersede","kb_tie_b","kb_tie_a","--reason","r-b","--json"]));
+    sqJson(sq(["kb","deprecate","kb_tie_c","--reason","r-c","--json"]));
+    sqJson(sq(["kb","supersede","kb_tie_b","kb_tie_a","--reason","r-b","--json"]));
+    const pgTieIds=(json(cli(["kb","list","--scope","dept:tie","--all","--json"])) as any[]).map(r=>r.id);
+    const sqTieIds=(sqJson(sq(["kb","list","--scope","dept:tie","--all","--json"])) as any[]).map(r=>r.id);
+    expect(pgTieIds).toEqual(["kb_tie_a","kb_tie_b","kb_tie_c"]);
+    expect(sqTieIds).toEqual(pgTieIds);
+
+    // 8) Rollback on event failure for kb.rm preserves note and links
+    json(cli(["kb","link",n1,n2,"--rel","related","--json"]));
+    await client.query("CREATE FUNCTION b8_kbrm_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='kb.rm' THEN RAISE EXCEPTION 'fixture rm'; END IF; RETURN NEW; END $$");
+    await client.query("CREATE TRIGGER b8_kbrm_abort BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION b8_kbrm_abort()");
+    try{
+      expect(cli(["kb","rm",n1,"--json"]).rc).toBe(1);
+      expect((await client.query("SELECT id FROM kb_notes WHERE id=$1",[n1])).rows).toHaveLength(1);
+      expect((await client.query("SELECT from_id FROM kb_links WHERE from_id=$1 AND to_id=$2",[n1,n2])).rows).toHaveLength(1);
+    }finally{
+      await client.query("DROP TRIGGER b8_kbrm_abort ON events");
+      await client.query("DROP FUNCTION b8_kbrm_abort()");
+    }
+
+    // 9) kb rm deletes note + links + records kb.rm event
+    expect(cli(["kb","rm",n1,"--json"]).rc).toBe(0);
+    expect((await client.query("SELECT id FROM kb_notes WHERE id=$1",[n1])).rows).toEqual([]);
+    expect((await client.query("SELECT from_id FROM kb_links WHERE from_id=$1 OR to_id=$1",[n1])).rows).toEqual([]);
+    expect((await client.query("SELECT id FROM events WHERE kind='kb.rm' AND entity_id=$1",[n1])).rows).toHaveLength(1);
+    expect(cli(["kb","remove",n1,"--json"]).rc).toBe(1);
+  });
 });

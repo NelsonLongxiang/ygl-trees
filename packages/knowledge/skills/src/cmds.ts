@@ -138,174 +138,99 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       else table(ctx, rows, ["id", "title", "tags", "conf", "reuse", "score"], ["id", "title", "tags", "conf", "reuse", "score"]);
       return 0;
     }
-    case "list":
-      if (env.pgUrl) return env.asyncStore.kbList(scope).then((rows) => {
-        table(ctx, rows, ["id", "title", "tags", "conf", "reuse", "updated"], ["id", "title", "tags", "confidence", "reuse", "updated"]); return 0;
-      });
-      {
-        const listRows = store.kbList(scope, args.flags.all === true || args.flags.all === "true").map((r: any) => ({
+    case "list": {
+      const renderList = (rows: any[]): number => {
+        const listRows = rows.map((r: any) => ({
           ...r,
           ...(r.superseded_by || r.deprecated ? { retired: r.superseded_by ? `已被 ${r.superseded_by} 取代` : (r.deprecated_reason ? `已作废：${r.deprecated_reason}` : "已作废") } : {}),
         }));
-        const withRetired = listRows.some((r: any) => r.retired);
-        table(ctx, listRows, ["id", "title", "tags", "conf", "reuse", "updated", ...(withRetired ? ["retired"] : [])], [
-          "id",
-          "title",
-          "tags",
-          "confidence",
-          "reuse",
-          "updated",
-          ...(withRetired ? ["retired"] : []),
-        ], "kb add --title ... --body ... | kb import <dir>");
-      }
-      return 0;
+        const extra = listRows.some((r: any) => r.retired) ? ["retired"] : [];
+        table(ctx, listRows, ["id", "title", "tags", "conf", "reuse", "updated", ...extra], ["id", "title", "tags", "confidence", "reuse", "updated", ...extra], "kb add --title ... --body ... | kb import <dir>");
+        return 0;
+      };
+      const includeAll = args.flags.all === true || args.flags.all === "true";
+      return env.pgUrl ? env.asyncStore.kbList(scope, includeAll).then(renderList) : renderList(store.kbList(scope, includeAll));
+    }
     case "rm":
     case "remove": {
       const id = rest[0];
-      if (!id) {
-        bad(ctx, "usage: kb rm <id>");
-        return 2;
-      }
-      const note = store.kbGet(id);
-      if (!note) {
-        bad(ctx, `note not found: ${id}`);
-        return 1;
-      }
-      // #49/批十六: base row + FTS shadow + links + kb.rm event commit together.
-      // The previous two autocommit DELETEs could leave kb_fts out of sync when
-      // a crash/busy error landed between them (the doctor-visible seam).
-      return sqliteOrm(env)
+      if (!id) { bad(ctx, "usage: kb rm <id>"); return 2; }
+      return workspaceOrm(env)
         .then((ds) => writes_kbRemove(ds, id))
         .then((r): number => {
-          try {
-            emitEvent({
-              kind: "kb.rm",
-              entity: "kb_note",
-              entityId: id,
-              payload: JSON.stringify({ title: String(r.row.title || "") }),
-              ts: new Date().toISOString(),
-            });
-          } catch {
-            /* bus emission is best-effort; the transactional event is the record */
-          }
-          ok(ctx, `note removed: ${id}  ${String(r.row.title || "").slice(0, 40)}`);
+          const removedId = String(r.row.id);
+          try { emitEvent({ kind: "kb.rm", entity: "kb_note", entityId: removedId, payload: JSON.stringify({ title: String(r.row.title || "") }), ts: new Date().toISOString() }); } catch {}
+          ok(ctx, `note removed: ${removedId}  ${String(r.row.title || "").slice(0, 40)}`);
           return 0;
         })
-        .catch((e: any): number => {
-          bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError ? e.message : pgFailure()) : e?.message || String(e));
-          return 1;
-        });
+        .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     // #321 item 3: retire a note without deleting it. Only needs write access.
     case "supersede": {
       if (rejectBare(ctx, args.flags, ["reason"])) return 2;
-      if (!rest[0] || !rest[1]) {
-        bad(ctx, "usage: kb supersede <old> <new> [--reason \"...\"]");
-        return 2;
-      }
-      const oldN = store.kbGet(rest[0]);
-      const newN = store.kbGet(rest[1]);
-      if (!oldN || !newN) {
-        bad(ctx, `note not found: ${!oldN ? rest[0] : rest[1]}`);
-        return 1;
-      }
-      return sqliteOrm(env)
-        .then((ds) => writes_kbSupersede(ds, String(oldN.id), String(newN.id), String(args.flags.reason || "")))
-        .then((r): number => {
-          ack(ctx, r.row, `${r.dup ? "already superseded" : "superseded"}: ${r.row.old} → ${r.row.new}  (${clip(String(r.row.old_title), 30)} → ${clip(String(r.row.new_title), 30)})`);
-          return 0;
-        })
-        .catch((e: any): number => {
-          bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e));
-          return typeof e?.rc === "number" ? e.rc : 1;
-        });
+      if (!rest[0] || !rest[1]) { bad(ctx, "usage: kb supersede <old> <new> [--reason \"...\"]"); return 2; }
+      return workspaceOrm(env)
+        .then((ds) => writes_kbSupersede(ds, rest[0], rest[1], String(args.flags.reason || "")))
+        .then((r): number => { ack(ctx, { ...r.row, ...(r.dup ? { duplicate: true } : {}) }, `${r.dup ? "already superseded" : "superseded"}: ${r.row.old} → ${r.row.new}  (${clip(String(r.row.old_title), 30)} → ${clip(String(r.row.new_title), 30)})`); return 0; })
+        .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     case "unsupersede": {
-      if (!rest[0]) {
-        bad(ctx, "usage: kb unsupersede <old>");
-        return 2;
-      }
-      const n0 = store.kbGet(rest[0]);
-      if (!n0) { bad(ctx, `note not found: ${rest[0]}`); return 1; }
-      return sqliteOrm(env)
-        .then((ds) => writes_kbUnsupersede(ds, String(n0.id)))
+      if (!rest[0]) { bad(ctx, "usage: kb unsupersede <old>"); return 2; }
+      return workspaceOrm(env)
+        .then((ds) => writes_kbUnsupersede(ds, rest[0]))
         .then((r): number => { ack(ctx, r.row, `supersede undone: ${r.row.id}  ${clip(String(r.row.title), 40)}`); return 0; })
-        .catch((e: any): number => {
-          bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e));
-          return typeof e?.rc === "number" ? e.rc : 1;
-        });
+        .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     case "deprecate": {
       if (rejectBare(ctx, args.flags, ["reason"])) return 2;
-      if (!rest[0] || !args.flags.reason) {
-        bad(ctx, "usage: kb deprecate <id> --reason \"...\"  (retire a note that has no replacement; use kb supersede when one exists)");
-        return 2;
-      }
-      const n0 = store.kbGet(rest[0]);
-      if (!n0) { bad(ctx, `note not found: ${rest[0]}`); return 1; }
-      return sqliteOrm(env)
-        .then((ds) => writes_kbDeprecate(ds, String(n0.id), String(args.flags.reason)))
-        .then((r): number => { ack(ctx, r.row, `${r.dup ? "already deprecated" : "deprecated"}: ${r.row.id}  ${clip(String(r.row.title), 40)}`); return 0; })
-        .catch((e: any): number => {
-          bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e));
-          return typeof e?.rc === "number" ? e.rc : 1;
-        });
+      if (!rest[0] || !args.flags.reason) { bad(ctx, "usage: kb deprecate <id> --reason \"...\"  (retire a note that has no replacement; use kb supersede when one exists)"); return 2; }
+      return workspaceOrm(env)
+        .then((ds) => writes_kbDeprecate(ds, rest[0], String(args.flags.reason)))
+        .then((r): number => { ack(ctx, { ...r.row, ...(r.dup ? { duplicate: true } : {}) }, `${r.dup ? "already deprecated" : "deprecated"}: ${r.row.id}  ${clip(String(r.row.title), 40)}`); return 0; })
+        .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     case "undeprecate": {
-      if (!rest[0]) {
-        bad(ctx, "usage: kb undeprecate <id>");
-        return 2;
-      }
-      const n0 = store.kbGet(rest[0]);
-      if (!n0) { bad(ctx, `note not found: ${rest[0]}`); return 1; }
-      return sqliteOrm(env)
-        .then((ds) => writes_kbUndeprecate(ds, String(n0.id)))
+      if (!rest[0]) { bad(ctx, "usage: kb undeprecate <id>"); return 2; }
+      return workspaceOrm(env)
+        .then((ds) => writes_kbUndeprecate(ds, rest[0]))
         .then((r): number => { ack(ctx, r.row, `deprecation undone: ${r.row.id}  ${clip(String(r.row.title), 40)}`); return 0; })
-        .catch((e: any): number => {
-          bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e));
-          return typeof e?.rc === "number" ? e.rc : 1;
-        });
+        .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     case "show": {
-      if (!rest[0]) {
-        bad(ctx, "usage: kb show <note-key> [--json]");
-        return 2;
-      }
-      if (env.pgUrl) return env.asyncStore.kbGet(rest[0]).then((n) => {
-        if (!n) { bad(ctx, "note not found: " + rest[0]); return 1; }
-        if (ctx.json) emitJson(ctx, n, 2);
-        else { head(ctx, n.title); show(ctx, { id: n.id, tags: n.tags || "-", confidence: n.confidence, reuse: n.reuse, origin: n.origin || "-" }); out(ctx, ""); out(ctx, n.body); }
+      if (!rest[0]) { bad(ctx, "usage: kb show <note-key> [--json]"); return 2; }
+      const renderShow = (n: any, retiredHit: { by: string; reason?: string } | undefined, replaces: string[], links: any[]): number => {
+        if (ctx.json) {
+          emitJson(ctx, {
+            ...n,
+            ...(retiredHit?.by ? { superseded_by: retiredHit.by } : {}),
+            ...(retiredHit && !retiredHit.by ? { deprecated: true, ...(retiredHit.reason ? { deprecated_reason: retiredHit.reason } : {}) } : {}),
+            ...(replaces.length ? { supersedes: replaces } : {}),
+          }, 2);
+          return 0;
+        }
+        head(ctx, n.title);
+        show(ctx, { id: n.id, tags: n.tags || "-", confidence: n.confidence, reuse: n.reuse, origin: n.origin || "-" });
+        if (retiredHit?.by) out(ctx, paint(C.yellow, `  已被 ${retiredHit.by} 取代 (superseded-by) — 请改用替代者`, ctx.color));
+        else if (retiredHit) out(ctx, paint(C.yellow, `  已作废 (deprecated)${retiredHit.reason ? `：${retiredHit.reason}` : ""}`, ctx.color));
+        if (replaces.length) out(ctx, paint(C.dim, `  取代了: ${replaces.join(", ")}`, ctx.color));
+        out(ctx, "");
+        out(ctx, n.body);
+        if (links.length) {
+          out(ctx, paint(C.bold, "\n  links", ctx.color));
+          for (const l of links) out(ctx, `  - ${l.rel}: ${l.other}`);
+        }
         return 0;
-      });
+      };
+      if (env.pgUrl) return (async () => {
+        const n = await env.asyncStore.kbGet(rest[0]);
+        if (!n) { bad(ctx, `note not found: ${rest[0]}`); return 1; }
+        const id = String(n.id);
+        return renderShow(n, (await env.asyncStore.kbRetired()).get(id), await env.asyncStore.kbSupersedes(id), ctx.json ? [] : await env.asyncStore.kbLinks(id));
+      })();
       const n = store.kbGet(rest[0]);
-      if (!n) {
-        bad(ctx, `note not found: ${rest[0]}`);
-        return 1;
-      }
-      const retiredHit = store.kbRetired().get(String(n.id));
-      const replaces = store.kbSupersedes(String(n.id));
-      if (ctx.json) {
-        emitJson(ctx, {
-          ...n,
-          ...(retiredHit?.by ? { superseded_by: retiredHit.by } : {}),
-          ...(retiredHit && !retiredHit.by ? { deprecated: true, ...(retiredHit.reason ? { deprecated_reason: retiredHit.reason } : {}) } : {}),
-          ...(replaces.length ? { supersedes: replaces } : {}),
-        }, 2);
-        return 0;
-      }
-      head(ctx, n.title);
-      show(ctx, { id: n.id, tags: n.tags || "-", confidence: n.confidence, reuse: n.reuse, origin: n.origin || "-" });
-      if (retiredHit?.by) out(ctx, paint(C.yellow, `  已被 ${retiredHit.by} 取代 (superseded-by) — 请改用替代者`, ctx.color));
-      else if (retiredHit) out(ctx, paint(C.yellow, `  已作废 (deprecated)${retiredHit.reason ? `：${retiredHit.reason}` : ""}`, ctx.color));
-      if (replaces.length) out(ctx, paint(C.dim, `  取代了: ${replaces.join(", ")}`, ctx.color));
-      out(ctx, "");
-      out(ctx, n.body);
-      const links = store.kbLinks(n.id);
-      if (links.length) {
-        out(ctx, paint(C.bold, "\n  links", ctx.color));
-        for (const l of links) out(ctx, `  - ${l.rel}: ${l.other}`);
-      }
-      return 0;
+      if (!n) { bad(ctx, `note not found: ${rest[0]}`); return 1; }
+      const id = String(n.id);
+      return renderShow(n, store.kbRetired().get(id), store.kbSupersedes(id), ctx.json ? [] : store.kbLinks(id));
     }
     case "link": {
       if (!rest[0] || !rest[1]) {

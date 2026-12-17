@@ -970,15 +970,33 @@ export async function kbLinkPg(ds: DataSource, aRef: string, bRef: string, rel =
   });
 }
 
-export async function kbRemove(ds: DataSource, id: string): Promise<WriteResult> {
+const KB_RETIRE_PG_COLUMNS = {
+  kb_notes: "id title scope origin".split(" "),
+  artifacts: ["id", "project_id"],
+  relations: "id src_type src_id dst_type dst_id rel weight created".split(" "),
+  events: "id ts actor kind entity entity_id payload level seq".split(" "),
+};
+
+async function preparePgKbRetire(mgr: EntityManager): Promise<void> {
+  if (ormDialect(mgr) !== "postgres") return;
+  await requirePgColumns(mgr, KB_RETIRE_PG_COLUMNS);
+  await assertPgWriteTarget(mgr);
+  await mgr.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["ygl:kb-retire"]);
+}
+
+export async function kbRemove(ds: DataSource, ref: string): Promise<WriteResult> {
   return runTx(ds, async (mgr) => {
-    const note = (await mgr.query(`SELECT id,title FROM kb_notes WHERE id=?`, [id])) as any[];
-    if (!note.length) throw new Error(`note not found: ${id}`);
-    await mgr.query(`DELETE FROM kb_links WHERE from_id=? OR to_id=?`, [id, id]);
+    const isPg = ormDialect(mgr) === "postgres";
+    if (isPg) {
+      await requirePgColumns(mgr, { kb_notes: ["id", "title"], kb_links: ["from_id", "to_id", "rel"], events: KB_RETIRE_PG_COLUMNS.events });
+      await assertPgWriteTarget(mgr);
+    }
+    const { id, title } = await kbNote(mgr, ref, isPg ? " FOR UPDATE" : "");
+    await stateRows(mgr, `DELETE FROM kb_links WHERE from_id=? OR to_id=?`, [id, id]);
     await ftsShadow(mgr, `DELETE FROM kb_fts WHERE id=?`, [id]);
-    await mgr.query(`DELETE FROM kb_notes WHERE id=?`, [id]);
-    await logEvent(mgr, "kb.rm", "kb_note", id, note[0].title);
-    return { row: { id, title: note[0].title }, dup: false };
+    await stateRows(mgr, `DELETE FROM kb_notes WHERE id=?`, [id]);
+    await logEvent(mgr, "kb.rm", "kb_note", id, title);
+    return { row: { id, title }, dup: false };
   });
 }
 
@@ -1004,7 +1022,7 @@ async function kbNoteProject(mgr: EntityManager, noteId: string): Promise<string
 }
 
 export async function kbSupersedeGuard(mgr: EntityManager, srcId: string, dstId: string): Promise<void> {
-  const fail = (msg: string): never => { throw Object.assign(new Error(msg), { rc: 2 }); };
+  const fail = (msg: string): never => { throw Object.assign(new PgWriteError(msg), { rc: 2 }); };
   if (srcId === dstId) fail(`kb note ${srcId} cannot supersede itself`);
   const rows = (await stateRows(mgr, `SELECT id, scope FROM kb_notes WHERE id IN (?, ?)`, [srcId, dstId])) as Array<{ id: string; scope: string }>;
   const scopeOf = new Map(rows.map((r) => [String(r.id), String(r.scope || "")]));
@@ -1045,12 +1063,28 @@ export async function kbSupersedeGuard(mgr: EntityManager, srcId: string, dstId:
 }
 
 async function kbRelInsert(mgr: EntityManager, srcId: string, dstId: string, rel: string): Promise<{ id: string; dup: boolean }> {
-  const ex = (await mgr.query(
+  const ex = (await stateRows(
+    mgr,
     `SELECT id FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND dst_id=? AND rel=?`,
     [srcId, dstId, rel]
   )) as any[];
   if (ex.length) return { id: String(ex[0].id), dup: true };
   const id = shortId(["rel", srcId, dstId, rel], 10);
+  if (ormDialect(mgr) === "postgres") {
+    const ins = (await mgr.query(
+      `INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES($1,'kb',$2,'kb',$3,$4,1,$5) ON CONFLICT(src_type,src_id,dst_type,dst_id,rel) DO NOTHING RETURNING id`,
+      [id, srcId, dstId, rel, nowIso()]
+    )) as any[];
+    if (!ins.length) {
+      const raced = (await stateRows(
+        mgr,
+        `SELECT id FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND dst_id=? AND rel=?`,
+        [srcId, dstId, rel]
+      )) as any[];
+      return { id: String(raced[0]?.id || id), dup: true };
+    }
+    return { id: String(ins[0].id), dup: false };
+  }
   await mgr.query(
     `INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,rel,weight,created) VALUES(?,'kb',?,'kb',?,?,1,?)`,
     [id, srcId, dstId, rel, nowIso()]
@@ -1058,19 +1092,25 @@ async function kbRelInsert(mgr: EntityManager, srcId: string, dstId: string, rel
   return { id, dup: false };
 }
 
-async function kbNote(mgr: EntityManager, id: string): Promise<{ id: string; title: string }> {
-  const r = (await mgr.query(`SELECT id,title FROM kb_notes WHERE id=?`, [id])) as any[];
-  if (!r.length) throw Object.assign(new Error(`note not found: ${id}`), { rc: 1 });
+async function kbNote(mgr: EntityManager, ref: string, lockClause?: string): Promise<{ id: string; title: string }> {
+  const lock = lockClause ?? (ormDialect(mgr) === "postgres" ? " FOR SHARE" : "");
+  const r = (await stateRows(
+    mgr,
+    `SELECT id,title FROM kb_notes WHERE id=? OR title=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END, id LIMIT 1${lock}`,
+    [ref, ref, ref]
+  )) as any[];
+  if (!r.length) throw Object.assign(new PgWriteError(`note not found: ${ref}`), { rc: 1 });
   return { id: String(r[0].id), title: String(r[0].title) };
 }
 
 /** kb supersede <old> <new> [--reason]: relation + kb.supersede event, one transaction. */
 export async function kbSupersede(ds: DataSource, oldId: string, newId: string, reason = ""): Promise<WriteResult> {
-  if (ormDialect(ds) !== "sqlite") throw new PgCapabilityError("kb supersede is unavailable in PG mode");
   return runTx(ds, async (mgr) => {
+    await preparePgKbRetire(mgr);
     const o = await kbNote(mgr, oldId);
     const n = await kbNote(mgr, newId);
-    const had = (await mgr.query(
+    const had = (await stateRows(
+      mgr,
       `SELECT 1 AS x FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND dst_id=? AND rel='superseded-by'`, [o.id, n.id]
     )) as any[];
     if (!had.length) await kbSupersedeGuard(mgr, o.id, n.id);
@@ -1082,14 +1122,15 @@ export async function kbSupersede(ds: DataSource, oldId: string, newId: string, 
 
 /** kb unsupersede <old>: drop old's superseded-by (the undo of kb supersede). */
 export async function kbUnsupersede(ds: DataSource, oldId: string): Promise<WriteResult> {
-  if (ormDialect(ds) !== "sqlite") throw new PgCapabilityError("kb unsupersede is unavailable in PG mode");
   return runTx(ds, async (mgr) => {
+    await preparePgKbRetire(mgr);
     const o = await kbNote(mgr, oldId);
-    const rows = (await mgr.query(
+    const rows = (await stateRows(
+      mgr,
       `SELECT dst_id FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND rel='superseded-by'`, [o.id]
     )) as Array<{ dst_id: string }>;
-    if (!rows.length) throw Object.assign(new Error(`kb ${o.id} is not superseded`), { rc: 1 });
-    await mgr.query(`DELETE FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND rel='superseded-by'`, [o.id]);
+    if (!rows.length) throw Object.assign(new PgWriteError(`kb ${o.id} is not superseded`), { rc: 1 });
+    await stateRows(mgr, `DELETE FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND rel='superseded-by'`, [o.id]);
     await logEvent(mgr, "kb.unsupersede", "kb_note", o.id, { old: o.id, was: rows.map((r) => String(r.dst_id)) });
     return { row: { id: o.id, title: o.title, was: rows.map((r) => String(r.dst_id)) }, dup: false };
   });
@@ -1101,8 +1142,8 @@ export async function kbUnsupersede(ds: DataSource, oldId: string): Promise<Writ
  * and `rel rm kb:<id> kb:<id> --rel deprecated` is an equivalent undo.
  */
 export async function kbDeprecate(ds: DataSource, id: string, reason = ""): Promise<WriteResult> {
-  if (ormDialect(ds) !== "sqlite") throw new PgCapabilityError("kb deprecate is unavailable in PG mode");
   return runTx(ds, async (mgr) => {
+    await preparePgKbRetire(mgr);
     const n = await kbNote(mgr, id);
     const r = await kbRelInsert(mgr, n.id, n.id, "deprecated");
     if (!r.dup) await logEvent(mgr, "kb.deprecate", "kb_note", n.id, { id: n.id, reason });
@@ -1111,14 +1152,15 @@ export async function kbDeprecate(ds: DataSource, id: string, reason = ""): Prom
 }
 
 export async function kbUndeprecate(ds: DataSource, id: string): Promise<WriteResult> {
-  if (ormDialect(ds) !== "sqlite") throw new PgCapabilityError("kb undeprecate is unavailable in PG mode");
   return runTx(ds, async (mgr) => {
+    await preparePgKbRetire(mgr);
     const n = await kbNote(mgr, id);
-    const del = (await mgr.query(
+    const del = (await stateRows(
+      mgr,
       `SELECT id FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND dst_id=? AND rel='deprecated'`, [n.id, n.id]
     )) as any[];
-    if (!del.length) throw Object.assign(new Error(`kb ${n.id} is not deprecated`), { rc: 1 });
-    await mgr.query(`DELETE FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND dst_id=? AND rel='deprecated'`, [n.id, n.id]);
+    if (!del.length) throw Object.assign(new PgWriteError(`kb ${n.id} is not deprecated`), { rc: 1 });
+    await stateRows(mgr, `DELETE FROM relations WHERE src_type='kb' AND src_id=? AND dst_type='kb' AND dst_id=? AND rel='deprecated'`, [n.id, n.id]);
     await logEvent(mgr, "kb.undeprecate", "kb_note", n.id, { id: n.id });
     return { row: { id: n.id, title: n.title }, dup: false };
   });

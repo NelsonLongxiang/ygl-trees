@@ -54,11 +54,45 @@ export class AsyncResearchStore {
   }
 
   async kbGet(id: string): Promise<Row | null> {
-    return this.adb.get("SELECT id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated FROM kb_notes WHERE id=? OR title=?", [id, id]);
+    return this.adb.get("SELECT id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated FROM kb_notes WHERE id=? OR title=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END, id LIMIT 1", [id, id, id]);
   }
 
-  async kbList(scope?: string): Promise<Row[]> {
-    return this.adb.all("SELECT id,title,tags,confidence,reuse,updated" + (scope === undefined ? "" : ",scope") + " FROM kb_notes" + (scope === undefined ? "" : " WHERE scope=?") + " ORDER BY reuse DESC, updated DESC", scope === undefined ? [] : [scope]);
+  async kbList(scope?: string, includeRetired = false): Promise<Row[]> {
+    const idOrder = this.adb.dialect === "pg" ? 'id COLLATE "C" ASC' : "id ASC";
+    const rows = (await this.adb.all("SELECT id,title,tags,confidence,reuse,updated" + (scope === undefined ? "" : ",scope") + " FROM kb_notes" + (scope === undefined ? "" : " WHERE scope=?") + ` ORDER BY reuse DESC, updated DESC, ${idOrder}`, scope === undefined ? [] : [scope])) as Row[];
+    const retired = await this.kbRetired();
+    if (!retired.size) return rows;
+    return includeRetired ? rows.map((r) => this.markRetiredRow(r, retired)) : rows.filter((r) => !retired.has(String(r.id)));
+  }
+
+  async kbRetired(): Promise<Map<string, { by: string; reason?: string }>> {
+    if (this.adb.dialect === "pg") return this.pgKbRetired();
+    this.guard(); return this.sync!.kbRetired();
+  }
+
+  async kbSupersedes(id: string): Promise<string[]> {
+    if (this.adb.dialect === "pg") {
+      const rows = (await this.adb.all(
+        "SELECT src_id FROM relations WHERE src_type='kb' AND dst_type='kb' AND rel='superseded-by' AND dst_id=? ORDER BY created, id",
+        [id]
+      )) as Row[];
+      return rows.map((r) => String(r.src_id));
+    }
+    this.guard(); return this.sync!.kbSupersedes(id);
+  }
+
+  async kbLinks(id: string): Promise<Row[]> {
+    if (this.adb.dialect === "pg") {
+      return this.adb.all(
+        `SELECT l.rel, CASE WHEN l.to_id=? THEN k2.title ELSE k1.title END AS other
+           FROM kb_links l
+           JOIN kb_notes k1 ON k1.id=l.from_id
+           JOIN kb_notes k2 ON k2.id=l.to_id
+          WHERE l.from_id=? OR l.to_id=?`,
+        [id, id, id]
+      );
+    }
+    this.guard(); return this.sync!.kbLinks(id);
   }
 
   async configValue(key: string, fallback: string): Promise<string> {
