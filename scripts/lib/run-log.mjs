@@ -15,7 +15,8 @@
  * directory, so truncating is safe: open with "w".
  */
 import { createHash } from "node:crypto";
-import { openSync, readFileSync } from "node:fs";
+import { mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 /** A write-mode fd every child (node, cmd, MSYS bash) can write to. */
 export function openLog(file) {
@@ -23,12 +24,12 @@ export function openLog(file) {
 }
 
 /**
- * Caller toolchain & workspace-targeting keys that must not leak into G8 child steps (#178).
+ * Caller toolchain & workspace-targeting keys that must not leak into G8 child steps (#178, #96).
  * Leaking YGL_DB_URL/YGL_PG_URL causes `db init` and `verify meta` to fail with rc=2 (PG mode);
- * leaking B8_TEST_PG_ADMIN_URL / B8_SQLITE_BASELINE_BIN alters tag-clone test execution.
+ * leaking AI_GATEWAY_API_KEY / B8_TEST_PG_ADMIN_URL / B8_SQLITE_BASELINE_BIN alters tag-clone test execution.
  */
 export const G8_DROP_ENV_RE =
-  /^(npm_|pnpm_|PNPM_|YGL_|INIT_CWD$|B8_TEST_PG_ADMIN_URL$|B8_SQLITE_BASELINE_BIN$)/i;
+  /^(npm_|pnpm_|PNPM_|YGL_|INIT_CWD$|AI_GATEWAY_API_KEY$|B8_TEST_PG_ADMIN_URL$|B8_SQLITE_BASELINE_BIN$)/i;
 
 /**
  * Build a sanitized child environment for G8 steps (#178).
@@ -73,5 +74,43 @@ export function hashFileSha256(file) {
     return createHash("sha256").update(readFileSync(file)).digest("hex");
   } catch {
     return null;
+  }
+}
+
+const RELEASE_SEMVER_RE =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+
+/** True iff `raw` is a bare exact SemVer release version (no leading `v`, ranges, dist-tags, or build metadata). */
+export function isValidReleaseVersion(raw) {
+  return typeof raw === "string" && RELEASE_SEMVER_RE.test(raw);
+}
+
+/** Verify that `<pkgDir>/package.json` exists and matches the expected package name and exact version. */
+export function assertPackageVersion(pkgDir, expectedVersion, expectedName = "ygl-trees") {
+  const pkgPath = join(pkgDir, "package.json");
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
+  } catch (err) {
+    throw new Error(`cannot read ${pkgPath}: ${String(err?.message || err)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.name !== expectedName || parsed.version !== expectedVersion) {
+    throw new Error(
+      `package version mismatch at ${pkgPath}: expected ${expectedName}@${expectedVersion}, got ${String(parsed?.name ?? "<missing>")}@${String(parsed?.version ?? "<missing>")}`
+    );
+  }
+  return { name: parsed.name, version: parsed.version };
+}
+
+/** Write a G8 receipt atomically (temp file + rename), cleaning up the temp file on failure. */
+export function writeReceiptAtomic(filePath, text) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}.tmp`;
+  try {
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw err;
   }
 }

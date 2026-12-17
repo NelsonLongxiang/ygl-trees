@@ -94,7 +94,7 @@ G7 同时必跑 SQLite 字节黄金门（#132）：`node scripts/dual-backend-ma
 
 
 ```bash
-node scripts/post-release-check.mjs <version>   # npm 装 + tag 克隆 pnpm test + verify meta .，JSON 结果进记录
+node scripts/post-release-check.mjs <version> [--record <path>]   # 裸 SemVer（如 0.131.0）；校验 npm/tag 版本一致并记录 tag_commit 与 bundle SHA-256，原子写入回执
 ```
 
 ### G12 解释器锚（防回归注记）
