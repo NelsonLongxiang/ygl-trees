@@ -879,7 +879,7 @@ export async function queryDone(
 
 export class PgWriteError extends PgCapabilityError {}
 
-async function assertPgSearch(mgr: EntityManager, table: "sources" | "evidence" | "skills"): Promise<void> {
+async function assertPgSearch(mgr: EntityManager, table: "sources" | "evidence" | "skills" | "kb_notes"): Promise<void> {
   const rows = await mgr.query("SELECT is_generated FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1 AND column_name='ngram_tsv'", [table]);
   if (rows[0]?.is_generated !== "ALWAYS") throw new PgWriteError("PG schema missing generated search column: " + table + ".ngram_tsv; explicit migration required (nothing written)");
 }
@@ -900,15 +900,16 @@ async function assertPgWriteTarget(mgr: EntityManager): Promise<void> {
 
 // ================================================================ kb
 
-async function kbAddPgCore(mgr: EntityManager, o: { title: string; body: string; tags?: string; source_url?: string; origin?: string; confidence?: string; scope?: string }, hash: string): Promise<WriteResult> {
+const KB_NOTE_COLS = "id title body source_url origin tags confidence reuse content_hash scope created updated ngram ngram_tsv".split(" ");
 
+async function kbAddPgCore(mgr: EntityManager, o: { title: string; body: string; tags?: string; source_url?: string; origin?: string; confidence?: string; scope?: string }, hash: string): Promise<WriteResult> {
   if (!(process.env.YGL_SESSION || process.env.DSH_SESSION_ID || "").trim()) throw new Error("PG writes require YGL_SESSION or DSH_SESSION_ID");
   await assertPgWriteTarget(mgr);
   const id = shortId(["kb", o.title], 10);
   const now = nowIso();
   const r = await insertOrFetch({
     table: "kb_notes",
-    cols: ["id", "title", "body", "source_url", "origin", "tags", "confidence", "reuse", "content_hash", "scope", "created", "updated", "ngram"],
+    cols: KB_NOTE_COLS.slice(0, -1),
     values: [id, o.title, o.body, o.source_url || "", o.origin || "", o.tags || "", o.confidence || "B", 0, hash, validateScope(o.scope), now, now, ngram(o.title + " " + (o.tags || "") + " " + o.body)],
     conflictCols: ["content_hash"],
   }, { dialect: "pg", all: (sql, params) => mgr.query(sql, params) });
@@ -918,9 +919,24 @@ async function kbAddPgCore(mgr: EntityManager, o: { title: string; body: string;
   return { row, dup: r.duplicate };
 }
 
-
 /** #276: 改一条笔记的 grant scope（rescope）。校验同写入面；同步 FTS 不需要（scope 不入 fts）。 */
 export function kbRescope(ds: DataSource, id: string, scope: unknown): Promise<WriteResult> { return rescope(ds, id, scope, "kb_notes"); }
+
+async function kbAddSqliteCore(
+  mgr: EntityManager,
+  o: { title: string; body: string; tags?: string; source_url?: string; origin?: string; confidence?: string },
+  hash: string,
+  scope: string
+): Promise<WriteResult> {
+  const ex = (await mgr.query(`SELECT * FROM kb_notes WHERE content_hash=?`, [hash])) as any[];
+  if (ex.length) return { row: ex[0], dup: true };
+  const id = shortId(["kb", o.title], 10), now = nowIso();
+  const row = { id, title: o.title, body: o.body, source_url: o.source_url || "", origin: o.origin || "", tags: o.tags || "", confidence: o.confidence || "B", reuse: 0, content_hash: hash, scope, created: now, updated: now };
+  await mgr.query(`INSERT INTO kb_notes(id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated) VALUES(?,?,?,?,?,?,?,0,?,?,?,?)`, [id, row.title, row.body, row.source_url, row.origin, row.tags, row.confidence, hash, scope, now, now]);
+  await ftsShadow(mgr, `INSERT INTO kb_fts(id,title,tags,ngram) VALUES(?,?,?,?)`, [id, row.title, row.tags, ngram(`${row.title} ${row.tags} ${row.body}`)]);
+  await logEvent(mgr, "kb.add", "kb_note", id, row.title);
+  return { row, dup: false };
+}
 
 export async function kbAdd(
   ds: DataSource,
@@ -930,26 +946,7 @@ export async function kbAdd(
   const hash = contentHash(`${o.title}\n${o.body}`, !!o.force);
   return runTx(ds, async (mgr) => {
     if (ormDialect(mgr) === "postgres") return kbAddPgCore(mgr, o, hash);
-    const ex = (await mgr.query(`SELECT * FROM kb_notes WHERE content_hash=?`, [hash])) as any[];
-    if (ex.length) return { row: ex[0], dup: true };
-    const id = shortId(["kb", o.title], 10);
-    const now = nowIso();
-    await mgr.query(
-      `INSERT INTO kb_notes(id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated)
-       VALUES(?,?,?,?,?,?,?,0,?,?,?,?)`,
-      [id, o.title, o.body, o.source_url || "", o.origin || "", o.tags || "", o.confidence || "B", hash, scope, now, now]
-    );
-    await ftsShadow(mgr, `INSERT INTO kb_fts(id,title,tags,ngram) VALUES(?,?,?,?)`, [
-      id, o.title, o.tags || "", ngram(`${o.title} ${o.tags || ""} ${o.body}`),
-    ]);
-    await logEvent(mgr, "kb.add", "kb_note", id, o.title);
-    return {
-      row: {
-        id, title: o.title, body: o.body, source_url: o.source_url || "", origin: o.origin || "",
-        tags: o.tags || "", confidence: o.confidence || "B", reuse: 0, content_hash: hash, scope, created: now, updated: now,
-      },
-      dup: false,
-    };
+    return kbAddSqliteCore(mgr, o, hash, scope);
   });
 }
 
@@ -1168,16 +1165,18 @@ export async function kbUndeprecate(ds: DataSource, id: string): Promise<WriteRe
 
 export async function kbIngestArtifact(ds: DataSource, artifactId: string, force = false, scopeRaw?: string): Promise<WriteResult> {
   const scope = validateScope(scopeRaw);
-  const a = (await ds.query(`SELECT * FROM artifacts WHERE id=?`, [artifactId])) as any[];
-  if (!a.length) throw new Error(`artifact not found: ${artifactId}`);
-  return kbAdd(ds, {
-    title: a[0].title,
-    body: a[0].content,
-    tags: a[0].kind,
-    origin: `artifact:${a[0].id}`,
-    confidence: "B",
-    scope,
-    force,
+  return runTx(ds, async (mgr) => {
+    const pg = ormDialect(mgr) === "postgres";
+    if (pg) {
+      await requirePgColumns(mgr, { artifacts: "id title content kind".split(" "), kb_notes: KB_NOTE_COLS, events: PG_EVENT_COLS });
+      await assertPgWriteTarget(mgr);
+      await assertPgSearch(mgr, "kb_notes");
+    }
+    const a = (await mgr.query(`SELECT id,title,content,kind FROM artifacts WHERE id=${pg ? "$1" : "?"}`, [artifactId])) as any[];
+    if (!a.length) throw pg ? new PgWriteError(`artifact not found: ${artifactId}`) : new Error(`artifact not found: ${artifactId}`);
+    const o = { title: a[0].title, body: a[0].content, tags: a[0].kind, origin: `artifact:${a[0].id}`, confidence: "B", scope };
+    const hash = contentHash(`${o.title}\n${o.body}`, !!force);
+    return pg ? kbAddPgCore(mgr, o, hash) : kbAddSqliteCore(mgr, o, hash, scope);
   });
 }
 

@@ -130,6 +130,6 @@ describe.skipIf(!adminUrl)("B8 batch 3 A query CLI (official migration)", () => 
     }finally{await client.query("ALTER TABLE queries RENAME COLUMN b8_hidden_status TO status");}
   });
   it("still-unimplemented B/C/D faces remain refused",()=>{
-    for(const args of [["research","claim","rescope","missing"],["job","add","t","--","echo","hi"],["kb","ingest","missing"]])expect(cli([...args,"--json"]).rc).toBe(2);
+    for(const args of [["research","claim","rescope","missing"],["job","add","t","--","echo","hi"]])expect(cli([...args,"--json"]).rc).toBe(2);
   });
 });
