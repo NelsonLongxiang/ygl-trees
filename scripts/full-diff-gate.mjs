@@ -5,19 +5,21 @@
  *
  * 用法：
  *   node scripts/full-diff-gate.mjs <range> [--reviewer <name>] [--record <file.json>] [--allow-empty] [--json]
- *   node scripts/full-diff-gate.mjs --verify <receipt.json> [--head <ref>] [--base <ref>] [--require-reviewer] [--json]
+ *   node scripts/full-diff-gate.mjs --verify <receipt.json> [--head <ref>] [--base <ref>] [--require-reviewer] [--allow-empty] [--json]
  *
  * <range> 支持 `base..head`（两点）、`base...head`（三点，自动取 merge-base）或单提交 `<sha>`（取 sha^..sha）。
  * rc：0 通过/已生成；1 校验失败或空 diff（未带 --allow-empty）；2 用法错误/坏参数/坏引用/坏 JSON。
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const SCHEMA = "ygl-g2-full-diff/1";
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const SHA_RE = /^[0-9a-f]{40}$/;
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const VALID_RANGE_MODES = new Set(["two-dot", "three-dot", "single"]);
 const MAX_BUF = 64 * 1024 * 1024;
 
 function sha256(buf) {
@@ -29,7 +31,7 @@ function usage(msg) {
   console.error(
     "usage:\n" +
     "  node scripts/full-diff-gate.mjs <range> [--reviewer <name>] [--record <file.json>] [--allow-empty] [--cwd <dir>] [--json]\n" +
-    "  node scripts/full-diff-gate.mjs --verify <receipt.json> [--head <ref>] [--base <ref>] [--require-reviewer] [--cwd <dir>] [--json]"
+    "  node scripts/full-diff-gate.mjs --verify <receipt.json> [--head <ref>] [--base <ref>] [--require-reviewer] [--allow-empty] [--cwd <dir>] [--json]"
   );
   process.exit(2);
 }
@@ -47,25 +49,31 @@ function parseArgs(argv) {
     requireReviewer: false,
     json: false,
   };
+  const seenFlags = new Set();
+  const markFlag = (flag) => {
+    if (seenFlags.has(flag)) usage(`duplicate flag: ${flag}`);
+    seenFlags.add(flag);
+  };
   const needVal = (flag, i) => {
     const v = argv[i + 1];
-    if (v === undefined || v === "" || v.startsWith("-")) usage(`${flag} requires a value`);
+    if (v === undefined || v.trim() === "" || v.startsWith("-")) usage(`${flag} requires a value`);
     return v;
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json") opts.json = true;
-    else if (a === "--allow-empty") opts.allowEmpty = true;
-    else if (a === "--require-reviewer") opts.requireReviewer = true;
-    else if (a === "--verify") { opts.verify = needVal("--verify", i); i++; }
-    else if (a === "--reviewer") { opts.reviewer = needVal("--reviewer", i); i++; }
-    else if (a === "--record") { opts.record = needVal("--record", i); i++; }
-    else if (a === "--head") { opts.head = needVal("--head", i); i++; }
-    else if (a === "--base") { opts.base = needVal("--base", i); i++; }
-    else if (a === "--cwd") { opts.cwd = resolve(needVal("--cwd", i)); i++; }
+    if (a === "--json") { markFlag(a); opts.json = true; }
+    else if (a === "--allow-empty") { markFlag(a); opts.allowEmpty = true; }
+    else if (a === "--require-reviewer") { markFlag(a); opts.requireReviewer = true; }
+    else if (a === "--verify") { markFlag(a); opts.verify = needVal("--verify", i); i++; }
+    else if (a === "--reviewer") { markFlag(a); opts.reviewer = needVal("--reviewer", i); i++; }
+    else if (a === "--record") { markFlag(a); opts.record = needVal("--record", i); i++; }
+    else if (a === "--head") { markFlag(a); opts.head = needVal("--head", i); i++; }
+    else if (a === "--base") { markFlag(a); opts.base = needVal("--base", i); i++; }
+    else if (a === "--cwd") { markFlag(a); opts.cwd = resolve(needVal("--cwd", i)); i++; }
     else if (a === "-h" || a === "--help") usage();
     else if (a.startsWith("-")) usage(`unknown flag: ${a}`);
     else {
+      if (a.trim() === "") usage("empty positional argument");
       if (opts.range) usage(`unexpected extra positional argument: ${a}`);
       opts.range = a;
     }
@@ -73,9 +81,17 @@ function parseArgs(argv) {
   if (opts.verify && opts.range) usage("cannot combine <range> with --verify");
   if (!opts.verify && !opts.range) usage("missing <range> or --verify <receipt.json>");
   if (opts.verify && opts.record) usage("cannot combine --verify with --record");
+  if (opts.verify && opts.reviewer) usage("cannot combine --verify with --reviewer");
   if (!opts.verify && (opts.head || opts.base || opts.requireReviewer)) {
     usage("--head, --base, and --require-reviewer are only valid with --verify");
   }
+  let cwdStat;
+  try {
+    cwdStat = statSync(opts.cwd);
+  } catch {
+    usage(`invalid --cwd directory: ${opts.cwd}`);
+  }
+  if (!cwdStat.isDirectory()) usage(`invalid --cwd directory: ${opts.cwd}`);
   return opts;
 }
 
@@ -246,8 +262,13 @@ function writeAtomicJson(filePath, data) {
   const abs = resolve(filePath);
   mkdirSync(dirname(abs), { recursive: true });
   const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  renameSync(tmp, abs);
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+    renameSync(tmp, abs);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
   return abs;
 }
 
@@ -300,6 +321,13 @@ function runRecord(opts) {
 function runVerify(opts) {
   const receiptPath = resolve(opts.verify);
   if (!existsSync(receiptPath)) usage(`receipt file not found: ${receiptPath}`);
+  let receiptStat;
+  try {
+    receiptStat = statSync(receiptPath);
+  } catch {
+    usage(`receipt file not found: ${receiptPath}`);
+  }
+  if (!receiptStat.isFile()) usage(`receipt path is not a regular file: ${receiptPath}`);
   let receipt;
   try {
     receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
@@ -314,6 +342,12 @@ function runVerify(opts) {
   if (receipt.schema !== SCHEMA || receipt.gate !== "G2") {
     findings.push({ kind: "bad-schema", detail: `expected schema=${SCHEMA} gate=G2, got schema=${receipt.schema} gate=${receipt.gate}` });
   }
+  if (typeof receipt.range_mode !== "string" || !VALID_RANGE_MODES.has(receipt.range_mode)) {
+    findings.push({ kind: "bad-range-mode", detail: `expected range_mode in two-dot|three-dot|single, got ${String(receipt.range_mode)}` });
+  }
+  if (typeof receipt.recorded_at !== "string" || !ISO_8601_RE.test(receipt.recorded_at) || Number.isNaN(Date.parse(receipt.recorded_at))) {
+    findings.push({ kind: "bad-recorded-at", detail: `invalid ISO 8601 recorded_at timestamp: ${String(receipt.recorded_at)}` });
+  }
   if (opts.requireReviewer && (!receipt.reviewer || typeof receipt.reviewer !== "string" || !receipt.reviewer.trim())) {
     findings.push({ kind: "missing-reviewer", detail: "reviewer field is required by --require-reviewer" });
   }
@@ -324,8 +358,9 @@ function runVerify(opts) {
     findings.push({ kind: "bad-sha", detail: `invalid 40-hex base_sha/head_sha` });
   }
 
+  let wantHead = null;
   if (opts.head) {
-    const wantHead = revParseCommit(opts.cwd, opts.head);
+    wantHead = revParseCommit(opts.cwd, opts.head);
     if (!wantHead) usage(`invalid --head ref: ${opts.head}`);
     if (receipt.head_sha !== wantHead) {
       findings.push({ kind: "head-mismatch", expected: wantHead, actual: receipt.head_sha });
@@ -334,16 +369,21 @@ function runVerify(opts) {
   if (opts.base) {
     const wantBaseRaw = revParseCommit(opts.cwd, opts.base);
     if (!wantBaseRaw) usage(`invalid --base ref: ${opts.base}`);
-    let wantBase = wantBaseRaw;
-    if (receipt.range_mode === "three-dot" && headValid && revParseCommit(opts.cwd, receipt.head_sha)) {
+    const targetHead = wantHead || (headValid && revParseCommit(opts.cwd, receipt.head_sha) ? receipt.head_sha : null);
+    if (receipt.range_mode === "three-dot" && targetHead) {
+      let mergedBase = null;
       try {
-        wantBase = gitText(opts.cwd, ["merge-base", wantBaseRaw, receipt.head_sha]).trim();
+        mergedBase = gitText(opts.cwd, ["merge-base", wantBaseRaw, targetHead]).trim();
       } catch {
-        wantBase = wantBaseRaw;
+        mergedBase = null;
       }
-    }
-    if (receipt.base_sha !== wantBase) {
-      findings.push({ kind: "base-mismatch", expected: wantBase, actual: receipt.base_sha });
+      if (!mergedBase || !SHA_RE.test(mergedBase)) {
+        findings.push({ kind: "base-mismatch", expected: null, actual: receipt.base_sha, detail: "no merge-base between --base and head" });
+      } else if (receipt.base_sha !== mergedBase) {
+        findings.push({ kind: "base-mismatch", expected: mergedBase, actual: receipt.base_sha });
+      }
+    } else if (receipt.base_sha !== wantBaseRaw) {
+      findings.push({ kind: "base-mismatch", expected: wantBaseRaw, actual: receipt.base_sha });
     }
   }
 
@@ -357,6 +397,9 @@ function runVerify(opts) {
       findings.push({ kind: "bad-files", detail: "receipt.files must be an array" });
     } else {
       const live = computeFullDiff(opts.cwd, receipt.base_sha, receipt.head_sha);
+      if (live.files.length === 0 && !opts.allowEmpty) {
+        findings.push({ kind: "empty-diff", detail: "verified diff is empty; pass --allow-empty if intentional" });
+      }
       const liveByPath = new Map(live.files.map((f) => [f.path, f]));
       const seen = new Set();
       const duplicates = [];

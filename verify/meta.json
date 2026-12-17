@@ -120,7 +120,7 @@
     },
     {
       "path": "scripts/full-diff-gate.mjs",
-      "sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "sha256": "fe6c80620573ee3d0ee1ae78b7b3eb221d39e42a7f94e4c87eeb36147666b65f",
       "role": "gate"
     },
     {
@@ -2117,12 +2117,28 @@
       "at": "2026-12-17T03:08:01.529Z"
     },
     {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "e4daca45573ec6af2cff9bbd20dd41be2fde4b8746a2c6be8fd7af2e9c277a4d",
+      "new_sha256": "bd166c8f4a1ff5d140f48e9897363e9708c942da1d4596d2b1e1dbcfe6b813e9",
+      "reason": "#96 G2: enforce --verify empty-diff symmetry, range_mode/recorded_at checks, fail-closed three-dot merge-base, strict CLI rc=2, and atomic tmp cleanup",
+      "actor": "agy-neon",
+      "at": "2026-12-17T03:41:37.896Z"
+    },
+    {
       "path": "scripts/dual-backend-matrix.mjs",
       "old_sha256": "722f7c5a9793a6505a2819e33c5f9cc4e80b0befa630fbaa6c90aa767e5ad4d8",
       "new_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
       "reason": "#176 W6.1: isolate B8 Vitest child env from host YGL_SESSION/DSH_SESSION_ID/YGL_PROJECT/YGL_TREE via b8ChildEnv",
       "actor": "agy-neon",
       "at": "2026-12-17T04:26:35.196Z"
+    },
+    {
+      "path": "scripts/full-diff-gate.mjs",
+      "old_sha256": "bd166c8f4a1ff5d140f48e9897363e9708c942da1d4596d2b1e1dbcfe6b813e9",
+      "new_sha256": "fe6c80620573ee3d0ee1ae78b7b3eb221d39e42a7f94e4c87eeb36147666b65f",
+      "reason": "#96 G2 rework (#514): require ISO 8601 recorded_at format in --verify",
+      "actor": "agy-neon",
+      "at": "2026-12-17T05:38:09.386Z"
     }
   ],
   "kind": "engine",

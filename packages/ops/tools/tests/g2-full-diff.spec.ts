@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const REPO = resolve(__dirname, "../../../..");
@@ -200,14 +200,67 @@ describe("#96 G2 full-diff-gate", () => {
     expect(JSON.parse(v.out).findings.map((f: any) => f.kind)).toEqual(["missing-reviewer"]);
   });
 
-  it("fails closed on empty diff unless --allow-empty is passed", () => {
+  it("fails closed on empty diff in both record and --verify unless --allow-empty is passed", () => {
     const r = gate([`${cBase}..${cBase}`, "--json"]);
     expect(r.rc).toBe(1);
     expect(JSON.parse(r.out).error).toMatch(/empty diff/);
 
-    const ok = gate([`${cBase}..${cBase}`, "--allow-empty", "--json"]);
+    const emptyRec = join(sandbox, "receipts/empty-diff.json");
+    const ok = gate([`${cBase}..${cBase}`, "--allow-empty", "--record", emptyRec, "--json"]);
     expect(ok.rc).toBe(0);
     expect(JSON.parse(ok.out).receipt.summary.files_changed).toBe(0);
+
+    // --verify MUST also reject an empty-diff receipt unless --allow-empty is explicitly passed.
+    const vReject = gate(["--verify", emptyRec, "--json"]);
+    expect(vReject.rc).toBe(1);
+    expect(JSON.parse(vReject.out).findings.some((f: any) => f.kind === "empty-diff")).toBe(true);
+
+    const vAllow = gate(["--verify", emptyRec, "--allow-empty", "--json"]);
+    expect(vAllow.rc, vAllow.raw).toBe(0);
+    expect(JSON.parse(vAllow.out)).toMatchObject({ ok: true, files_verified: 0, findings: [] });
+  });
+
+  it("rejects invalid range_mode, invalid recorded_at, and unrelated three-dot --base in --verify (rc=1)", () => {
+    const recPath = join(sandbox, "receipts/meta-check.json");
+    expect(gate([`${cMainMove}...${cFeat1}`, "--reviewer", "r1", "--record", recPath, "--json"]).rc).toBe(0);
+
+    const badMeta = JSON.parse(readFileSync(recPath, "utf8"));
+    badMeta.range_mode = "four-dot";
+    badMeta.recorded_at = "not-a-timestamp";
+    const badMetaPath = join(sandbox, "receipts/bad-meta.json");
+    writeFileSync(badMetaPath, JSON.stringify(badMeta, null, 2));
+    const vMeta = gate(["--verify", badMetaPath, "--json"]);
+    expect(vMeta.rc).toBe(1);
+    const metaKinds = JSON.parse(vMeta.out).findings.map((f: any) => f.kind);
+    expect(metaKinds).toContain("bad-range-mode");
+    expect(metaKinds).toContain("bad-recorded-at");
+
+    // Non-ISO strings like "1" that Date.parse() accepts must still fail recorded_at validation.
+    const looseTs = JSON.parse(readFileSync(recPath, "utf8"));
+    looseTs.recorded_at = "1";
+    const looseTsPath = join(sandbox, "receipts/loose-ts.json");
+    writeFileSync(looseTsPath, JSON.stringify(looseTs, null, 2));
+    const vLooseTs = gate(["--verify", looseTsPath, "--json"]);
+    expect(vLooseTs.rc).toBe(1);
+    expect(JSON.parse(vLooseTs.out).findings.map((f: any) => f.kind)).toContain("bad-recorded-at");
+
+    // Create an orphan commit with no merge-base with cFeat1; --verify --base <orphan> on a three-dot receipt must fail closed.
+    const curBranch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(["checkout", "--orphan", "orphan-g2"]);
+    git(["rm", "-rf", "."]);
+    writeFileSync(join(gitRepo, "orphan.txt"), "unrelated\n");
+    git(["add", "orphan.txt"]);
+    git(["commit", "-m", "orphan commit"]);
+    const cOrphan = git(["rev-parse", "HEAD"]);
+    git(["checkout", curBranch]);
+
+    const forgedUnrelated = JSON.parse(readFileSync(recPath, "utf8"));
+    forgedUnrelated.base_sha = cOrphan;
+    const forgedPath = join(sandbox, "receipts/forged-unrelated.json");
+    writeFileSync(forgedPath, JSON.stringify(forgedUnrelated, null, 2));
+    const vUnrelated = gate(["--verify", forgedPath, "--base", cOrphan, "--head", cFeat1, "--json"]);
+    expect(vUnrelated.rc).toBe(1);
+    expect(JSON.parse(vUnrelated.out).findings.some((f: any) => f.kind === "base-mismatch")).toBe(true);
   });
 
   it("produces identical patch hashes and passes --verify across differing host git diff configs", () => {
@@ -349,12 +402,51 @@ describe("#96 G2 full-diff-gate", () => {
     expect(parsed.findings).toEqual([]);
   });
 
-  it("refuses unknown flags, missing flag values, invalid refs, and malformed receipt JSON with rc=2", () => {
+  it("refuses unknown flags, duplicate flags, invalid combos, bad --cwd/directory receipt, invalid refs, and malformed receipt JSON with rc=2", () => {
     expect(gate([]).rc).toBe(2);
     expect(gate(["--bogus"]).rc).toBe(2);
     expect(gate([`${cBase}..${cFeat1}`, "--record"]).rc).toBe(2);
     expect(gate(["no-such-ref..HEAD"]).rc).toBe(2);
     expect(gate([`${cBase}..${cFeat1}`, "--head", cFeat1]).rc).toBe(2);
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "a", "--reviewer", "b"]).rc).toBe(2);
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "   "]).rc).toBe(2);
+    expect(gate([`${cBase}..${cFeat1}`, "--json", "--json"]).rc).toBe(2);
+    expect(gate([`${cBase}..${cFeat1}`, "--record", join(sandbox, "r1.json"), "--record", join(sandbox, "r2.json")]).rc).toBe(2);
+
+    const recPath = join(sandbox, "receipts/cli-valid.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "r1", "--record", recPath, "--json"]).rc).toBe(0);
+    expect(gate(["--verify", recPath, "--reviewer", "r2"]).rc).toBe(2);
+    expect(gate(["--verify", recPath, "--verify", recPath]).rc).toBe(2);
+    expect(gate(["--verify", recPath, "--head", cFeat1, "--head", cFeat2]).rc).toBe(2);
+    expect(gate(["--verify", recPath, "--base", cBase, "--base", cMainMove]).rc).toBe(2);
+    const verifyDir = gate(["--verify", sandbox]);
+    expect(verifyDir.rc).toBe(2);
+    expect(verifyDir.raw).toMatch(/receipt path is not a regular file/);
+
+    // Missing --cwd and non-directory --cwd (regular file) both fail with rc=2 and clear diagnostic.
+    const badCwd = spawnSync(NODE, [SCRIPT, `${cBase}..${cFeat1}`, "--cwd", join(sandbox, "no-such-dir")], {
+      cwd: REPO,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(badCwd.status).toBe(2);
+    expect(badCwd.stderr).toMatch(/invalid --cwd directory/);
+
+    const fileCwd = spawnSync(NODE, [SCRIPT, `${cBase}..${cFeat1}`, "--cwd", recPath], {
+      cwd: REPO,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(fileCwd.status).toBe(2);
+    expect(fileCwd.stderr).toMatch(/invalid --cwd directory/);
+
+    // Atomic write cleans up stray .tmp file when target path is an existing directory.
+    const dirTarget = join(sandbox, "receipts/is-a-dir");
+    mkdirSync(dirTarget, { recursive: true });
+    const dirRec = gate([`${cBase}..${cFeat1}`, "--record", dirTarget]);
+    expect(dirRec.rc).not.toBe(0);
+    expect(readdirSync(join(sandbox, "receipts")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    expect(existsSync(dirTarget)).toBe(true);
 
     const badJson = join(sandbox, "bad.json");
     writeFileSync(badJson, "{not json");
