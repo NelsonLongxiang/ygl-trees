@@ -2067,6 +2067,22 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       };
       expect(verifyMutated("bad-schema", (d) => { d.schema = "wrong/1"; })).toContain("bad-schema");
       expect(verifyMutated("bad-ts", (d) => { d.recorded_at = "1"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("bad-ts-feb30", (d) => { d.recorded_at = "2026-02-30T00:00:00Z"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("bad-ts-nonleap", (d) => { d.recorded_at = "2026-02-29T00:00:00Z"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("bad-ts-apr31", (d) => { d.recorded_at = "2026-04-31T00:00:00Z"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("bad-ts-month13", (d) => { d.recorded_at = "2026-13-01T00:00:00Z"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("bad-ts-hour24", (d) => { d.recorded_at = "2026-05-10T24:00:00Z"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("bad-ts-tz25", (d) => { d.recorded_at = "2026-05-10T12:00:00+25:00"; })).toContain("bad-recorded-at");
+      // Positive calendar check: valid leap-day timestamp passes.
+      {
+        const leapCopy = JSON.parse(JSON.stringify(base));
+        leapCopy.recorded_at = "2024-02-29T23:59:59+08:00";
+        const leapPath = join(outDir, "leap-ok.json");
+        writeFileSync(leapPath, JSON.stringify(leapCopy, null, 2));
+        const rLeap = run(["scripts/mutation-pins.mjs", "--verify", leapPath, "--head", c1, "--root", root, "--manifest", manifest, "--json"]);
+        expect(rLeap.status, rLeap.stdout + rLeap.stderr).toBe(0);
+        expect(JSON.parse(rLeap.stdout).ok).toBe(true);
+      }
       expect(verifyMutated("not-ok", (d) => { d.ok = false; })).toContain("not-ok");
       expect(verifyMutated("dirty", (d) => { d.worktree_dirty = true; })).toContain("dirty-worktree");
       expect(verifyMutated("dirty-null", (d) => { d.worktree_dirty = null; })).toContain("dirty-worktree");
@@ -2079,7 +2095,7 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       expect(dupExtraKinds).toContain("duplicate-pin");
       expect(dupExtraKinds).toContain("unexpected-pin");
 
-      // 6) Invalid --verify CLI usage/paths/refs exit rc2.
+      // 6) Invalid --verify CLI usage/paths/refs exit rc2; in --json mode stdout is a single {"error":"..."} and stderr is empty.
       const badJson = join(outDir, "bad.json");
       writeFileSync(badJson, "{not json");
       const arrJson = join(outDir, "arr.json");
@@ -2088,7 +2104,6 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
         ["scripts/mutation-pins.mjs", "--head", "HEAD"],
         ["scripts/mutation-pins.mjs", "--verify"],
         ["scripts/mutation-pins.mjs", "--verify", "   "],
-        ["scripts/mutation-pins.mjs", "--verify", "--json"],
         ["scripts/mutation-pins.mjs", "--verify", goodRec, "--verify", goodRec],
         ["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", c1, "--head", c1],
         ["scripts/mutation-pins.mjs", "--verify", goodRec, "--record", join(outDir, "nope.json")],
@@ -2100,11 +2115,32 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
         ["scripts/mutation-pins.mjs", "--verify", badJson],
         ["scripts/mutation-pins.mjs", "--verify", arrJson],
         ["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", "no-such-ref", "--root", root],
-        ["scripts/mutation-pins.mjs", "--json", "--json"],
         ["scripts/mutation-pins.mjs", "--list", "--check-anchors"],
       ]) {
         const r = run(badArgs);
         expect(r.status, badArgs.join(" ") + "\n" + r.stderr).toBe(2);
+        expect(r.stdout, badArgs.join(" ")).toBe("");
+        expect(r.stderr, badArgs.join(" ")).toContain("usage:");
+      }
+      for (const badJsonArgs of [
+        ["scripts/mutation-pins.mjs", "--verify", "--json"],
+        ["scripts/mutation-pins.mjs", "--json", "--verify"],
+        ["scripts/mutation-pins.mjs", "--verify", join(outDir, "missing.json"), "--json"],
+        ["scripts/mutation-pins.mjs", "--verify", outDir, "--json"],
+        ["scripts/mutation-pins.mjs", "--verify", badJson, "--json"],
+        ["scripts/mutation-pins.mjs", "--verify", arrJson, "--json"],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", "no-such-ref", "--root", root, "--json"],
+        ["scripts/mutation-pins.mjs", "--head", "HEAD", "--json"],
+        ["scripts/mutation-pins.mjs", "--unknown-flag", "--json"],
+        ["scripts/mutation-pins.mjs", "--json", "--json"],
+      ]) {
+        const r = run(badJsonArgs);
+        expect(r.status, badJsonArgs.join(" ") + "\n" + r.stdout + "\n" + r.stderr).toBe(2);
+        expect(r.stderr, badJsonArgs.join(" ")).toBe("");
+        const parsed = JSON.parse(r.stdout);
+        expect(Object.keys(parsed), badJsonArgs.join(" ")).toEqual(["error"]);
+        expect(typeof parsed.error, badJsonArgs.join(" ")).toBe("string");
+        expect(parsed.error, badJsonArgs.join(" ")).toContain("mutation-pins:");
       }
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

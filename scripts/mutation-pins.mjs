@@ -84,10 +84,39 @@ export const DEFAULT_PINS = [
 ];
 
 const SHA_RE = /^[0-9a-f]{40}$/i;
-const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_8601_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/;
 const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--record", "--root", "--manifest", "--verify", "--head"]);
+const RAW_JSON_MODE = process.argv.slice(2).includes("--json");
 
-function usage(msg) {
+function isValidIso8601Timestamp(value) {
+  if (typeof value !== "string") return false;
+  const m = ISO_8601_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > maxDay) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+  if (m[7] !== "Z") {
+    const tzHour = Number(m[9]);
+    const tzMin = Number(m[10]);
+    if (tzHour < 0 || tzHour > 23 || tzMin < 0 || tzMin > 59) return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+function usage(msg, asJson = RAW_JSON_MODE) {
+  const errorMsg = msg ? `mutation-pins: ${msg}` : "mutation-pins: invalid arguments";
+  if (asJson) {
+    console.log(JSON.stringify({ error: errorMsg }));
+    process.exit(2);
+  }
   if (msg) console.error(`mutation-pins: ${msg}`);
   console.error(
     "usage:\n" +
@@ -481,7 +510,7 @@ function runVerify(opts, allPins) {
   if (receipt.mode !== "run") {
     findings.push({ kind: "bad-mode", detail: `expected mode="run", got ${JSON.stringify(receipt.mode)}` });
   }
-  if (typeof receipt.recorded_at !== "string" || !ISO_8601_RE.test(receipt.recorded_at) || Number.isNaN(Date.parse(receipt.recorded_at))) {
+  if (!isValidIso8601Timestamp(receipt.recorded_at)) {
     findings.push({ kind: "bad-recorded-at", detail: `invalid ISO 8601 recorded_at timestamp: ${String(receipt.recorded_at)}` });
   }
   if (receipt.ok !== true) {
@@ -983,6 +1012,10 @@ main().catch((err) => {
     };
     try { writeOrInvalidateReceipt(activeRecordContext.recordPath, fatalReport); } catch {}
   }
-  console.error(`mutation-pins: fatal error: ${String(err?.stack || err)}`);
+  if (RAW_JSON_MODE) {
+    console.log(JSON.stringify({ error: `mutation-pins: fatal error: ${errMsg}` }));
+  } else {
+    console.error(`mutation-pins: fatal error: ${String(err?.stack || err)}`);
+  }
   process.exit(1);
 });
