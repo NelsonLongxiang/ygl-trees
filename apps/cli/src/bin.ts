@@ -699,8 +699,9 @@ export async function main(argv: string[]): Promise<number> {
   } catch { bad(ctx, "workspace backend binding conflicts with configured target; use the bound PG target or a separate YGL_HOME (no SQLite fallback)"); return 2; }
   return runWorkspaceInvocation(ctx, pgUrl ? { dialect: "postgres", url: pgUrl } : { dialect: "sqlite", file }, async ({ ctx, invocation, orm, detachControl, stagePublication }) => {
   if (pgUrl && (PG_BUSINESS || PG_AGENT_MATCH)) {
-    if (group === "project" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped"); return 2; }
-    if (group === "tree" && action === "use" && args.flags.global !== undefined) { bad(ctx, "PG tree use does not support --global; selection is session-scoped"); return 2; }
+    if ((group === "project" || group === "tree") && action === "use" && args.flags.global !== undefined) {
+      bad(ctx, `PG ${group} use does not support --global; selection is session-scoped; next: drop --global to select the ${group} for the current session (requires YGL_SESSION or DSH_SESSION_ID)`); return 2;
+    }
     // #176 W1 (ruling A): decision-model --eval is open on PG — settings are read from the PG config table and
     // the context package from a read-only tree copy; offline/model-unavailable falls back to `pending` with no
     // write and no SQLite fallback. Cross-tree `node cond --due [--days N]` keeps its PG preflight checks.

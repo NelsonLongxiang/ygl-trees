@@ -369,7 +369,7 @@ export async function runWith(env: Env, trees: AsyncTreeStore, action: string, r
       const sid = sessionId();
       const treeCount = env.pgUrl ? await trees.treeCount() : Number((db.get("SELECT COUNT(*) AS n FROM trees") as any)?.n ?? 0);
       if (env.pgUrl) {
-        if (scope === "global") { bad(ctx, "PG tree use does not support --global; selection is session-scoped"); return 2; }
+        if (scope === "global") { bad(ctx, "PG tree use does not support --global; selection is session-scoped; next: drop --global to select the tree for the current session (requires YGL_SESSION or DSH_SESSION_ID)"); return 2; }
         await trees.metaSet(`current_tree@${sid}`, name);
         await pgLogSelection("tree.use", name);
       } else {

@@ -614,4 +614,34 @@ describe.skipIf(!HAS_BIN)("#176 S5: skill refs on PG and permanent SQLite bounda
     }
     expect(existsSync(join(boundaryHome, "ygl-trees.db"))).toBe(false);
   });
+
+  it("PG project/tree use --global and project rm --force refusals include actionable next steps without creating SQLite", () => {
+    const flagHome = join(s5Home, "perm-flag-boundaries");
+    const cases: Array<{ argv: string[]; expectMsg: RegExp; expectNext: RegExp }> = [
+      {
+        argv: ["project", "use", "demo", "--global", "--json"],
+        expectMsg: /PG project use does not support --global; selection is session-scoped/,
+        expectNext: /next: drop --global to select the project for the current session/,
+      },
+      {
+        argv: ["tree", "use", "demo", "--global", "--json"],
+        expectMsg: /PG tree use does not support --global; selection is session-scoped/,
+        expectNext: /next: drop --global to select the tree for the current session/,
+      },
+      {
+        argv: ["project", "rm", "demo", "--force", "--json"],
+        expectMsg: /project rm --force \(hard delete\) is not available/,
+        expectNext: /drop --force to archive/,
+      },
+    ];
+    for (const { argv, expectMsg, expectNext } of cases) {
+      const r = run(argv, { YGL_HOME: flagHome, YGL_DB_URL: PG, YGL_SESSION: "s5-flag-boundary", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      const err: string = JSON.parse(r.out).error;
+      expect(err, argv.join(" ")).toMatch(expectMsg);
+      expect(err, argv.join(" ")).toMatch(expectNext);
+      expect(r.raw, argv.join(" ")).not.toContain("secret");
+    }
+    expect(existsSync(join(flagHome, "ygl-trees.db"))).toBe(false);
+  });
 });
