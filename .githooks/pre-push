@@ -39,6 +39,18 @@ while read -r _local_ref _local_sha remote_ref _remote_sha; do
       echo "pre-push: G9 NON-FAST-FORWARD — remote tip is not an ancestor of the local push"
       echo "  pull/rebase first. This guard is not skippable via YGL_SKIP_HOOKS."
     fi
+    if [ "$remote_ref" = "refs/heads/master" ]; then
+      # Pushing to an existing refs/heads/master on a stale mirror remote could
+      # fast-forward the mirror tip while still missing canonical GitHub master.
+      if [ -z "$GITHUB_MASTER" ]; then
+        GITHUB_MASTER="$(node scripts/merge-check.mjs --github-master)" || exit 1
+      fi
+      if ! git merge-base --is-ancestor "$GITHUB_MASTER" "$_local_sha" 2>/dev/null; then
+        G9_NONFF=1
+        echo "pre-push: G9 MASTER TRUNK — GitHub master ($GITHUB_MASTER) is not an ancestor of $remote_ref"
+        echo "  fetch GitHub master and merge/rebase first. This guard is not skippable via YGL_SKIP_HOOKS."
+      fi
+    fi
   elif [[ "$_remote_sha" == 0000000000000000000000000000000000000000 && "$remote_ref" == refs/heads/* ]]; then
     # A new branch has no remote tip. Pin the canonical GitHub master once
     # per push, regardless of the push remote or the local tracking refs.
