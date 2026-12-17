@@ -15,7 +15,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { hashFileSha256, needsCmdShim, openLog, sanitizeG8Env } from "./lib/run-log.mjs";
+import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
 
 const argv = process.argv.slice(2);
 let version = "";
@@ -42,6 +42,10 @@ for (let i = 0; i < argv.length; i++) {
 }
 if (!version) {
   console.error("usage: node scripts/post-release-check.mjs <version> [--record <path>]");
+  process.exit(2);
+}
+if (!isValidReleaseVersion(version)) {
+  console.error(`post-release-check: invalid release version '${version}' (expected bare SemVer like 0.131.0, without leading 'v')`);
   process.exit(2);
 }
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: pathname keeps %7E1 (8.3 short name) / %20 — fileURLToPath decodes
@@ -141,6 +145,10 @@ function must(label, r, extra = "") {
   return r;
 }
 
+let npmBinSha256 = null;
+let tagCommit = null;
+let tagBinSha256 = null;
+
 console.error(`[G8] version=${version} work=${WORK}`);
 
 try {
@@ -152,11 +160,16 @@ try {
     const inst = run("npm", ["install", `ygl-trees@${version}`, "--no-fund", "--no-audit"], { cwd: join(WORK, "npm-install"), env: stepEnv({ keepNpmRegistry: true }), logName: "npm-install.log" });
     rec(inst.logFile); // #178: 先记账再判 rc——失败的命令也要留下日志路径
     must("npm install", inst);
+    const npmPkgDir = join(WORK, "npm-install", "node_modules", "ygl-trees");
+    assertPackageVersion(npmPkgDir, version);
+    const npmBin = join(npmPkgDir, "dist", "bundle", "bin.cjs");
+    npmBinSha256 = hashFileSha256(npmBin);
+    if (!npmBinSha256) throw new Error(`npm installed bundle missing: ${npmBin}`);
     const home = join(WORK, "home");
-    const b = run(process.execPath, [join(WORK, "npm-install", "node_modules", "ygl-trees", "dist", "bundle", "bin.cjs"), "db", "init"], { env: stepEnv({ yglHome: home }), logName: "db-init.log" });
+    const b = run(process.execPath, [npmBin, "db", "init"], { env: stepEnv({ yglHome: home }), logName: "db-init.log" });
     rec(b.logFile);
     must("db init", b);
-    return `npm install + db init rc0 (logs: npm-install.log, db-init.log)`;
+    return `npm install ygl-trees@${version} + db init rc0 (bin sha256: ${npmBinSha256.slice(0, 12)})`;
   });
 
   step("tag-clone-test", (rec) => {
@@ -164,13 +177,21 @@ try {
     const c = run("git", ["clone", "-q", "-b", `v${version}`, "https://github.com/NelsonLongxiang/ygl-trees.git", tagDir], { env: stepEnv(), logName: "git-clone.log" });
     rec(c.logFile);
     must("tag clone", c);
+    assertPackageVersion(tagDir, version);
+    const rev = spawnSync("git", ["rev-parse", "HEAD"], { cwd: tagDir, env: stepEnv(), encoding: "utf8", timeout: 15_000 });
+    const sha = rev.status === 0 ? String(rev.stdout || "").trim() : "";
+    if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error(`tag clone HEAD rev-parse failed (rc=${rev.status})`);
+    tagCommit = sha.toLowerCase();
     const i = run("pnpm", ["install", "--frozen-lockfile"], { cwd: tagDir, env: stepEnv(), logName: "tag-install.log" });
     rec(i.logFile);
     must("tag install", i);
     const t = run("pnpm", ["test"], { cwd: tagDir, env: stepEnv(), logName: "tag-test.log" });
     rec(t.logFile); // 失败时这条才是要看的日志
     must("tag pnpm test", t);
-    return `tag clone pnpm test rc0 (log: tag-test.log, ${t.bytes} bytes)`;
+    const tagBin = join(tagDir, "dist", "bundle", "bin.cjs");
+    tagBinSha256 = hashFileSha256(tagBin);
+    if (!tagBinSha256) throw new Error(`tag clone bundle missing after pnpm test: ${tagBin}`);
+    return `tag v${version} (${tagCommit.slice(0, 8)}) pnpm test rc0 (log: tag-test.log, ${t.bytes} bytes)`;
   });
 
   step("verify-meta", (rec) => {
@@ -179,6 +200,7 @@ try {
     // 也防止干净 runner 无 ~/.ygl-trees/ygl-trees.db 时 `verify meta` 报 no database 失败。
     const tagRoot = join(WORK, "tag");
     const tagBin = join(tagRoot, "dist", "bundle", "bin.cjs");
+    if (!existsSync(tagBin)) throw new Error("tag bundle missing (tag-clone-test did not produce dist/bundle/bin.cjs)");
     const verifyEnv = stepEnv({ yglHome: join(WORK, "verify-home") });
     const vi = run(process.execPath, [tagBin, "db", "init"], { cwd: tagRoot, env: verifyEnv, logName: "verify-meta-init.log" });
     rec(vi.logFile);
@@ -189,7 +211,7 @@ try {
     return "CLI verify meta <tag-root> rc0";
   });
 } finally {
-  const failed = steps.filter((s) => s.status === "fail").length;
+  let failed = steps.filter((s) => s.status === "fail").length;
   // #178: 失败时把现场一并留下（dist/bundle 清单、tag 头、日志清单），下次复现可直接归因。
   let diagFile = null;
   if (failed) {
@@ -201,6 +223,9 @@ try {
   const record = {
     gate: "G8",
     version,
+    tag_commit: tagCommit,
+    npm_bin_sha256: npmBinSha256,
+    tag_bin_sha256: tagBinSha256,
     steps,
     rc: failed ? 1 : 0,
     at: new Date().toISOString(),
@@ -211,12 +236,24 @@ try {
     // #178: 各子步运行前被摘掉的调用方工具链与工作区覆写键（可核对环境是否干净）
     env_dropped: [...droppedEnv].sort(),
   };
-  const payload = JSON.stringify(record, null, 2);
+  let recordError = null;
   if (recordPath) {
-    mkdirSync(dirname(recordPath), { recursive: true });
-    writeFileSync(recordPath, payload + "\n", "utf8");
+    try {
+      writeReceiptAtomic(recordPath, JSON.stringify(record, null, 2) + "\n");
+    } catch (err) {
+      recordError = String(err?.message || err);
+      record.rc = 1;
+      record.record_error = recordError;
+      record.work_dir = WORK;
+      record.logs_dir = LOGS;
+      failed += 1;
+    }
   }
+  const payload = JSON.stringify(record, null, 2);
   console.log(payload);
+  if (recordError) {
+    console.error(`\nG8: failed to write receipt ${recordPath}: ${recordError}`);
+  }
   if (failed) {
     console.error(`\nG8: ${failed} step(s) failed — full stdout/stderr kept at ${LOGS}`);
     if (diagFile) console.error(`G8: failure snapshot at ${diagFile}`);

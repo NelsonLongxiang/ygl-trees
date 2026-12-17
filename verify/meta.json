@@ -155,7 +155,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "0f2cdbe5ac6ceb55363e0462606b8059940eae095fa336012df7f68d110ecf78",
+      "sha256": "73e331bd7f7e602c221d053185aa9f7555b7ff284589e10ae7496bfb420e0c55",
       "role": "gate"
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "74d95c6334463fa4c41d04bfcbaeb992c4e9b86fd15cecd8c1300da0925c0c73",
+      "sha256": "035a399c9d9e709462aa91233a8a54217d527af9bbde789ec61a408f32dec423",
       "role": "gate"
     },
     {
@@ -2067,6 +2067,22 @@
       "reason": "#96 G3 reject empty field values and bind candidate commit via --commit",
       "actor": "agy-neon",
       "at": "2026-12-17T01:18:28.196Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "0f2cdbe5ac6ceb55363e0462606b8059940eae095fa336012df7f68d110ecf78",
+      "new_sha256": "73e331bd7f7e602c221d053185aa9f7555b7ff284589e10ae7496bfb420e0c55",
+      "reason": "#96 G8 add SemVer/package-version/atomic-receipt helpers and strip AI_GATEWAY_API_KEY",
+      "actor": "agy-neon",
+      "at": "2026-12-17T02:11:17.648Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "74d95c6334463fa4c41d04bfcbaeb992c4e9b86fd15cecd8c1300da0925c0c73",
+      "new_sha256": "035a399c9d9e709462aa91233a8a54217d527af9bbde789ec61a408f32dec423",
+      "reason": "#96 G8 enforce SemVer arg, npm/tag version parity, digest binding, and atomic --record",
+      "actor": "agy-neon",
+      "at": "2026-12-17T02:11:17.685Z"
     }
   ],
   "kind": "engine",
