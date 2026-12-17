@@ -6,17 +6,18 @@
  * (On POSIX "a" works too; the red case only exists on the Windows release box.)
  */
 import { describe, it, expect, afterAll } from "vitest";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "../../../../scripts/lib/run-log.mjs";
+import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, npmRegistryOrigin, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "../../../../scripts/lib/run-log.mjs";
 
 const REPO = resolve(__dirname, "../../../..");
 const BIN = join(REPO, "dist/bundle/bin.cjs");
 const G8_SCRIPT = join(REPO, "scripts/post-release-check.mjs");
 const bash = process.platform === "win32" ? process.env.GIT_BASH || "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
-const dir = mkdtempSync(join(tmpdir(), "ygl-run-log-"));
+mkdirSync(join(REPO, "tmp"), { recursive: true });
+const dir = mkdtempSync(join(REPO, "tmp", "ygl-run-log-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("G8 log handle (#178)", () => {
@@ -171,10 +172,21 @@ describe("G8 log handle (#178)", () => {
           expect(cmd).toBe(platform === "win32" ? "cmd" : "npm");
           expect(args).toEqual(platform === "win32" ? ["/c", "npm", ...view] : view);
           expect(opts.env).toBe(env);
+          expect(opts.cwd).toBe(dir);
           return { status: 0, stdout: JSON.stringify("0.130.0") };
         };
-        expect(npmVersionPublished("0.130.0", { run, env, platform })).toBe(true);
+        expect(npmVersionPublished("0.130.0", { run, env, cwd: dir, platform })).toBe(true);
       }
+    });
+
+    it("reports the registry origin without userinfo, path, query or fragment", () => {
+      const run = (_cmd, args, opts) => {
+        expect(args.slice(-3)).toEqual(["config", "get", "registry"]);
+        expect(opts.cwd).toBe(dir);
+        return { status: 0, stdout: "https://user:fixture-token@registry.example:9443/private-token/?key=fixture-key#fragment\n" };
+      };
+      expect(npmRegistryOrigin({ run, cwd: dir })).toBe("https://registry.example:9443");
+      expect(npmRegistryOrigin({ run: () => ({ status: 0, stdout: "file:///private-token" }), cwd: dir })).toBeNull();
     });
 
     it("short-circuits only for the requested version's E404", () => {
@@ -212,7 +224,7 @@ describe("G8 log handle (#178)", () => {
     mkdirSync(tmpRoot, { recursive: true });
     const workDirs = () => { try { return readdirSync(tmpRoot).filter((n) => n.startsWith("ygl-post-release-")); } catch { return []; } };
 
-    it("unpublished version: rc 1, one clear line, no clone, no WORK dir, no receipt overwrite", () => {
+    it("unpublished version: replaces stale success receipt and cleans up before clone", () => {
       const bin = mkBin("e404", 1, "", ["npm error code E404", "npm error 404 No match found for version 9.9.9"]);
       const trace = join(dir, "g8pre-e404.trace");
       const receipt = join(dir, "g8pre-e404.json");
@@ -220,12 +232,93 @@ describe("G8 log handle (#178)", () => {
       const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot, G8_PRE_TRACE: trace, YGL_DB_URL: "fixture" };
       const r = spawnSync(process.execPath, [G8_SCRIPT, "9.9.9", "--record", receipt], { env, encoding: "utf8", timeout: 20_000 });
       expect(r.status, r.stderr).toBe(1);
-      expect(r.stderr).toContain("ygl-trees@9.9.9 is not available in the npm registry (E404)");
+      expect(r.stderr).toContain("ygl-trees@9.9.9 is not available in the npm registry (E404; npm user/global/default configuration)");
       expect(existsSync(trace)).toBe(false);
       expect(workDirs()).toEqual([]);
       expect(readFileSync(receipt, "utf8")).toBe(r.stdout);
       expect(JSON.parse(r.stdout)).toMatchObject({ rc: 1, work_dir: null, env_dropped: ["YGL_DB_URL"], steps: [{ step: "npm-version-preflight", status: "fail" }] });
     });
+
+    it("includes the receipt write error in JSON and stderr on the preflight exit", () => {
+      const bin = mkBin("record-error", 1, "", []);
+      writeFileSync(join(bin, "npm"), [
+        '#!/usr/bin/env bash',
+        'if [ "$1" = config ]; then',
+        '  echo "https://fixture-user:fixture-secret@registry.example/private-path/?token=fixture-query"',
+        '  exit 0',
+        'fi',
+        'echo "npm error code E404" >&2',
+        'echo "npm error 404 No match found for version 9.9.9" >&2',
+        'exit 1',
+      ].join("\n") + "\n");
+      const trace = join(dir, "g8pre-record-error.trace");
+      const receipt = join(dir, "g8pre-record-directory");
+      mkdirSync(receipt);
+      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot,
+        G8_PRE_TRACE: trace, npm_config_registry: "https://registry.example/" };
+      const r = spawnSync(process.execPath, [G8_SCRIPT, "9.9.9", "--record", receipt], { env, encoding: "utf8", timeout: 20_000 });
+      expect(r.status, r.stderr).toBe(1);
+      const result = JSON.parse(r.stdout);
+      expect(result).toMatchObject({ rc: 1, work_dir: null, record_error: expect.stringMatching(/rename/) });
+      expect(r.stderr).toContain(result.record_error);
+      expect(r.stdout).toContain("npm_config_registry, origin https://registry.example");
+      expect(r.stdout + r.stderr).not.toMatch(/fixture-user|fixture-secret|private-path|fixture-query/);
+      expect(existsSync(trace)).toBe(false);
+      expect(workDirs()).toEqual([]);
+      expect(readdirSync(dir).filter(name => name.startsWith("g8pre-record-directory"))).toEqual(["g8pre-record-directory"]);
+    });
+
+    it("real npm uses one registry for view and install despite the caller project .npmrc", async () => {
+      const bin = mkBin("registry", 1, "", []);
+      const caller = join(dir, "registry-caller");
+      mkdirSync(caller);
+      writeFileSync(join(caller, "package.json"), '{"name":"caller-fixture","private":true}');
+      const userconfig = join(dir, "fixture-user.npmrc");
+      const globalconfig = join(dir, "fixture-global.npmrc");
+      writeFileSync(globalconfig, "");
+      writeFileSync(join(bin, "npm"), '#!/usr/bin/env bash\nexport PATH="' + '$' + '{PATH#*:}"\nexec npm --userconfig "$G8_FIXTURE_USERCONF" --globalconfig "$G8_FIXTURE_GLOBALCONF" "$@"\n');
+      const requests: string[] = [];
+      const version = "0.132.0";
+      let url: string;
+      const server = createServer((req, res) => {
+        const path = req.url ?? "";
+        requests.push(path);
+        if (path.endsWith("/ygl-trees")) {
+          const v = path.startsWith("/user/") ? version : "0.130.0";
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ name: "ygl-trees", "dist-tags": { latest: v }, versions: {
+            [v]: { name: "ygl-trees", version: v, dist: { tarball: url + "/user/fixture.tgz" } },
+          } }));
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") throw new Error("registry did not bind a TCP port");
+        url = "http://127.0.0.1:" + addr.port;
+        writeFileSync(join(caller, ".npmrc"), "registry=" + url + "/project/\n");
+        writeFileSync(userconfig, "registry=" + url + "/user/\nfetch-retries=0\ncache=" + join(dir, "registry-cache") + "\n");
+        const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot,
+          G8_FIXTURE_USERCONF: userconfig, G8_FIXTURE_GLOBALCONF: globalconfig, G8_PRE_TRACE: join(dir, "g8pre-registry.trace") };
+        const result = await new Promise<{ stdout: string; stderr: string }>((resolve) => {
+          execFile(process.execPath, [G8_SCRIPT, version], { cwd: caller, env, timeout: 15_000 },
+            (_err, stdout, stderr) => resolve({ stdout, stderr }));
+        });
+        expect(requests).not.toContain("/project/ygl-trees");
+        expect(requests).toContain("/user/ygl-trees");
+        expect(requests).toContain("/user/fixture.tgz");
+        expect(result.stderr).not.toContain("preflight skipped");
+        expect(JSON.parse(result.stdout).steps[0].step).toBe("npm-bootstrap");
+      } finally {
+        await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      }
+    }, 20_000);
 
     it("published version: no preflight noise, the run proceeds to the real steps", () => {
       const bin = mkBin("pub", 0, '"0.130.0"', ["npm warn config"]);

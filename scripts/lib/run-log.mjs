@@ -85,14 +85,27 @@ export function isValidReleaseVersion(raw) {
   return typeof raw === "string" && RELEASE_SEMVER_RE.test(raw);
 }
 
-/** Query the exact G8 release version. An ambiguous response leaves the regular bootstrap in charge. */
-export function npmVersionPublished(version, { run, env, platform = process.platform } = {}) {
-  const spec = `ygl-trees@${version}`;
-  const args = ["view", spec, "version", "--json"];
-  const options = { env, encoding: "utf8", timeout: 60_000 };
-  const result = needsCmdShim("npm", platform)
+function runNpmProbe(args, { run, env, cwd, platform = process.platform }) {
+  const options = { cwd, env, encoding: "utf8", timeout: 60_000 };
+  return needsCmdShim("npm", platform)
     ? run("cmd", ["/c", "npm", ...args], options)
     : run("npm", args, options);
+}
+
+/** Report only the resolved registry origin. Registry URLs may carry secrets in other components. */
+export function npmRegistryOrigin(options) {
+  const result = runNpmProbe(["config", "get", "registry"], options);
+  if (result.status !== 0) return null;
+  try {
+    const url = new URL(result.stdout.trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+  } catch { return null; }
+}
+
+/** Query the exact G8 release version. An ambiguous response leaves the regular bootstrap in charge. */
+export function npmVersionPublished(version, options) {
+  const spec = `ygl-trees@${version}`;
+  const result = runNpmProbe(["view", spec, "version", "--json"], options);
   let data;
   try { data = JSON.parse(result.stdout); } catch {}
   if (result.status === 0) return data === version ? true : null;

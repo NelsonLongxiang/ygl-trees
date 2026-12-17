@@ -155,7 +155,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "1468d628b06044d751abdbbe5663e3dced50628e138e0c0da3e21005de5f4b19",
+      "sha256": "0a69cb28e2cc682c4d8b6347b46773d58bf82f17d1de9a6794730e16210e2b12",
       "role": "gate"
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "0335b7fb92a9db5db4697933fbe0df9aa30bd2cf8e317d802283d35e45f7223a",
+      "sha256": "be87a80e7a62291ac9fd1a49bb81fb66117973975ba2fa56be911dcb01f0cb06",
       "role": "gate"
     },
     {
@@ -2227,6 +2227,22 @@
       "reason": "#96 G8: preserve failure receipts and initialize sanitized env tracking before registry lookup",
       "actor": "8ef12279",
       "at": "2026-12-17T19:23:07.040Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "1468d628b06044d751abdbbe5663e3dced50628e138e0c0da3e21005de5f4b19",
+      "new_sha256": "0a69cb28e2cc682c4d8b6347b46773d58bf82f17d1de9a6794730e16210e2b12",
+      "reason": "#96 G8: pin npm probe cwd and report only the resolved registry origin",
+      "actor": "8ef12279",
+      "at": "2026-12-17T20:11:04.459Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "0335b7fb92a9db5db4697933fbe0df9aa30bd2cf8e317d802283d35e45f7223a",
+      "new_sha256": "be87a80e7a62291ac9fd1a49bb81fb66117973975ba2fa56be911dcb01f0cb06",
+      "reason": "#96 G8: share isolated npm project and receipt error handling",
+      "actor": "8ef12279",
+      "at": "2026-12-17T20:11:04.505Z"
     }
   ],
   "kind": "engine",
