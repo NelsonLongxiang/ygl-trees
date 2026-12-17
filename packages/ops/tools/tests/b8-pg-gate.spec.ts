@@ -133,4 +133,66 @@ describe("#124 B8 release gate wiring",()=>{
   const {b8TestTarget}=await loadGate();
   for(const u of ["postgres://localhost:54321/postgres","postgres://127.0.0.1/postgres","postgres://127.0.0.1:54321/live","postgres://127.0.0.1:54321/postgres?host=remote.invalid","postgres://127.0.0.1:54321/postgres?hostaddr=192.0.2.1","postgres://127.0.0.1:54321/postgres?service=live","postgres://127.0.0.1:54321/postgres#remote","not a URL"]){expect(()=>b8TestTarget(u)).toThrow(/isolated loopback/);}
  });
+ it("#176 W6.1: b8ChildEnv strips host session and selection variables from B8 Vitest runs", async () => {
+  const { b8ChildEnv } = await loadGate();
+  const child = b8ChildEnv(
+   { PATH: "/usr/bin", YGL_SESSION: "host-ygl", DSH_SESSION_ID: "host-dsh", YGL_PROJECT: "p0", YGL_TREE: "t0", YGL_DB_URL: "postgres://leak/a", YGL_PG_URL: "postgres://leak/b" },
+   { B8_TEST_PG_ADMIN_URL: "postgres://postgres:pw@127.0.0.1:54321/postgres" },
+  );
+  expect(child.PATH).toBe("/usr/bin");
+  expect(child.YGL_SESSION).toBeUndefined();
+  expect(child.DSH_SESSION_ID).toBeUndefined();
+  expect(child.YGL_PROJECT).toBeUndefined();
+  expect(child.YGL_TREE).toBeUndefined();
+  expect(child.YGL_DB_URL).toBe("");
+  expect(child.YGL_PG_URL).toBe("");
+  expect(child.B8_TEST_PG_ADMIN_URL).toBe("postgres://postgres:pw@127.0.0.1:54321/postgres");
+ });
+ it("#176 W6.1: claimEvaluateLog PG write guard refuses when both YGL_SESSION and DSH_SESSION_ID are absent, and accepts DSH_SESSION_ID", async () => {
+  const { claimEvaluateLog, PgWriteError } = await import("../../../research/pipeline/src/writes");
+  const { pgTargetHash } = await import("../../../core/database/src/pg-workspace");
+  const url = "postgres://postgres:pw@127.0.0.1:54321/ygl_guard_unit";
+  const allCols = [
+   ...["id", "project_id", "text", "status", "updated", "channel"].map((column_name) => ({ table_name: "claims", column_name })),
+   ...["claim_id", "evidence_id", "stance"].map((column_name) => ({ table_name: "claim_evidence", column_name })),
+   ...["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"].map((column_name) => ({ table_name: "events", column_name })),
+  ];
+  const makeFakeDs = () => {
+   const inserts: any[] = [];
+   const mgr: any = {
+    connection: { options: { type: "postgres", url } },
+    query: async (sql: string) => {
+     if (sql.includes("information_schema.columns")) return allCols;
+     if (sql.includes("FROM meta WHERE key=$1")) return [{ value: JSON.stringify({ mode: "pg", url_hash: pgTargetHash(url) }) }];
+     if (sql.includes("SELECT project_id FROM claims")) return [{ project_id: "p1" }];
+     if (sql.includes("SELECT name,status FROM projects")) return [{ name: "evalp", status: "active" }];
+     if (sql.includes("SELECT id FROM claims")) return [{ id: "c_eval" }];
+     return [];
+    },
+    insert: async (_entity: any, row: any) => { inserts.push(row); },
+   };
+   const ds: any = { transaction: async (fn: (m: any) => Promise<any>) => fn(mgr) };
+   return { ds, inserts };
+  };
+  const prevYgl = process.env.YGL_SESSION;
+  const prevDsh = process.env.DSH_SESSION_ID;
+  const verdict = { modelConfidence: 4, label: "A", humanStatus: "unverified", humanConfidence: "0.7", evidenceCount: 1 };
+  try {
+   delete process.env.YGL_SESSION;
+   delete process.env.DSH_SESSION_ID;
+   const noSess = makeFakeDs();
+   await expect(claimEvaluateLog(noSess.ds, "p1", "c_eval", verdict)).rejects.toThrow(PgWriteError);
+   await expect(claimEvaluateLog(noSess.ds, "p1", "c_eval", verdict)).rejects.toThrow(/YGL_SESSION or DSH_SESSION_ID/);
+   expect(noSess.inserts).toHaveLength(0);
+
+   process.env.DSH_SESSION_ID = "dsh-ambient";
+   const withDsh = makeFakeDs();
+   await claimEvaluateLog(withDsh.ds, "p1", "c_eval", verdict);
+   expect(withDsh.inserts).toHaveLength(1);
+   expect(withDsh.inserts[0]).toMatchObject({ actor: "dsh-ambient", kind: "claim.eval", entityId: "c_eval" });
+  } finally {
+   if (prevYgl === undefined) delete process.env.YGL_SESSION; else process.env.YGL_SESSION = prevYgl;
+   if (prevDsh === undefined) delete process.env.DSH_SESSION_ID; else process.env.DSH_SESSION_ID = prevDsh;
+  }
+ });
 });
