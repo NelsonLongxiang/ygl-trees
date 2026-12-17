@@ -220,7 +220,7 @@
     },
     {
       "path": "scripts/real-calls.mjs",
-      "sha256": "5b47e5c52ad69e58fe5a66ebbbdbc2e93bcbcf140072fa20d6091abccd24f390",
+      "sha256": "df9c0ab4df1b830ec938b471bd311c22bd4c19f7839f7b0856038894ff297445",
       "role": "gate"
     },
     {
@@ -2059,6 +2059,14 @@
       "reason": "W6.2 checks the drift ledger before the PG leg can pass",
       "actor": "612d91ad",
       "at": "2026-12-17T00:12:26.216Z"
+    },
+    {
+      "path": "scripts/real-calls.mjs",
+      "old_sha256": "5b47e5c52ad69e58fe5a66ebbbdbc2e93bcbcf140072fa20d6091abccd24f390",
+      "new_sha256": "df9c0ab4df1b830ec938b471bd311c22bd4c19f7839f7b0856038894ff297445",
+      "reason": "#96 G3 reject empty field values and bind candidate commit via --commit",
+      "actor": "agy-neon",
+      "at": "2026-12-17T01:18:28.196Z"
     }
   ],
   "kind": "engine",

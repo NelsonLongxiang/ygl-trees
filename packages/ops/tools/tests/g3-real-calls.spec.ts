@@ -375,4 +375,215 @@ describe("#96 G3 real-calls", () => {
     expect(k4).toContain("unclosed-comment");
     expect(k4).toContain("bad-rc");
   });
+
+  it("rejects empty or comment-only field values with empty-fields while accepting multiline fenced values", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-empty-"));
+    const allBlank = join(scratch, "all-blank.md");
+    writeFileSync(allBlank, [
+      "### 反例：全空壳条目",
+      "- **判据**：",
+      "- **工具**：",
+      "- **往返**：",
+      "- **rc**：0",
+      "- **反证**：",
+    ].join("\n"), "utf8");
+    const rBlank = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", allBlank, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rBlank.status).toBe(1);
+    expect(JSON.parse(String(rBlank.stdout)).findings).toEqual([
+      { section: "反例：全空壳条目", kind: "empty-fields", detail: "判据/工具/往返/反证" },
+    ]);
+
+    const commentAndEmptyFence = join(scratch, "comment-fence.md");
+    writeFileSync(commentAndEmptyFence, [
+      "### 反例：注释与空围栏充数",
+      "- **判据**：brief 返回当前项目。",
+      "- **工具**：<!-- todo -->",
+      "- **往返**：",
+      "  ```json",
+      "  ```",
+      "- **rc**：0",
+      "- **反证**：若返回空则不成立。",
+    ].join("\n"), "utf8");
+    const rComment = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", commentAndEmptyFence, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rComment.status).toBe(1);
+    expect(JSON.parse(String(rComment.stdout)).findings).toEqual([
+      { section: "反例：注释与空围栏充数", kind: "empty-fields", detail: "工具/往返" },
+    ]);
+
+    const blankRc = join(scratch, "blank-rc.md");
+    writeFileSync(blankRc, [
+      "### 反例：空 rc",
+      "- **判据**：命令返回 0。",
+      "- **工具**：ygl-trees db stats --json",
+      "- **往返**：返回 {\"ok\":true}。",
+      "- **rc**：",
+      "- **反证**：若 ok 非 true 则不成立。",
+    ].join("\n"), "utf8");
+    const rBlankRc = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", blankRc, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rBlankRc.status).toBe(1);
+    expect(JSON.parse(String(rBlankRc.stdout)).findings.map((f: { kind: string }) => f.kind)).toEqual(["bad-rc"]);
+
+    const multilineOk = join(scratch, "multiline-ok.md");
+    writeFileSync(multilineOk, [
+      "### 正例：多行代码围栏往返",
+      "- **判据**：db stats 返回统计。",
+      "- **工具**：ygl-trees db stats --json",
+      "- **往返**：",
+      "  ```json",
+      "  {\"ok\": true, \"nodes\": 2}",
+      "  ```",
+      "- **rc**：0",
+      "- **反证**：若 nodes 非整数则不成立。",
+    ].join("\n"), "utf8");
+    const rMulti = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", multilineOk, "--require-registered", "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rMulti.status, String(rMulti.stderr)).toBe(0);
+    expect(JSON.parse(String(rMulti.stdout))).toMatchObject({ ok: true, registered: 1, findings: [] });
+  });
+
+  it("enforces --commit <40-hex-sha> binding against stale entries, SHA-256 substrings, examples, comments, fences, and invalid entries", () => {
+    scratch = mkdtempSync(join(tmpdir(), "ygl-g3-commit-"));
+    const realBoundSha = "337df2d1b67d07f8a028af56dca57e6a4db413fd";
+    const staleSha = "add1be9f065d0f5c6a528a75dc8f09b9919246a8";
+    const sha256Prefix40 = "595a03a760f019a1ab57a00bc742e9531a7a5cb5"; // prefix of 64-hex receipt SHA-256 in real-calls.md
+
+    // 1) Repo registry matches its bound commit (case-insensitive) and rejects a newer candidate SHA or SHA-256 substring.
+    const rRealOk = spawnSync(NODE, ["scripts/real-calls.mjs", "--check", "--commit", realBoundSha.toUpperCase(), "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rRealOk.status, String(rRealOk.stderr)).toBe(0);
+    expect(JSON.parse(String(rRealOk.stdout))).toMatchObject({
+      ok: true,
+      commit: realBoundSha,
+      commit_matched: 1,
+      findings: [],
+    });
+
+    const rRealStale = spawnSync(NODE, ["scripts/real-calls.mjs", "--check", "--commit", staleSha, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rRealStale.status).toBe(1);
+    expect(JSON.parse(String(rRealStale.stdout))).toMatchObject({
+      ok: false,
+      commit: staleSha,
+      commit_matched: 0,
+      findings: [{ section: "(registry)", kind: "unmatched-commit" }],
+    });
+
+    const rSha256Sub = spawnSync(NODE, ["scripts/real-calls.mjs", "--check", "--commit", sha256Prefix40, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rSha256Sub.status).toBe(1);
+    expect(JSON.parse(String(rSha256Sub.stdout))).toMatchObject({
+      ok: false,
+      commit: sha256Prefix40,
+      commit_matched: 0,
+      findings: [{ section: "(registry)", kind: "unmatched-commit" }],
+    });
+
+    // 2) Spoof attempts (example section, HTML comment, fenced block, invalid entry) must not satisfy --commit.
+    const targetSha = "1111111122222222333333334444444455555555";
+    const spoofReg = join(scratch, "spoof.md");
+    writeFileSync(spoofReg, [
+      `### 例：示例里带了 ${targetSha}`,
+      "- **判据**：示例",
+      "### 正例：历史提交条目",
+      `候选 SHA \`${realBoundSha}\`。<!-- ${targetSha} -->`,
+      "- **判据**：brief 返回当前项目。",
+      "- **工具**：ygl-trees agent brief --json",
+      "- **往返**：返回 {\"ok\":true}。",
+      "  ```text",
+      `  ${targetSha}`,
+      "  ```",
+      "- **rc**：0",
+      "- **反证**：若 ok 非 true 则不成立。",
+      "### 反例：带目标 SHA 但空字段的坏条目",
+      `候选 SHA \`${targetSha}\`。`,
+      "- **判据**：",
+      "- **工具**：ygl-trees db stats --json",
+      "- **往返**：返回 {\"ok\":true}。",
+      "- **rc**：0",
+      "- **反证**：若报错则不成立。",
+    ].join("\n"), "utf8");
+    const rSpoof = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", spoofReg, "--commit", targetSha, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rSpoof.status).toBe(1);
+    const spoofBody = JSON.parse(String(rSpoof.stdout));
+    expect(spoofBody.commit).toBe(targetSha);
+    expect(spoofBody.commit_matched).toBe(0);
+    expect(spoofBody.findings.map((f: { kind: string }) => f.kind)).toEqual(["empty-fields", "unmatched-commit"]);
+
+    // 3) Mixed historical + candidate entries with --min-registered 2 and --record.
+    const mixedReg = join(scratch, "mixed.md");
+    const histEntry = [
+      "### 正例一：历史提交条目",
+      `候选 SHA \`${realBoundSha}\`。`,
+      "- **判据**：brief 返回当前项目。",
+      "- **工具**：ygl-trees agent brief --json",
+      "- **往返**：返回 {\"ok\":true}。",
+      "- **rc**：0",
+      "- **反证**：若 ok 非 true 则不成立。",
+    ].join("\n");
+    const candEntry1 = [
+      "### 正例二：候选提交首条往返",
+      `候选 SHA \`${targetSha}\`。`,
+      "- **判据**：db stats 返回统计。",
+      "- **工具**：ygl-trees db stats --json",
+      "- **往返**：返回 {\"ok\":true,\"nodes\":1}。",
+      "- **rc**：0",
+      "- **反证**：若 nodes 非整数则不成立。",
+    ].join("\n");
+    const candEntry2 = [
+      `### 正例三：标题绑定 ${targetSha}`,
+      "- **判据**：node list 返回数组。",
+      "- **工具**：ygl-trees node list --json",
+      "- **往返**：返回 {\"ok\":true,\"nodes\":[]}。",
+      "- **rc**：0",
+      "- **反证**：若 nodes 非数组则不成立。",
+    ].join("\n");
+    writeFileSync(mixedReg, [histEntry, candEntry1].join("\n\n"), "utf8");
+    const recPath = join(scratch, "commit-receipt.json");
+    const rNeed2 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", mixedReg, "--commit", targetSha, "--min-registered", "2", "--record", recPath, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rNeed2.status).toBe(1);
+    expect(JSON.parse(readFileSync(recPath, "utf8"))).toMatchObject({
+      ok: false,
+      registered: 2,
+      min_registered: 2,
+      commit: targetSha,
+      commit_matched: 1,
+      findings: [{ section: "(registry)", kind: "unmatched-commit" }],
+    });
+
+    writeFileSync(mixedReg, [histEntry, candEntry1, candEntry2].join("\n\n"), "utf8");
+    const rHave2 = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", mixedReg, "--commit", targetSha, "--min-registered", "2", "--record", recPath, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rHave2.status, String(rHave2.stderr)).toBe(0);
+    expect(JSON.parse(readFileSync(recPath, "utf8"))).toMatchObject({
+      ok: true,
+      registered: 3,
+      min_registered: 2,
+      commit: targetSha,
+      commit_matched: 2,
+      findings: [],
+    });
+
+    // 4) Missing registry with --commit preserves commit/commit_matched in receipt.
+    const missingRec = join(scratch, "missing-commit.json");
+    const rMiss = spawnSync(NODE, ["scripts/real-calls.mjs", "--file", join(scratch, "absent.md"), "--commit", targetSha, "--record", missingRec, "--json"], { encoding: "utf8", cwd: REPO });
+    expect(rMiss.status).toBe(1);
+    expect(JSON.parse(readFileSync(missingRec, "utf8"))).toMatchObject({
+      ok: false,
+      commit: targetSha,
+      commit_matched: 0,
+      findings: [{ section: "(registry)", kind: "missing-registry" }],
+    });
+
+    // 5) Invalid --commit CLI arguments fail closed with rc=2 without writing receipts.
+    const badOut = join(scratch, "bad-commit.json");
+    const badCommitArgvs: string[][] = [
+      ["--commit"],
+      ["--commit", "337df2d1"],
+      ["--commit", `${targetSha}a`],
+      ["--commit", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"],
+      ["--commit", targetSha, "--commit", realBoundSha],
+      ["--commit", targetSha, "--min-registered", "0"],
+      ["--commit", "short", "--record", badOut],
+    ];
+    for (const argv of badCommitArgvs) {
+      const r = spawnSync(NODE, ["scripts/real-calls.mjs", ...argv], { encoding: "utf8", cwd: REPO });
+      expect(r.status, `argv=${JSON.stringify(argv)}`).toBe(2);
+    }
+    expect(existsSync(badOut)).toBe(false);
+  });
 });
