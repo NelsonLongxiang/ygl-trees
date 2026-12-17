@@ -348,7 +348,7 @@ async function runPgProject(env: Env, action: string, rest: string[], args: any)
   try {
     if (action === "use") {
       if (!rest[0]) { bad(ctx, "missing project name"); return 2; }
-      if (args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped"); return 2; }
+      if (args.flags.global !== undefined) { bad(ctx, "PG project use does not support --global; selection is session-scoped; next: drop --global to select the project for the current session (requires YGL_SESSION or DSH_SESSION_ID)"); return 2; }
       const result = await writes_projectUsePg(await requireOrm(env).getPgOrm(env.pgUrl!), rest[0]);
       ack(ctx, result, "now using: " + rest[0] + "  (session selection — session " + sid.slice(0, 8) + ")");
       return 0;
