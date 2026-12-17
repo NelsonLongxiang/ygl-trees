@@ -92,14 +92,24 @@ function runNpmProbe(args, { run, env, cwd, platform = process.platform }) {
     : run("npm", args, options);
 }
 
-/** Report only the resolved registry origin. Registry URLs may carry secrets in other components. */
-export function npmRegistryOrigin(options) {
+function parseRegistry(value) {
+  try {
+    const url = new URL(value);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.search || url.hash) return null;
+    return url;
+  } catch { return null; }
+}
+
+/** Confirm the full registry endpoint. Only the origin is safe to include in diagnostics. */
+export function confirmedReleaseRegistry(expected, options) {
+  const release = parseRegistry(expected);
+  if (!release || release.username || release.password || release.hostname.replace(/\.$/, "") === "registry.npmjs.org") return null;
   const result = runNpmProbe(["config", "get", "registry"], options);
   if (result.status !== 0) return null;
-  try {
-    const url = new URL(result.stdout.trim());
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
-  } catch { return null; }
+  const effective = parseRegistry(result.stdout);
+  if (!effective || effective.origin !== release.origin) return null;
+  if (effective.pathname.replace(/\/$/, "") !== release.pathname.replace(/\/$/, "")) return null;
+  return release.origin;
 }
 
 /** Query the exact G8 release version. An ambiguous response leaves the regular bootstrap in charge. */

@@ -15,7 +15,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, npmRegistryOrigin, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
+import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, confirmedReleaseRegistry, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
 
 const argv = process.argv.slice(2);
 let version = "";
@@ -57,12 +57,12 @@ writeFileSync(join(npmDir, "package.json"), JSON.stringify({ name: "post-release
 const droppedEnv = new Set();
 const npmEnv = stepEnv({ keepNpmRegistry: true });
 const npmProbe = { run: spawnSync, env: npmEnv, cwd: npmDir };
-const published = npmVersionPublished(version, npmProbe);
+const origin = confirmedReleaseRegistry(process.env.YGL_G8_RELEASE_REGISTRY, npmProbe);
+const published = origin ? npmVersionPublished(version, npmProbe) : null;
 if (published === false) {
-  const origin = npmRegistryOrigin(npmProbe);
   const source = Object.keys(npmEnv).some(k => k.toLowerCase() === "npm_config_registry")
     ? "npm_config_registry" : "npm user/global/default configuration";
-  const detail = `ygl-trees@${version} is not available in the npm registry (E404; ${source}${origin ? `, origin ${origin}` : ""})`;
+  const detail = `ygl-trees@${version} is not available in the npm registry (E404; ${source}, origin ${origin})`;
   rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   const record = {
     gate: "G8", version, tag_commit: null, npm_bin_sha256: null, tag_bin_sha256: null,
@@ -75,7 +75,8 @@ if (published === false) {
   console.error(`G8: ${detail}. Run G8 after the version is available.`);
   process.exit(1);
 }
-if (published === null) console.error("G8: preflight skipped because npm did not confirm the version");
+if (!origin) console.error("G8: preflight skipped because the internal release registry is unconfirmed (YGL_G8_RELEASE_REGISTRY)");
+else if (published === null) console.error("G8: preflight skipped because npm did not confirm the version");
 
 const LOGS = join(WORK, "logs");
 mkdirSync(LOGS, { recursive: true });

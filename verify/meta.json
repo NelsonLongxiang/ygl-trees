@@ -155,7 +155,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "0a69cb28e2cc682c4d8b6347b46773d58bf82f17d1de9a6794730e16210e2b12",
+      "sha256": "8df7c33d5381832dfb9d31ec5534539993b0609973fbb6627e2e1e620fdfc9e7",
       "role": "gate"
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "be87a80e7a62291ac9fd1a49bb81fb66117973975ba2fa56be911dcb01f0cb06",
+      "sha256": "9ee589f3c39215e4350e0f583e962c6673d081cf124052f5b2f325143f875770",
       "role": "gate"
     },
     {
@@ -2243,6 +2243,22 @@
       "reason": "#96 G8: share isolated npm project and receipt error handling",
       "actor": "8ef12279",
       "at": "2026-12-17T20:11:04.505Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "0a69cb28e2cc682c4d8b6347b46773d58bf82f17d1de9a6794730e16210e2b12",
+      "new_sha256": "8df7c33d5381832dfb9d31ec5534539993b0609973fbb6627e2e1e620fdfc9e7",
+      "reason": "#96 G8: confirm the configured release registry endpoint before trusting E404",
+      "actor": "8ef12279",
+      "at": "2026-12-17T21:08:11.270Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "be87a80e7a62291ac9fd1a49bb81fb66117973975ba2fa56be911dcb01f0cb06",
+      "new_sha256": "9ee589f3c39215e4350e0f583e962c6673d081cf124052f5b2f325143f875770",
+      "reason": "#96 G8: skip preflight when the internal release registry is unconfirmed",
+      "actor": "8ef12279",
+      "at": "2026-12-17T21:08:11.326Z"
     }
   ],
   "kind": "engine",
