@@ -5,7 +5,7 @@
  * A dry run writes nothing, and --apply journals the entire deletion plan first.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Ctx } from "../../../core/database/src/types";
 import { emitJson, bad, C, head, out, paint, table } from "../../../core/text/src/fmt";
@@ -725,28 +725,48 @@ function sumRegularBytes(dir: string, unread?: Set<string>): number {
   return total;
 }
 
-/** Read-only summary of `prune-log.jsonl` inside a verify root. */
-function readPruneLogSummary(root: string): { entries: number; lastAt: string | null } {
+/** Read-only summary of the verify root's own regular journal. */
+function readPruneLogSummary(root: string, unread: Set<string>): { entries: number; lastAt: string | null } {
   const file = join(root, "prune-log.jsonl");
-  if (!existsSync(file)) return { entries: 0, lastAt: null };
+  const empty = { entries: 0, lastAt: null };
+  let contents: string;
   try {
-    let entries = 0;
-    let lastAt: string | null = null;
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const record = JSON.parse(line);
-        // Older logs contain one untagged summary per completed prune.
-        if ((record?.event === undefined || record.event === "complete") && typeof record?.at === "string" && record.at) {
-          entries++;
-          lastAt = record.at;
-        }
-      } catch { /* An interrupted write may leave a partial record. */ }
+    const entry = lstatSync(file);
+    if (!entry.isFile()) {
+      unread.add(`${file}: ${entry.isSymbolicLink() ? "symbolic link" : "not a regular file"}`);
+      return empty;
     }
-    return { entries, lastAt };
-  } catch {
-    return { entries: 0, lastAt: null };
+    // Where supported, reject a replacement link or FIFO at open time without blocking.
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    const fd = openSync(file, flags);
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+        unread.add(`${file}: changed while opening`);
+        return empty;
+      }
+      contents = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    noteUnread(unread, file, error);
+    return empty;
   }
+  let entries = 0;
+  let lastAt: string | null = null;
+  for (const line of contents.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const record = JSON.parse(line);
+      // Older logs contain one untagged summary per completed prune.
+      if ((record?.event === undefined || record.event === "complete") && typeof record?.at === "string" && record.at) {
+        entries++;
+        lastAt = record.at;
+      }
+    } catch { /* An interrupted write may leave a partial record. */ }
+  }
+  return { entries, lastAt };
 }
 
 /** #259 C2/C3/D3: pure read-only snapshot of a verify root's regular files and byte size (never follows symlinks). */
@@ -773,7 +793,7 @@ export function measureVerifyStorage(
   const { reports_files, archives_files, verify_bytes } = canMeasure
     ? snapshotVerifyStorage(absRoot, unread)
     : { reports_files: 0, archives_files: 0, verify_bytes: 0 };
-  const log = canMeasure ? readPruneLogSummary(absRoot) : { entries: 0, lastAt: null };
+  const log = canMeasure ? readPruneLogSummary(absRoot, unread) : { entries: 0, lastAt: null };
   const breaches: StorageBreach[] = [];
   if (reports_files > maxReports) breaches.push("reports_files");
   if (verify_bytes > maxBytes) breaches.push("verify_bytes");
