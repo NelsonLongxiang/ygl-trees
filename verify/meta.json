@@ -160,7 +160,7 @@
     },
     {
       "path": "scripts/merge-check.mjs",
-      "sha256": "f09b9a2c4ab02f0703d2265eba0b1a7e11a6440770c267858c34314881d71afc",
+      "sha256": "661933c727766af63b3ab438285bbaccb173624c7ec187735123c42c36d08037",
       "role": "gate"
     },
     {
@@ -2099,6 +2099,14 @@
       "reason": "#96 G8 enforce SemVer arg, npm/tag version parity, digest binding, and atomic --record",
       "actor": "agy-neon",
       "at": "2026-12-17T02:11:17.685Z"
+    },
+    {
+      "path": "scripts/merge-check.mjs",
+      "old_sha256": "f09b9a2c4ab02f0703d2265eba0b1a7e11a6440770c267858c34314881d71afc",
+      "new_sha256": "661933c727766af63b3ab438285bbaccb173624c7ec187735123c42c36d08037",
+      "reason": "G9(#96): add strict CLI/ref validation (rc=2), --json and atomic --record receipt",
+      "actor": "agy-neon",
+      "at": "2026-12-17T02:40:44.154Z"
     },
     {
       "path": "scripts/commit-claims.mjs",
