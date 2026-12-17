@@ -175,7 +175,7 @@
     },
     {
       "path": "scripts/offline-gate.sh",
-      "sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
+      "sha256": "98809a325cc62423c2e1e819ef3270738255b4383a2b8e02cb1063b09b3ce5a2",
       "role": "gate"
     },
     {
@@ -2059,6 +2059,14 @@
       "reason": "W6.2 checks the drift ledger before the PG leg can pass",
       "actor": "612d91ad",
       "at": "2026-12-17T00:12:26.216Z"
+    },
+    {
+      "path": "scripts/offline-gate.sh",
+      "old_sha256": "f5bb41fb575c5b7c571c5ac0fcb49a136773183fb7594ee638b12e8e9eba7e2f",
+      "new_sha256": "98809a325cc62423c2e1e819ef3270738255b4383a2b8e02cb1063b09b3ce5a2",
+      "reason": "#96 G1 isolate test-phase HOME/USERPROFILE/TMPDIR to block host credential leakage",
+      "actor": "agy-neon",
+      "at": "2026-12-17T01:49:23.354Z"
     }
   ],
   "kind": "engine",
