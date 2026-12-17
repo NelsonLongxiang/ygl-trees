@@ -1,8 +1,34 @@
 ## 未发布
 
+## 0.132.0
+
+发布候选。以 `master` 的 `ec6309d2` 为切点，包含 `v0.131.0` 标签 `2e9fda7c` 之后的 83 个提交。npm 官方登记的上一版为 0.130.0，因此本候选也包含 `v0.130.0..v0.131.0` 的 52 个提交。升级涉及 schema v17 → v19，以及下述实例创建与清理行为变化。
+
 - **`verify prune` 保全证据，仅清理自检构建历史**（#474，Refs #259/#222，**行为变化**）：最终报告、归档侧车、归档 ZIP 以及归档和重放使用的留存快照不再进入删除计划；保留窗口只用于诊断 `reports.delete`（恒为 0）。`--apply` 只删除 `--repo` 验证器仓库 `work/results/` 中每个自检用例除最新一份外的 `selfcheck-<用例>--run_<id>.json`，并在删除前持久化整份清单、逐文件记录删除意图和结果。不带 `--repo` 时仍可运行，但零删除。#222 原先允许删除窗口外报告及归档的规则由本次保全范围取代；`verify list` 索引不再因 prune 改动。
-- **`verify instance create` 默认要求包已登记且未退役**（#440，Refs #205 S4 第一步；**行为变化**）：未登记 → rc1 `not_registered`、零写入；已退役 → rc2 `retired`。签名仍不要求（`--require-registered-pack` 才核）。新增 `--allow-unregistered` 显式放行未登记的包，输出带 `unregistered_allowed: true`，不放行已退役的包。原来直接绑未登记包的脚本（含对已有未登记实例重复 `create`）需要先 `verify pack register` 或带上该开关。`lease accept` 的默认不变。
-- **`verify instance patrol` 点名未登记的活跃实例**（#440）：结果多 `unregistered_active`（`not_registered`／`retired`），只报告，`--apply` 不据此改状态。
+- **`verify prune --check-budget` 量不全时判 FAIL**（#433，Refs #259，**行为变化**）：读不到的目录或文件不再被静默跳过。结果多出 `unreadable`（只在有读不到的路径时出现），结论为 `FAIL`；`--repo` 输出多 `unmeasured_members`。不存在的目录照旧按没有算。#471 进一步把符号链接形式的 `verify/`、`reports/`、`archives/` 入口判为未量测并 `FAIL`；#474 修复「日志文件路径被目录占用时先删了文件才失败」，现在先打开 prune 日志再删除。原先按读到的部分判绿的脚本会转红。
+- **`verify instance create` 默认要求包已登记且未退役**（#441，Refs #440/#205 S4；**行为变化**）：未登记 → rc1 `not_registered`、零写入；已退役 → rc2 `retired`。签名仍不要求（`--require-registered-pack` 才核）。新增 `--allow-unregistered` 显式放行未登记的包，输出带 `unregistered_allowed: true`，不放行已退役的包。原来直接绑未登记包的脚本（含对已有未登记实例重复 `create`）需要先 `verify pack register` 或带上该开关。`lease accept` 的默认不变。
+- **`verify instance patrol` 点名未登记的活跃实例**（#441，Refs #440）：结果多 `unregistered_active`（`not_registered`／`retired`），只报告，`--apply` 不据此改状态。
+- **`verify run --instance` 跑完自动回交、`verify instance runs` 查询历史**（#205 S2/S5，#416/#439/#459）：带 `--instance` 的运行在结束后自动回交；新增只读 `verify instance runs <id>|--all`，SQLite 也能答运行历史。舰队 M 准则新增只读聚合（#416）。MCP 的 `verify run` 现在遵守 `no_archive`（#470）；未归档运行可经 `verify report <run-id>` 读回并出现在 `verify list --unarchived`（#489）。
+- **PostgreSQL 数据面放行（W2）**（#176，#463/#464/#466/#468/#469）：`db export`（只读、`REPEATABLE READ` 快照，产物可在 SQLite 回放）、`db import <file.sql>`（只接受空目标，拒绝 `--fresh`）、`db init`（首次引导、幂等、保护非空目标）、`db snapshot`（同一只读事务内校验并导出独立 SQLite，按 SHA-256 发布，省略已登记机密并脱敏配置事件）；`db migrate pg` 之后归档 SQLite 源（持写保留到复制完成，回执带 `source_archived: true`；归档后新 CLI 打开工作区与已开连接的普通表写入均拒绝，离线只读客户端仍可用）。迁移与可刷新的 `db sync pg` 镜像是两条独立入口。
+- **PostgreSQL 命令覆盖继续扩大（W1/W4）**（#176）：只读面新增 `skill list/show`（#425）、`job list/show/logs`（#429）、`produce list/show`（#431）、`patrol list`／`patrol findings`（#452）、`node cond --due [--days N]`（#449）、`kb search`／`node search`／`skill match`（#458）、`agent brief`（#476）、`agent match`（#477）、`claim calibration`（#475）、`prediction audit`（#478）、`node eval`（#502）；写面新增 `task add --node`（#444）、`project rm`／`restore`（#453）、`produce section/spec/design` 与 `export`（#482）、`produce outline`（#484）、`produce report`（#485）、`skill add/import/rm/enable/disable/link` 与 `kb promote`（#500）、`research source fetch`／`evidence assess`（#501）、`research claim evaluate`（#480/#496）、`research source search`（#481）、`db bind-pg [--read-only]`（#448）、patrol 检查与处置（#504）。#479 修复 PG `node search` 的参数绑定错误并接受带标点的查询词。排名算法两端不同（PG `ts_rank_cd`／SQLite BM25），同分结果的顺序可能不同，已登记在漂移册。#491/#495 修复复制与导出时 SQLite 64 位整数被当成浮点的问题。
+- **PostgreSQL WebUI**（#176 W2-S6，#472/#488）：PG 模式下开放 `webui export`、React 仪表盘、数据 JSON、节点与工件详情、SSE，以及验证器报告／spec／归档／材料的读取。PG 模式下任务与验证器的 HTTP 写入返回 403。
+- **PG 腿验证链与漂移登记门**（#176 W3.1/W6.2，#505/#506/#513）：`db snapshot` 生成的快照副本上跑核心 corpus（47 例），`doctor.verify_on_pg` 改为实探针；七型 checker 在 PG 快照与原生 SQLite 上逐 VU 对比 verdict 与完整 witness；G7 的 PG 腿读取 `docs/pg-compat-drift.md`，登记行须编号唯一、双端行为与处置口径齐全、状态带出处，否则失败并点名行号。#503/#507 收口兼容边界文档并恢复护栏 ① 原始表述。#515 隔离 B8 测试子进程继承的会话与项目环境，并补记 W2-S5 的源工作区归档规则。
+- **发版门禁补齐（只影响维护流程，#96）**：G1 新增 `--record`／`--json` 回执（#424），并隔离 test 阶段的 `HOME`／`USERPROFILE`／`TMPDIR`，宿主凭据不泄入门禁（#509）；G2 新增逐文件补丁哈希回执与校验（#435）。G3 增加可审计回执（#443），强制非空字段及候选 `--commit` 绑定（#508），登记一条真实 MCP `agent brief` 往返（#473）；G4 合并提交只比较第一父、按提交去重、行号引用剥离但保留真实后缀文件名、改名计两条路径、`--allow-at` 按提交与路径豁免（#483/#486/#510）；G5 增加变异钉、原子回执与 `gate:g5` 入口（#445），只有测试确实失败才记变异击杀（#490）；G8 SemVer 守卫、版本／摘要绑定与原子回执（#511）；G9 CLI 校验、回执与 master 主干守卫（#512）；README 计数改为发版时写入（#447）。#493 支持单指标棘轮重锁；#497 矩阵用 `db stats` 探测两端；#451/#454 在浅克隆或长路径下显式 skip 并钉住 skip 条件。
+- **安装与启动诊断**（#432，Fixes #430）：`better-sqlite3` 的 `NODE_MODULE_VERSION` ABI 不匹配时，启动给出一句话的可执行提示（当前与编译 ABI、`npm rebuild better-sqlite3` 命令）；`doctor` 新增不依赖工作区数据库的 `native-abi` 检查。
+- **WebUI 与 watcher 稳定性**（#298/#202，#380/#403/#405/#426/#437）批量初始化验证器列表索引，记录 list-ready 两阶段耗时，并修复 macOS watcher 重排时丢失报告变更的问题。
+- **Rust 验证引擎**（#460/#461）：ISO 日期函数对非 ASCII 输入不再 panic；`predicate.where` 接受叶子形态（与 JS 冻结面一致）。已冻结 spec 字节不变。
+- **测试与文档（不改产品行为）**：#456/#457 重签 bundle 基线；#442 修三处真 PG 门夹具；#462/#467/#499 更新 #205 与 PG 覆盖口径文档；#465 补 charter 定位段；#487 补 SQLite 重开后的派生回执回归；#492 覆盖混合日志的 prune 计数；#498 在 PG 操作链上审计凭据不外泄。
+
+### 随本版交付的 v0.131.0 标签区间
+
+`v0.130.0` 标记的提交为 `1953a18c`。`v0.131.0` 标签区间包含 52 个提交，npm 官方登记无 0.131.0。
+
+- **验证器包登记与实例绑定**（#205 S4，#368/#376/#379/#390/#392；schema v17→v19）：新增 `verifier_packs` 登记表（schema 升到 v19），提供纯数据包 lint、摘要／签名校验、只读发现、`verify pack register`／`resolve`（带 `--expect-spec` 钉版）以及包绑定的实例创建；S2 运行回交时在事务内强制包钉。SQLite 工作区首次用本版打开时自动升级并写入迁移记录，仓内没有自动降级路径，升级前先备份；PG 镜像仍由运营者显式执行 `db upgrade`。
+- **验证器实例回交、巡检与迁移**（#205 S2/S3/S5，#365/#366/#402/#409/#413）：证据暂存与 PG 运行的原子回交、发布恢复；只读的生命周期巡检、配额审计、保留集规划；`verify instance list --kind`（含 legacy-repo 盘点）、`verify instance rebind`（legacy 实例原子改绑到已登记包，可在同一事务退役旧实例）、`verify instance cutover-check`（双跑一致性）。
+- **PostgreSQL 兼容第一批**（#176 W1，#381/#399/#400/#401/#406/#412/#417）：事务性 `node import`、`research query done`、`task` 生命周期与 `task stale`、`config list/get/set/reset`（含 #150 机密脱敏对齐）、只读 `node timeline`、`rel add/rm/list/prune` 双端对齐。各命令在 PG 模式下与 SQLite 行为对齐，`node import` 等写命令在 PG 下首次可用。
+- **`verify prune` 存储预算与快照**（#259 C1–C3/D3，#394/#407/#411）：新增只读 `verify prune --check-budget`；`--apply` 在删前删后记录存储快照到 `prune-log.jsonl`；`--no-archive` 两个方向都有回归钉住。0.132.0 的证据保全规则进一步收窄了清理范围。
+- **维护工具**（#386/#388/#391/#408/#414/#422/#423）冷启动棘轮按平台分基线，发布后复跑隔离各步骤环境，G4 增加参数校验及回执，G3 建立真调用登记，Windows 路径预检覆盖 Vitest 入口。链接工作树的 pre-push 清理 Git 环境变量，`readme:verify` 复用本轮单测计数。
+- **DSH 上下文接入**（#389，Refs #237）新增默认关闭的 agent/pre-step 接入和只读 SQLite 读取。
 
 ## 0.130.0
 
