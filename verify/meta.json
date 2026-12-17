@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "e40d4dea8dfc0fa58be61566ce5a074f0e5a55ea1dc779fc190813d511834486",
+      "sha256": "0abd635d31077ebafae4f83e4427075a3046bd3ad88f3d354633a882a2cbdb4c",
       "role": "gate"
     },
     {
@@ -2139,6 +2139,14 @@
       "reason": "#96 G2 rework (#514): require ISO 8601 recorded_at format in --verify",
       "actor": "agy-neon",
       "at": "2026-12-17T05:38:09.386Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "e40d4dea8dfc0fa58be61566ce5a074f0e5a55ea1dc779fc190813d511834486",
+      "new_sha256": "0abd635d31077ebafae4f83e4427075a3046bd3ad88f3d354633a882a2cbdb4c",
+      "reason": "#96 G7: add strict CLI/PG_IMAGE/PG_PORT validation (rc=2), pure --json and atomic --record ygl-g7-pg-gate/1 receipts with image_digest, and INT/TERM cleanup",
+      "actor": "agy-neon",
+      "at": "2026-12-17T13:18:05.462Z"
     }
   ],
   "kind": "engine",
