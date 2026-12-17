@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "722f7c5a9793a6505a2819e33c5f9cc4e80b0befa630fbaa6c90aa767e5ad4d8",
+      "sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
       "role": "gate"
     },
     {
@@ -2115,6 +2115,14 @@
       "reason": "#96 G4 rework (#510): diff merges against first parent only and prefer real tracked paths before stripping line anchors",
       "actor": "agy-neon",
       "at": "2026-12-17T03:08:01.529Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "722f7c5a9793a6505a2819e33c5f9cc4e80b0befa630fbaa6c90aa767e5ad4d8",
+      "new_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "reason": "#176 W6.1: isolate B8 Vitest child env from host YGL_SESSION/DSH_SESSION_ID/YGL_PROJECT/YGL_TREE via b8ChildEnv",
+      "actor": "agy-neon",
+      "at": "2026-12-17T04:26:35.196Z"
     }
   ],
   "kind": "engine",
