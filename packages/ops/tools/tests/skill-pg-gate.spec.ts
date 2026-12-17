@@ -10,12 +10,12 @@ const ROOT = resolve(__dirname, "../../../..");
 const bin = () => readFileSync(resolve(ROOT, "apps/cli/src/bin.ts"), "utf8");
 
 describe("#176 W1 skill PG gate contract", () => {
-  it("PG_SKILL allows list, show, match, link and the five write actions (keeping init/refs out)", () => {
+  it("PG_SKILL allows list, show, match, link, refs and the five write actions (keeping init out)", () => {
     const s = bin();
     const m = s.match(/const PG_SKILL = group === "skill" && \[([^\]]*)\]/);
     expect(m, "PG_SKILL predicate missing").toBeTruthy();
     const allowed = m![1].split(",").map((x) => x.trim().replace(/"/g, "")).filter(Boolean).sort();
-    expect(allowed).toEqual(["add", "disable", "enable", "import", "link", "list", "match", "rm", "show"]);
+    expect(allowed).toEqual(["add", "disable", "enable", "import", "link", "list", "match", "refs", "rm", "show"]);
   });
 
   it("PG_SKILL and kb promote are wired into PG_BUSINESS and bindPgWorkspace", () => {
@@ -25,10 +25,10 @@ describe("#176 W1 skill PG gate contract", () => {
     expect(s).toContain("PG_SKILL_WRITES.has(action || \"\")");
   });
 
-  it("the refusal text names the opened skill write actions and kb promote", () => {
+  it("the refusal text names the opened skill write actions, refs, and kb promote", () => {
     const s = bin();
     const line = s.split("\n").find((l) => l.includes("this command needs the SQLite workspace face;")) || "";
-    expect(line).toContain("skill add/import/list/show/match/rm/enable/disable/link");
+    expect(line).toContain("skill add/import/list/show/match/rm/enable/disable/link/refs");
     expect(line).toContain("kb add/list/show/search/link/import/rescope/promote");
   });
 
@@ -145,6 +145,14 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
       const sqMiss = await cap(() => skillRun(mkEnv(), "show", ["nope"], { flags: { json: true } } as any));
       expect(pgMiss.rc).toBe(sqMiss.rc); expect(pgMiss.rc).toBe(1); expect(pgMiss.out).toBe(sqMiss.out);
 
+      // skill refs <name> / skill refs show <skill> <path>：PG 面与 SQLite 面同 rc 同字节
+      for (const refsArgs of [["alpha"], ["show", "alpha", "guide.md"], ["show", "alpha", "missing.md"], ["nope"], ["show", "nope", "guide.md"]]) {
+        const pgRefs = await cap(() => skillRun(mkEnv("postgres://stub"), "refs", refsArgs, { flags: { json: true } } as any));
+        const sqRefs = await cap(() => skillRun(mkEnv(), "refs", refsArgs, { flags: { json: true } } as any));
+        expect(pgRefs.rc, refsArgs.join(" ")).toBe(sqRefs.rc);
+        expect(pgRefs.out, refsArgs.join(" ")).toBe(sqRefs.out);
+      }
+
       // 桩面收到的一定是 $n 形式（M2 类逃逸：占位符漏翻）
       expect(seen.length).toBeGreaterThan(0);
       expect(seen.some((q) => q.includes("$1"))).toBe(true);
@@ -192,6 +200,7 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
       const insertedEvents: Array<{ kind: string; entity: string; entityId: string; payload: string }> = [];
       const pgColumns: Record<string, string[]> = {
         skills: ["id", "name", "version", "description", "body", "tags", "origin", "enabled", "hits", "scope", "created", "updated", "ngram", "ngram_tsv"],
+        skill_refs: ["id", "skill_id", "path", "content"],
         events: ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"],
         relations: ["id", "src_type", "src_id", "dst_type", "dst_id", "rel", "weight", "created"],
         kb_notes: ["id", "title", "body", "tags", "scope"],
@@ -261,6 +270,12 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
       expect(skillPgPreflight("rm", [], {})).toContain("skill rm");
       expect(skillPgPreflight("enable", [], {})).toContain("skill enable");
       expect(skillPgPreflight("link", [], { ai: "unknown-ai" })).toContain("unknown AI agent");
+      expect(skillPgPreflight("refs", [], {})).toContain("usage: skill refs");
+      expect(skillPgPreflight("refs", ["add", "alpha"], {})).toContain("usage: skill refs add");
+      expect(skillPgPreflight("refs", ["show", "alpha"], {})).toContain("usage: skill refs show");
+      expect(skillPgPreflight("refs", ["alpha"], {})).toBeNull();
+      expect(skillPgPreflight("refs", ["show", "alpha", "g.md"], {})).toBeNull();
+      expect(skillPgPreflight("refs", ["add", "alpha", "g.md"], {})).toBeNull();
 
       // 1. skill add writes ngram, strips ngram/ngram_tsv from output, logs skill.upsert.
       const added = await cap(() => skillRun(mkEnv(), "add", [], { flags: { name: "pg-alpha", description: "pg skill", body: "body text", tags: "pg", json: true } }));
@@ -313,7 +328,19 @@ describe("#176 W1-S1 runtime equivalence on a PG-shaped face (kills M1/M3 escape
       expect(rmMiss.rc).toBe(1);
       expect(JSON.parse(rmMiss.out).error).toContain("skill not found: linked-sk");
 
-      // 6. skill link creates symlinks cleanly in PG mode without touching DB.
+      // 6. skill refs add writes + upserts via skillRefAdd on PG and rejects missing skills with exact domain error.
+      const refAdd = await cap(() => skillRun(mkEnv(), "refs", ["add", "pg-alpha", "guide.md"], { flags: { body: "v1 ref", json: true } }));
+      expect(refAdd.rc, refAdd.out).toBe(0);
+      expect(JSON.parse(refAdd.out)).toEqual({ skill: "pg-alpha", path: "guide.md" });
+      expect((sqlite.get("SELECT content FROM skill_refs WHERE path='guide.md'") as any)?.content).toBe("v1 ref");
+      const refUpd = await cap(() => skillRun(mkEnv(), "refs", ["add", "pg-alpha", "guide.md"], { flags: { body: "v2 ref", json: true } }));
+      expect(refUpd.rc, refUpd.out).toBe(0);
+      expect(sqlite.all("SELECT content FROM skill_refs WHERE path='guide.md'")).toEqual([{ content: "v2 ref" }]);
+      const refMiss = await cap(() => skillRun(mkEnv(), "refs", ["add", "missing-skill", "guide.md"], { flags: { body: "x", json: true } }));
+      expect(refMiss.rc).toBe(1);
+      expect(JSON.parse(refMiss.out).error).toContain("skill not found: missing-skill");
+
+      // 7. skill link creates symlinks cleanly in PG mode without touching DB.
       const linkTarget = join(dir, "linked-skills");
       const linkRes = await cap(() => skillRun(mkEnv(), "link", [], { flags: { ai: "custom", to: linkTarget, json: true } }));
       expect(linkRes.rc, linkRes.out).toBe(0);

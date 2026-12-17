@@ -527,3 +527,91 @@ describe("#93-1(b) 矩阵 PG 腿步骤清单钉（删 pg-stats 行 → 本测试
     expect(pgStatsLine).toContain("YGL_DB_URL: pgUrl"); // pg-stats 这一行必须带 PG env
 });
 });
+
+describe.skipIf(!HAS_BIN)("#176 S5: skill refs on PG and permanent SQLite boundaries", () => {
+  let s5Home = "";
+  beforeAll(() => { s5Home = mkdtempSync(join(tmpdir(), "ygl-b7-s5-")); });
+  afterAll(() => rmSync(s5Home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  it("skill refs enters PG path: usage errors rc2 before connect, missing session rc2, valid args masked rc1, zero SQLite", () => {
+    const badHome = join(s5Home, "refs-bad");
+    for (const argv of [
+      ["skill", "refs", "--json"],
+      ["skill", "refs", "add", "--json"],
+      ["skill", "refs", "add", "alpha", "--json"],
+      ["skill", "refs", "show", "--json"],
+      ["skill", "refs", "show", "alpha", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: badHome, YGL_DB_URL: PG, YGL_SESSION: "s5-refs", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      expect(JSON.parse(r.out).error).toContain("usage: skill refs");
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(badHome, "ygl-trees.db"))).toBe(false);
+
+    const noSessHome = join(s5Home, "refs-no-sess");
+    const rNoSess = run(["skill", "refs", "alpha", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    const connHome = join(s5Home, "refs-conn");
+    for (const argv of [
+      ["skill", "refs", "alpha", "--json"],
+      ["skill", "refs", "show", "alpha", "guide.md", "--json"],
+      ["skill", "refs", "add", "alpha", "guide.md", "--body", "hi", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "s5-refs", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(1);
+      expect(JSON.parse(r.out).error).not.toContain("needs the SQLite workspace face");
+      expect(r.raw).not.toContain("secret");
+    }
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
+  });
+
+  it("all documented W1 permanent SQLite boundary commands stay refused rc2 with actionable next-step guidance and zero SQLite", () => {
+    const boundaryHome = join(s5Home, "perm-boundaries");
+    const permanentBoundaryCases: Array<{ argv: string[]; expectAlt: RegExp }> = [
+      { argv: ["skill", "init", "demo", "--json"], expectAlt: /skill add\/import on PG/ },
+      { argv: ["agent", "ask", "what is next", "--json"], expectAlt: /agent brief\/log\/metrics\/match on PG/ },
+      { argv: ["plugin", "list", "--json"], expectAlt: /~\/\.ygl-trees\/plugins/ },
+      { argv: ["plugin", "init", "demo", "--json"], expectAlt: /~\/\.ygl-trees\/plugins/ },
+      { argv: ["project", "sync", "demo", "--json"], expectAlt: /db migrate pg\/snapshot\/export on PG/ },
+      { argv: ["db", "sql", "SELECT 1", "--json"], expectAlt: /PG db ops \(stats\/path\/upgrade\/bind-pg\/export\/import\/init\/snapshot\)/ },
+      { argv: ["db", "reset", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "export-markdown", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "obsidian", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "time-travel", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "timeline", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "dups", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "unlock", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "workspace", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["db", "unarchive", "--json"], expectAlt: /PG db ops/ },
+      { argv: ["verify", "submit", "--json"], expectAlt: /db snapshot -> verify run\/self-check or verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "prepare", "m1", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "list", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "report", "r1", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "archive", "r1", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "trace", "s1", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "graduate", "s1", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["verify", "prune", "--json"], expectAlt: /verify instance\/lease\/pack on PG/ },
+      { argv: ["job", "tick", "--json"], expectAlt: /external scheduler \/ PG job list\/show\/logs/ },
+    ];
+    for (const { argv, expectAlt } of permanentBoundaryCases) {
+      const r = run(argv, { YGL_HOME: boundaryHome, YGL_DB_URL: PG, YGL_SESSION: "s5-boundary", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      const err: string = JSON.parse(r.out).error;
+      expect(err, argv.join(" ")).toContain("PG mode");
+      expect(err, argv.join(" ")).toContain("unset YGL_DB_URL to run on local SQLite");
+      expect(err, argv.join(" ")).toMatch(expectAlt);
+      expect(err, argv.join(" ")).toContain("patrol list/findings/add/rm/run/ack/fp/fix");
+      expect(err, argv.join(" ")).toContain("library list/show");
+      expect(err, argv.join(" ")).toContain("skill add/import/list/show/match/rm/enable/disable/link/refs");
+      expect(err, argv.join(" ")).toContain("ingest");
+      expect(r.raw, argv.join(" ")).not.toContain("secret");
+    }
+    expect(existsSync(join(boundaryHome, "ygl-trees.db"))).toBe(false);
+  });
+});

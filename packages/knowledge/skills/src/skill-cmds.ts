@@ -29,6 +29,10 @@ export function skillPgPreflight(action: string, rest: string[], flags: Record<s
       return rest[0] ? null : "missing skill name";
     case "match":
       return rest.join(" ") ? null : "missing query";
+    case "refs":
+      if (rest[0] === "add") return rest[1] && rest[2] ? null : "usage: skill refs add <skill> <path> [--body|-f]";
+      if (rest[0] === "show") return rest[1] && rest[2] ? null : "usage: skill refs show <skill> <path>";
+      return rest[0] ? null : "usage: skill refs <name> | skill refs add <skill> <path> | skill refs show <skill> <path>";
     case "link": {
       const aiName = String(flags.ai || "").toLowerCase();
       if (!flags.to && aiName && aiName !== "custom" && !KNOWN_LINK_AGENTS.has(aiName)) {
@@ -120,77 +124,66 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     case "refs":
     case "references": {
       const sub = rest[0];
+      const pgErr = (e: any): number => {
+        bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError || e?.rc === 2 ? e.message : pgFailure()) : e?.message || String(e));
+        return typeof e?.rc === "number" ? e.rc : 1;
+      };
       if (sub === "add") {
-        const skillName = rest[1];
-        if (!skillName) {
-          bad(ctx, "usage: skill refs add <skill> <path> [--body|-f]");
-          return 2;
+        const skillName = rest[1], p = rest[2];
+        if (!skillName || !p) { bad(ctx, "usage: skill refs add <skill> <path> [--body|-f]"); return 2; }
+        let content = "";
+        if (args.flags.body) content = String(args.flags.body);
+        else if (args.flags.f) {
+          try { content = fs.readFileSync(String(args.flags.f), "utf8"); }
+          catch (e: any) { bad(ctx, e?.message || String(e)); return 1; }
         }
-        const p = rest[2];
-        if (!p) {
-          bad(ctx, "usage: skill refs add <skill> <path> [--body|-f]");
-          return 2;
-        }
-        const content = args.flags.body
-          ? String(args.flags.body)
-          : args.flags.f
-          ? fs.readFileSync(String(args.flags.f), "utf8")
-          : "";
-        return sqliteOrm(env)
+        return workspaceOrm(env)
           .then((ds) => writes_skillRefAdd(ds, skillName, p, content))
-          .then((): number => {
-            ack(ctx, { skill: skillName, path: p }, `ref saved: ${skillName}/${p}`);
-            return 0;
-          })
-          .catch((e: any): number => {
-            bad(ctx, e?.message || String(e));
-            return 1;
-          });
+          .then((): number => { ack(ctx, { skill: skillName, path: p }, `ref saved: ${skillName}/${p}`); return 0; })
+          .catch(pgErr);
       }
       if (sub === "show") {
-        if (!rest[1] || !rest[2]) {
-          bad(ctx, "usage: skill refs show <skill> <path>");
-          return 2;
+        if (!rest[1] || !rest[2]) { bad(ctx, "usage: skill refs show <skill> <path>"); return 2; }
+        const renderShow = (r: any): number => {
+          if (ctx.json) { emitJson(ctx, { skill: rest[1], path: rest[2], content: r?.content ?? null }, 2); return 0; }
+          out(ctx, r ? r.content : paint(C.red, "  ref not found", ctx.color));
+          return 0;
+        };
+        if (env.pgUrl) {
+          return env.asyncStore.skillGet(rest[1]).then(async (skill) => {
+            if (!skill) { bad(ctx, `skill not found: ${rest[1]}`); return 1; }
+            return renderShow(await env.asyncStore.queryOne("SELECT content FROM skill_refs WHERE skill_id=? AND path=?", [(skill as any).id, rest[2]]));
+          }).catch(pgErr);
         }
         const skill = store.skillGet(rest[1]);
-        if (!skill) {
-          bad(ctx, `skill not found: ${rest[1]}`);
-          return 1;
-        }
-        const r = store.db.get("SELECT content FROM skill_refs WHERE skill_id=? AND path=?", [(skill as any).id, rest[2]]);
-        if (ctx.json) {
-          emitJson(ctx, { skill: rest[1], path: rest[2], content: r?.content ?? null }, 2);
-          return 0;
-        }
-        out(ctx, r ? r.content : paint(C.red, "  ref not found", ctx.color));
-        return 0;
+        if (!skill) { bad(ctx, `skill not found: ${rest[1]}`); return 1; }
+        return renderShow(store.db.get("SELECT content FROM skill_refs WHERE skill_id=? AND path=?", [(skill as any).id, rest[2]]));
       }
       // bare `skill refs <name>`: list references (L3 progressive disclosure)
       const skillName = rest[0];
-      if (!skillName) {
-        bad(ctx, "usage: skill refs <name> | skill refs add <skill> <path> | skill refs show <skill> <path>");
-        return 2;
+      if (!skillName) { bad(ctx, "usage: skill refs <name> | skill refs add <skill> <path> | skill refs show <skill> <path>"); return 2; }
+      const renderList = (refs: any[]): number => {
+        if (ctx.json) { emitJson(ctx, refs, 2); return 0; }
+        head(ctx, `Skill: ${skillName}`);
+        if (!refs.length) {
+          out(ctx, paint(C.dim, "  (no references — add with: skill refs add <name> <path> --body ...)", ctx.color));
+          return 0;
+        }
+        for (const r of refs) {
+          out(ctx, `  ${r.path}`);
+          if (r.body) out(ctx, paint(C.dim, `    ${String(r.body).slice(0, 80)}`, ctx.color));
+        }
+        return 0;
+      };
+      if (env.pgUrl) {
+        return env.asyncStore.skillGet(skillName).then(async (sk) => {
+          if (!sk) { bad(ctx, `skill not found: ${skillName}`); return 1; }
+          return renderList(await env.asyncStore.query("SELECT id,skill_id,path,content FROM skill_refs WHERE skill_id=? ORDER BY path", [(sk as any).id]));
+        }).catch(pgErr);
       }
       const sk = store.skillGet(skillName);
-      if (!sk) {
-        bad(ctx, `skill not found: ${skillName}`);
-        return 1;
-      }
-      const refs = env.db.all("SELECT * FROM skill_refs WHERE skill_id=? ORDER BY path", [(sk as any).id]) as any[];
-      if (ctx.json) {
-        emitJson(ctx, refs, 2);
-        return 0;
-      }
-      head(ctx, `Skill: ${skillName}`);
-      if (!refs.length) {
-        out(ctx, paint(C.dim, "  (no references — add with: skill refs add <name> <path> --body ...)", ctx.color));
-        return 0;
-      }
-      for (const r of refs) {
-        out(ctx, `  ${r.path}`);
-        if (r.body) out(ctx, paint(C.dim, `    ${String(r.body).slice(0, 80)}`, ctx.color));
-      }
-      return 0;
+      if (!sk) { bad(ctx, `skill not found: ${skillName}`); return 1; }
+      return renderList(env.db.all("SELECT * FROM skill_refs WHERE skill_id=? ORDER BY path", [(sk as any).id]) as any[]);
     }
     case "add": {
       const n = args.flags.name ? String(args.flags.name) : "";
@@ -351,48 +344,31 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     }
     case "show": {
       if (!need(name || "", "skill name")) return 2;
+      const renderSkill = (s: any, refs: any[]): number => {
+        if (ctx.json) { emitJson(ctx, { ...s, refs }, 2); return 0; }
+        head(ctx, `SKILL ${s.name}  v${s.version}`);
+        show(ctx, { id: s.id, enabled: s.enabled, tags: s.tags || "-", origin: s.origin || "-", hits: s.hits, support_refs: JSON.stringify(s.support_refs || []) });
+        out(ctx, paint(C.bold, "\n  [L1] description — what + when to trigger", ctx.color));
+        out(ctx, wrap(s.description || "(empty)"));
+        out(ctx, paint(C.bold, "\n  [L2] body — loaded when activated", ctx.color));
+        out(ctx, wrap(s.body || "(empty)"));
+        if (refs.length) {
+          out(ctx, paint(C.bold, "\n  [L3] references — load on demand", ctx.color));
+          table(ctx, refs, ["path", "size"], ["path", "size"]);
+          out(ctx, paint(C.dim, `  hint: ygl-trees skill refs show ${s.name} <path>`, ctx.color));
+        }
+        return 0;
+      };
       // #176 W1-S1: PG 只读面——get + refs 走 asyncStore（含 support_refs，与 SQLite 同形）
       if (env.pgUrl) {
         return env.asyncStore.skillGet(name).then(async (s) => {
           if (!s) { bad(ctx, `skill not found: ${name}`); return 1; }
-          const refs = await env.asyncStore.skillRefs(s.id);
-          if (ctx.json) { emitJson(ctx, { ...s, refs }, 2); return 0; }
-          head(ctx, `SKILL ${s.name}  v${s.version}`);
-          show(ctx, { id: s.id, enabled: s.enabled, tags: s.tags || "-", origin: s.origin || "-", hits: s.hits, support_refs: JSON.stringify(s.support_refs || []) });
-          out(ctx, paint(C.bold, "\n  [L1] description — what + when to trigger", ctx.color));
-          out(ctx, wrap(s.description || "(empty)"));
-          out(ctx, paint(C.bold, "\n  [L2] body — loaded when activated", ctx.color));
-          out(ctx, wrap(s.body || "(empty)"));
-          if (refs.length) {
-            out(ctx, paint(C.bold, "\n  [L3] references — load on demand", ctx.color));
-            table(ctx, refs, ["path", "size"], ["path", "size"]);
-            out(ctx, paint(C.dim, `  hint: ygl-trees skill refs show ${s.name} <path>`, ctx.color));
-          }
-          return 0;
+          return renderSkill(s, await env.asyncStore.skillRefs(s.id));
         }).catch((e: any) => { bad(ctx, e instanceof PgCapabilityError ? e.message : pgFailure()); return 1; });
       }
       const s = store.skillGet(name);
-      if (!s) {
-        bad(ctx, `skill not found: ${name}`);
-        return 1;
-      }
-      const refs = store.skillRefs(s.id);
-      if (ctx.json) {
-        emitJson(ctx, { ...s, refs }, 2);
-        return 0;
-      }
-      head(ctx, `SKILL ${s.name}  v${s.version}`);
-      show(ctx, { id: s.id, enabled: s.enabled, tags: s.tags || "-", origin: s.origin || "-", hits: s.hits, support_refs: JSON.stringify(s.support_refs || []) });
-      out(ctx, paint(C.bold, "\n  [L1] description — what + when to trigger", ctx.color));
-      out(ctx, wrap(s.description || "(empty)"));
-      out(ctx, paint(C.bold, "\n  [L2] body — loaded when activated", ctx.color));
-      out(ctx, wrap(s.body || "(empty)"));
-      if (refs.length) {
-        out(ctx, paint(C.bold, "\n  [L3] references — load on demand", ctx.color));
-        table(ctx, refs, ["path", "size"], ["path", "size"]);
-        out(ctx, paint(C.dim, `  hint: ygl-trees skill refs show ${s.name} <path>`, ctx.color));
-      }
-      return 0;
+      if (!s) { bad(ctx, `skill not found: ${name}`); return 1; }
+      return renderSkill(s, store.skillRefs(s.id));
     }
     case "match": {
       const q = rest.join(" ");
