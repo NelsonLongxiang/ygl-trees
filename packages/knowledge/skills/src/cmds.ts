@@ -171,7 +171,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       if (!rest[0] || !rest[1]) { bad(ctx, "usage: kb supersede <old> <new> [--reason \"...\"]"); return 2; }
       return workspaceOrm(env)
         .then((ds) => writes_kbSupersede(ds, rest[0], rest[1], String(args.flags.reason || "")))
-        .then((r): number => { ack(ctx, r.row, `${r.dup ? "already superseded" : "superseded"}: ${r.row.old} → ${r.row.new}  (${clip(String(r.row.old_title), 30)} → ${clip(String(r.row.new_title), 30)})`); return 0; })
+        .then((r): number => { ack(ctx, { ...r.row, ...(r.dup ? { duplicate: true } : {}) }, `${r.dup ? "already superseded" : "superseded"}: ${r.row.old} → ${r.row.new}  (${clip(String(r.row.old_title), 30)} → ${clip(String(r.row.new_title), 30)})`); return 0; })
         .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     case "unsupersede": {
@@ -186,7 +186,7 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
       if (!rest[0] || !args.flags.reason) { bad(ctx, "usage: kb deprecate <id> --reason \"...\"  (retire a note that has no replacement; use kb supersede when one exists)"); return 2; }
       return workspaceOrm(env)
         .then((ds) => writes_kbDeprecate(ds, rest[0], String(args.flags.reason)))
-        .then((r): number => { ack(ctx, r.row, `${r.dup ? "already deprecated" : "deprecated"}: ${r.row.id}  ${clip(String(r.row.title), 40)}`); return 0; })
+        .then((r): number => { ack(ctx, { ...r.row, ...(r.dup ? { duplicate: true } : {}) }, `${r.dup ? "already deprecated" : "deprecated"}: ${r.row.id}  ${clip(String(r.row.title), 40)}`); return 0; })
         .catch((e: any): number => { bad(ctx, e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e)); return typeof e?.rc === "number" ? e.rc : 1; });
     }
     case "undeprecate": {

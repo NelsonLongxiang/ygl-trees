@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DB } from "../../../core/database/src/db";
 import { pgTargetHash } from "../../../core/database/src/pg-workspace";
+import { Store } from "../../../research/pipeline/src/reads";
 import { AsyncResearchStore } from "../../../research/pipeline/src/async-store";
 import {
   kbRemove,
@@ -97,10 +98,11 @@ function makeFakePgDs(db: DB, url = FAKE_PG_URL) {
 
 function makeFakePgAsyncStore(db: DB): AsyncResearchStore {
   const store = new AsyncResearchStore(FAKE_PG_URL);
+  const norm = (sql: string) => sql.replace(/COLLATE "C"/g, "COLLATE BINARY");
   (store as any).adb = {
     dialect: "pg",
-    async get(sql: string, params: unknown[] = []) { return db.get(sql, params); },
-    async all(sql: string, params: unknown[] = []) { return db.all(sql, params); },
+    async get(sql: string, params: unknown[] = []) { return db.get(norm(sql), params); },
+    async all(sql: string, params: unknown[] = []) { return db.all(norm(sql), params); },
     async close() {},
   };
   return store;
@@ -237,6 +239,77 @@ describe("#176 W1: kb lifecycle writes & retired projections on PG (offline)", (
     delete process.env.YGL_SESSION;
     await expect(kbRemove(ds, "n2")).rejects.toBeInstanceOf(PgWriteError);
     await expect(kbDeprecate(ds, "n2", "x")).rejects.toBeInstanceOf(PgWriteError);
+  });
+
+  it("emits duplicate:true in CLI JSON for repeated supersede/deprecate, matches SQLite vs PG conflict rc/error without mutating relations, and ties kb list --all by id", async () => {
+    const { ds } = makeFakePgDs(db);
+    const asyncStore = makeFakePgAsyncStore(db);
+    const runCmd = async (action: string, rest: string[], flags: Record<string, any> = {}) => {
+      const emitted: any[] = [];
+      const errors: string[] = [];
+      const env: any = {
+        ctx: {
+          json: true,
+          color: false,
+          emitJson: (obj: any) => emitted.push(obj),
+          failJson: (msg: string) => errors.push(msg),
+          out: () => {},
+          err: () => {},
+        },
+        pgUrl: FAKE_PG_URL,
+        asyncStore,
+        orm: { getOrm: async () => ds, getPgOrm: async () => ds },
+      };
+      const rc = await kbCmdsRun(env, action, rest, { flags });
+      return { rc, json: emitted.at(-1), error: errors.at(-1) };
+    };
+
+    // 1) Idempotent supersede/deprecate JSON receipts include duplicate:true on repeat only.
+    const s1 = await runCmd("supersede", ["n1", "n2"], { reason: "v2" });
+    expect(s1.rc).toBe(0);
+    expect(s1.json).toMatchObject({ old: "n1", new: "n2", reason: "v2" });
+    expect(s1.json.duplicate).toBeUndefined();
+    const s2 = await runCmd("supersede", ["n1", "n2"], { reason: "v2" });
+    expect(s2.rc).toBe(0);
+    expect(s2.json).toMatchObject({ old: "n1", new: "n2", reason: "v2", duplicate: true });
+
+    const d1 = await runCmd("deprecate", ["n3"], { reason: "obsolete" });
+    expect(d1.rc).toBe(0);
+    expect(d1.json).toMatchObject({ id: "n3", reason: "obsolete" });
+    expect(d1.json.duplicate).toBeUndefined();
+    const d2 = await runCmd("deprecate", ["n3"], { reason: "obsolete" });
+    expect(d2.rc).toBe(0);
+    expect(d2.json).toMatchObject({ id: "n3", reason: "obsolete", duplicate: true });
+
+    // 2) Guard conflicts return identical rc=2 and error message and leave relations untouched.
+    const relSnapshot = () => db.all("SELECT id,src_type,src_id,dst_type,dst_id,rel FROM relations ORDER BY id");
+    const beforeRels = relSnapshot();
+    const selfErr = await runCmd("supersede", ["n1", "n1"]);
+    const scopeErr = await runCmd("supersede", ["n1", "n_other_scope"]);
+    const projErr = await runCmd("supersede", ["n1", "n_other_proj"]);
+    const secondErr = await runCmd("supersede", ["n1", "n3"]);
+    const cycleErr = await runCmd("supersede", ["n2", "n1"]);
+    expect(selfErr).toMatchObject({ rc: 2, error: expect.stringContaining("cannot supersede itself") });
+    expect(scopeErr).toMatchObject({ rc: 2, error: expect.stringContaining("crosses scopes") });
+    expect(projErr).toMatchObject({ rc: 2, error: expect.stringContaining("crosses projects") });
+    expect(secondErr).toMatchObject({ rc: 2, error: expect.stringContaining("already has a superseded-by") });
+    expect(cycleErr).toMatchObject({ rc: 2, error: expect.stringContaining("close a cycle") });
+    expect(relSnapshot()).toEqual(beforeRels);
+
+    // 3) Same reuse & same updated retired notes use identical id ASC tie-breaker on SQLite and PG.
+    const sameTs = "2026-12-17T10:00:00.000Z";
+    for (const [id, title] of [["k_c", "tie-c"], ["k_a", "tie-a"], ["k_b", "tie-b"]] as const) {
+      db.run(
+        "INSERT INTO kb_notes(id,title,body,source_url,origin,tags,confidence,reuse,content_hash,scope,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        [id, title, "body", "", "", "", "B", 0, `h_${id}`, "dept:tie", sameTs, sameTs]
+      );
+    }
+    await kbDeprecate(ds, "k_c", "r-c");
+    await kbSupersede(ds, "k_b", "k_a", "r-b");
+    const sqliteIds = new Store(db).kbList("dept:tie", true).map((r) => r.id);
+    const pgIds = (await asyncStore.kbList("dept:tie", true)).map((r) => r.id);
+    expect(sqliteIds).toEqual(["k_a", "k_b", "k_c"]);
+    expect(pgIds).toEqual(sqliteIds);
   });
 });
 

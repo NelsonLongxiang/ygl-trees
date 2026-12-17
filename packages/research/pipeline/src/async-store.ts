@@ -58,7 +58,8 @@ export class AsyncResearchStore {
   }
 
   async kbList(scope?: string, includeRetired = false): Promise<Row[]> {
-    const rows = (await this.adb.all("SELECT id,title,tags,confidence,reuse,updated" + (scope === undefined ? "" : ",scope") + " FROM kb_notes" + (scope === undefined ? "" : " WHERE scope=?") + " ORDER BY reuse DESC, updated DESC", scope === undefined ? [] : [scope])) as Row[];
+    const idOrder = this.adb.dialect === "pg" ? 'id COLLATE "C" ASC' : "id ASC";
+    const rows = (await this.adb.all("SELECT id,title,tags,confidence,reuse,updated" + (scope === undefined ? "" : ",scope") + " FROM kb_notes" + (scope === undefined ? "" : " WHERE scope=?") + ` ORDER BY reuse DESC, updated DESC, ${idOrder}`, scope === undefined ? [] : [scope])) as Row[];
     const retired = await this.kbRetired();
     if (!retired.size) return rows;
     return includeRetired ? rows.map((r) => this.markRetiredRow(r, retired)) : rows.filter((r) => !retired.has(String(r.id)));
