@@ -542,6 +542,10 @@ export async function main(argv: string[]): Promise<number> {
     const { runProjectSync, createWorkspaceOrm } = await import("./domain-barrel");
     return runProjectSync(ctx, args, file => createWorkspaceOrm({ dialect: "sqlite", file }));
   }
+  if (group === "research" && action === "claim" && args._[2] === "search") {
+    bad(ctx, "Claim full-text search is unavailable on both SQLite and PostgreSQL. Use research claim list or show.");
+    return 2;
+  }
   const home = str(args, "home", HOME);
   // verify 组（r15 P1-1）：`--db` 是业务库快照，不是工作区库——把它当工作区库会让
   // `verify run/prepare` 就地给业务库跑 ygl schema 迁移（实测灌入 57 张表、user_version 0→12），
