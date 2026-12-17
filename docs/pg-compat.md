@@ -142,6 +142,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `skill add/import/rm/enable/disable/link` 与 `kb promote` 在 PG 上可用（#176 W1）：`skill add`/`import` 经 `skillUpsertIn` 在单事务内校验会话、`backend_binding` 与 `skills.ngram_tsv` 生成列，写入 `skills`（含 `ngram` 触发 `ngram_tsv` 自动生成）与 `skill.upsert` 事件，读回时去掉 `ngram`/`ngram_tsv` 与 SQLite 输出同形；`skill rm` 同事务清理 `promoted-with` 关系与技能行；`skill enable`/`disable` 更新启用状态；`skill link` 仅建立本地目录符号链接，不写库；`kb promote` 复用同一 `skillUpsertIn` 写服务，在单事务内完成准入/退役校验、继承笔记 `scope`、重写 `promoted-with` 支撑快照并记录 `kb.promote` 事件。`skill init` 与 `skill refs` 仍返回 rc2。真 PG 对照见 [B8 skill 测试](../packages/ops/tools/tests/b8-pg-skill.spec.ts)。
 
+`kb rm`/`remove`、`kb supersede`/`unsupersede` 与 `kb deprecate`/`undeprecate` 在 PG 上可用（#176 W1）：共用 TypeORM 事务写服务，入库前校验会话、`backend_binding` 与目标表列；`kb rm` 同事务删除 `kb_links` 与 `kb_notes` 并写 `kb.rm` 事件（跳过仅 SQLite 的 `kb_fts`）；`kb supersede`/`unsupersede`/`deprecate`/`undeprecate` 取事务级咨询锁 `pg_advisory_xact_lock(hashtext('ygl:kb-retire'))`，以 `ON CONFLICT(src_type, src_id, dst_type, dst_id, rel) DO NOTHING` 保证幂等，完整复用自替、跨 scope、跨项目、单替代与环路守卫（违规返 rc2）；`kb list` 在 PG 上默认隐藏退役笔记、`--all` 标示退役状态，`kb show` 返回 `superseded_by`/`deprecated`/`deprecated_reason`/`supersedes` 及关联链接，与 SQLite 同形。`kb ingest` 仍返回 rc2。真 PG 对照见 [B8 kb loop 测试](../packages/ops/tools/tests/b8-pg-kb-loop.spec.ts)。
+
 检索范围以官方迁移为准：sources/evidence 有 ngram + GENERATED ALWAYS ngram_tsv + GIN，输入与基表/events 同事务。**W4.2：claims 全文检索不在 #176 范围内。** 两端均在打开工作区前以 rc2 拒绝 `research claim search`，并提示使用 `research claim list` 或 `research claim show`。PG doctor 的 `claims_fulltext` 为 `skip`。绑定的 PG 工作区通过 `verify_on_pg` 实际物化 SQLite 快照并检查完整性。PG 发布门执行 `db snapshot`，再将快照逐例复制后运行核心 corpus。`verify --db postgres://…` 继续拒绝。
 
 ### 断言授权键（schema v16）

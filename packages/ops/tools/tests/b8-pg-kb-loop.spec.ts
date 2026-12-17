@@ -86,4 +86,65 @@ describe.skipIf(!adminUrl)("B8 batch 3 D knowledge CLI (official migration)", ()
     try{expect(cli(["kb","link",b,a,"--rel","rollback","--json"]).rc).toBe(1);expect((await client.query("SELECT from_id FROM kb_links WHERE from_id=$1 AND to_id=$2 AND rel='rollback'",[b,a])).rows).toEqual([]);}
     finally{await client.query("DROP TRIGGER b8_kblink_abort ON events");await client.query("DROP FUNCTION b8_kblink_abort()");}
   });
+  it("kb supersede/unsupersede, deprecate/undeprecate, rm and PG kb list/show retired parity + rollback",async()=>{
+    const n1=json(cli(["kb","add","--title","retire-old","--body","old guidance","--scope","dept:eng","--json"])).id;
+    const n2=json(cli(["kb","add","--title","retire-new","--body","new guidance","--scope","dept:eng","--json"])).id;
+    const n3=json(cli(["kb","add","--title","retire-third","--body","third guidance","--scope","dept:eng","--json"])).id;
+    const nOther=json(cli(["kb","add","--title","retire-other-scope","--body","other scope","--scope","dept:ops","--json"])).id;
+
+    // Guards (rc=2): self, cross-scope
+    expect(cli(["kb","supersede",n1,n1,"--json"]).rc).toBe(2);
+    expect(cli(["kb","supersede",n1,nOther,"--json"]).rc).toBe(2);
+
+    // Supersede + idempotent duplicate
+    expect(json(cli(["kb","supersede",n1,n2,"--reason","v2","--json"]))).toMatchObject({old:n1,new:n2,reason:"v2"});
+    expect(json(cli(["kb","supersede",n1,n2,"--reason","v2","--json"]))).toMatchObject({old:n1,new:n2,duplicate:true});
+    expect((await client.query("SELECT id FROM events WHERE kind='kb.supersede' AND entity_id=$1",[n1])).rows).toHaveLength(1);
+
+    // Second replacement & cycle guards (rc=2)
+    expect(cli(["kb","supersede",n1,n3,"--json"]).rc).toBe(2);
+    expect(cli(["kb","supersede",n2,n1,"--json"]).rc).toBe(2);
+
+    // PG kb list hides retired by default; --all shows retired; kb show surfaces superseded_by/supersedes
+    const liveList=json(cli(["kb","list","--scope","dept:eng","--json"])) as any[];
+    expect(liveList.map(r=>r.id)).not.toContain(n1);
+    expect(liveList.map(r=>r.id)).toContain(n2);
+    const allList=json(cli(["kb","list","--scope","dept:eng","--all","--json"])) as any[];
+    expect(allList.find(r=>r.id===n1)).toMatchObject({id:n1,superseded_by:n2});
+    expect(json(cli(["kb","show",n1,"--json"]))).toMatchObject({id:n1,superseded_by:n2});
+    expect(json(cli(["kb","show",n2,"--json"]))).toMatchObject({id:n2,supersedes:[n1]});
+
+    // Unsupersede + repeat rc=1
+    expect(json(cli(["kb","unsupersede",n1,"--json"]))).toMatchObject({id:n1,was:[n2]});
+    expect(cli(["kb","unsupersede",n1,"--json"]).rc).toBe(1);
+
+    // Deprecate + idempotent duplicate + list/show + undeprecate
+    expect(json(cli(["kb","deprecate",n3,"--reason","obsolete","--json"]))).toMatchObject({id:n3,reason:"obsolete"});
+    expect(json(cli(["kb","deprecate",n3,"--reason","obsolete","--json"]))).toMatchObject({id:n3,duplicate:true});
+    expect(json(cli(["kb","show",n3,"--json"]))).toMatchObject({id:n3,deprecated:true,deprecated_reason:"obsolete"});
+    expect((json(cli(["kb","list","--scope","dept:eng","--json"])) as any[]).map(r=>r.id)).not.toContain(n3);
+    expect((json(cli(["kb","list","--scope","dept:eng","--all","--json"])) as any[]).find(r=>r.id===n3)).toMatchObject({id:n3,deprecated:true,deprecated_reason:"obsolete"});
+    expect(json(cli(["kb","undeprecate",n3,"--json"]))).toMatchObject({id:n3});
+    expect(cli(["kb","undeprecate",n3,"--json"]).rc).toBe(1);
+
+    // Rollback on event failure for kb.rm preserves note and links
+    json(cli(["kb","link",n1,n2,"--rel","related","--json"]));
+    await client.query("CREATE FUNCTION b8_kbrm_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='kb.rm' THEN RAISE EXCEPTION 'fixture rm'; END IF; RETURN NEW; END $$");
+    await client.query("CREATE TRIGGER b8_kbrm_abort BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION b8_kbrm_abort()");
+    try{
+      expect(cli(["kb","rm",n1,"--json"]).rc).toBe(1);
+      expect((await client.query("SELECT id FROM kb_notes WHERE id=$1",[n1])).rows).toHaveLength(1);
+      expect((await client.query("SELECT from_id FROM kb_links WHERE from_id=$1 AND to_id=$2",[n1,n2])).rows).toHaveLength(1);
+    }finally{
+      await client.query("DROP TRIGGER b8_kbrm_abort ON events");
+      await client.query("DROP FUNCTION b8_kbrm_abort()");
+    }
+
+    // kb rm deletes note + links + records kb.rm event
+    expect(cli(["kb","rm",n1,"--json"]).rc).toBe(0);
+    expect((await client.query("SELECT id FROM kb_notes WHERE id=$1",[n1])).rows).toEqual([]);
+    expect((await client.query("SELECT from_id FROM kb_links WHERE from_id=$1 OR to_id=$1",[n1])).rows).toEqual([]);
+    expect((await client.query("SELECT id FROM events WHERE kind='kb.rm' AND entity_id=$1",[n1])).rows).toHaveLength(1);
+    expect(cli(["kb","remove",n1,"--json"]).rc).toBe(1);
+  });
 });
