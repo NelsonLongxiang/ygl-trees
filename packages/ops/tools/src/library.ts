@@ -10,6 +10,7 @@ import { readListIndex, prepareListIndex } from "./verify-list-index";
 import { strictIsoTimestamp, AsOfError } from "./as-of";
 import { validateScope } from "../../../core/text/src/scope";
 import { LibraryUsageError, validateLibraryProject } from "./library-usage";
+import { withPgDashboardSnapshot } from "./webui-pg";
 export { LibraryUsageError } from "./library-usage";
 
 export const LIBRARY_CONTRACT = "ygl-library/1";
@@ -33,7 +34,10 @@ export interface LibraryRow {
 export interface LibraryPage { contract: string; items: LibraryRow[]; total: number; next_cursor: string | null }
 export interface LibraryShow { contract: string; kind: LibraryKind; id: string; body?: string; [key: string]: unknown }
 
-const CURSOR_SCOPE_MAX = 512;
+const jsonObj = (s: any) => { try { return JSON.parse(s || "{}"); } catch { return {}; } };
+const checkSummary = (s: any) => `pass ${s?.pass ?? 0} · fail ${s?.fail ?? 0} · error ${s?.error ?? 0}`;
+const idFirstOrder = (p = "") => ` ORDER BY CASE WHEN ${p}id=? THEN 0 ELSE 1 END, ${p}updated DESC, ${p}id DESC LIMIT 1`;
+const fromNote = (origin: any) => { const m = /^kb:(.+)$/.exec(origin || ""); return m ? m[1] : null; };
 
 /** Strict ISO, same acceptance as verify prepare --as-of (#171). */
 export function parseSince(raw: string | undefined): string | null {
@@ -90,7 +94,7 @@ function claimRows(db: any, since: string | null, projectFilter?: string, scope?
   return (db.all(
     "SELECT c.id,c.text,c.status,c.confidence,c.channel,c.scope,c.created,c.updated,p.name AS project FROM claims c LEFT JOIN projects p ON p.id=c.project_id" + where + " ORDER BY c.updated DESC, c.id DESC",
     params) as any[]).map((r) => {
-    const e0 = db.get("SELECT e.note FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id WHERE ce.claim_id=? ORDER BY e.created LIMIT 1", [r.id]) as any;
+    const e0 = db.get("SELECT e.note FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id WHERE ce.claim_id=? ORDER BY e.created, e.id LIMIT 1", [r.id]) as any;
     return claimRow(r, (e0?.note && String(e0.note).trim()) || "");
   });
 }
@@ -132,11 +136,10 @@ function knowledgeRows(db: any, kind: "note" | "skill", since: string | null, sc
     "id,name,version,description,tags,origin,enabled,hits,scope,created,updated FROM skills";
   return (db.all("SELECT " + columns + where + " ORDER BY updated DESC, id DESC", params) as any[]).map(r => {
     if (note) return noteRow(r);
-    const m = /^kb:(.+)$/.exec(r.origin || "");
     const row: LibraryRow = {
       kind: "skill", id: r.id, title: r.name, summary: r.description || "",
       status: r.enabled ? "enabled" : "disabled", created: r.created, updated: r.updated,
-      from_note: m ? m[1] : null,
+      from_note: fromNote(r.origin),
     };
     if (r.scope) row.scope = r.scope;
     if (r.version) row.version = r.version;
@@ -153,14 +156,13 @@ function checkRows(indexDb: any, since: string | null, specTitles: Record<string
   const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
   const sql = "SELECT r.row_json,(SELECT COUNT(*) FROM archives a WHERE a.run_id=r.run_id) n_arch,(SELECT a2.row_json FROM archives a2 WHERE a2.run_id=r.run_id ORDER BY a2.created DESC LIMIT 1) latest_archive FROM reports r" + where + " ORDER BY r.finished DESC, r.run_id DESC";
   return (indexDb.prepare(sql).all(...params) as any[]).map((r: any) => {
-    let j: any = {}; try { j = JSON.parse(r.row_json || "{}"); } catch {}
-    let arc: any = null; try { arc = r.latest_archive ? JSON.parse(r.latest_archive) : null; } catch {}
-    const s = j.summary || {};
+    const j = jsonObj(r.row_json);
+    const arc = r.latest_archive ? jsonObj(r.latest_archive) : null;
     // #278 review-B：binary_sha256 是 reportSummary 顶层字段；archive_sha256 属归档行；archived 布尔；signature 取报告 footer 身份
     const row: LibraryRow = {
       kind: "check", id: j.run_id || "",
       title: specTitles[j.spec_id] || j.spec_id || `run ${j.run_id || ""}`, // title = spec title
-      summary: `pass ${s.pass ?? 0} · fail ${s.fail ?? 0} · error ${s.error ?? 0}`,
+      summary: checkSummary(j.summary),
       status: j.overall || "?",
       created: j.started || "", updated: j.finished || "",
       spec_id: j.spec_id || "",
@@ -221,60 +223,55 @@ export async function libraryList(env: Env, o: {
     const specTitles = await specTitleMap(env.home);
     all = readListIndex(env.home, db => checkRows(db, since, specTitles));
   } else {
-    const db = env.db;
-    all = o.kind === "claim" ? claimRows(db, since, o.project, scope) : knowledgeRows(db, o.kind, since, scope);
+    const kind = o.kind;
+    const read = (db: any) => kind === "claim" ? claimRows(db, since, o.project, scope) : knowledgeRows(db, kind, since, scope);
+    all = env.pgUrl ? await withPgDashboardSnapshot(env, async db => read(db)) : read(env.db);
   }
   const filtered = after ? all.filter(r => r.updated < after[0] || (r.updated === after[0] && r.id < after[1])) : all;
   return pageEnvelope(filtered, all.length, limit, scopeKey);
 }
 
-export async function libraryShow(env: Env, kind: LibraryKind, id: string): Promise<LibraryShow> {
+function libraryShowFromDb(db: any, kind: "claim" | "note" | "skill", id: string): LibraryShow {
   const fail = (msg: string): never => { throw Object.assign(new Error(msg), { rc: 1 }); };
   if (kind === "claim") {
-    const r = env.db.get("SELECT c.*,p.name AS project FROM claims c LEFT JOIN projects p ON p.id=c.project_id WHERE c.id=? OR c.text=?", [id, id]) as any;
+    const r = db.get("SELECT c.*,p.name AS project FROM claims c LEFT JOIN projects p ON p.id=c.project_id WHERE c.id=? OR c.text=?" + idFirstOrder("c."), [id, id, id]) as any;
     if (!r) fail(`claim not found: ${id}`);
-    const evidence = (env.db.all(
-      "SELECT e.quote,e.note,ce.stance,e.created,e.source_id FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id WHERE ce.claim_id=? ORDER BY e.created",
-      [r.id]) as any[]).map((e) => ({
-      quote: e.quote, note: e.note, stance: e.stance, created: e.created,
-      source: (() => { const s = env.db.get("SELECT title,url FROM sources WHERE id=?", [e.source_id]) as any; return s ? { title: s.title, url: s.url } : undefined; })(),
-    }));
-    // review⑧：show = {...row, body}——补 summary 与 body；confidence 空则缺席（review⑦）
-    const firstEv = evidence[0];
-    return { contract: LIBRARY_CONTRACT, ...claimRow(r, (firstEv?.note || "").trim(), evidence), body: r.text };
+    const evidence = (db.all("SELECT e.quote,e.note,ce.stance,e.created,e.source_id FROM claim_evidence ce JOIN evidence e ON e.id=ce.evidence_id WHERE ce.claim_id=? ORDER BY e.created, e.id", [r.id]) as any[]).map((e) => {
+      const s = db.get("SELECT title,url FROM sources WHERE id=?", [e.source_id]) as any;
+      return { quote: e.quote, note: e.note, stance: e.stance, created: e.created, source: s ? { title: s.title, url: s.url } : undefined };
+    });
+    return { contract: LIBRARY_CONTRACT, ...claimRow(r, (evidence[0]?.note || "").trim(), evidence), body: r.text };
   }
   if (kind === "note") {
-    const r = env.db.get("SELECT * FROM kb_notes WHERE id=? OR title=?", [id, id]) as any;
+    const r = db.get("SELECT * FROM kb_notes WHERE id=? OR title=?" + idFirstOrder(), [id, id, id]) as any;
     if (!r) fail(`note not found: ${id}`);
     return { contract: LIBRARY_CONTRACT, ...noteRow(r, true) };
   }
-  if (kind === "skill") {
-    // review⑤：show 与 list 同规则——只认 promoted（origin LIKE kb:%）；bundled/未知 rc 1
-    const r = env.db.get("SELECT * FROM skills WHERE (id=? OR name=?) AND origin LIKE 'kb:%'", [id, id]) as any;
-    if (!r) fail(`skill not found: ${id}`);
-    const m = /^kb:(.+)$/.exec(r.origin || "");
-    const out: LibraryShow = { contract: LIBRARY_CONTRACT, kind, id: r.id, title: r.name, status: r.enabled ? "enabled" : "disabled", created: r.created, updated: r.updated, body: r.body, from_note: m ? m[1] : null };
-    if (r.tags) out.tags = r.tags;
-    if (r.scope) out.scope = r.scope;
-    return out;
+  const r = db.get("SELECT * FROM skills WHERE (id=? OR name=?) AND origin LIKE 'kb:%'" + idFirstOrder(), [id, id, id]) as any;
+  if (!r) fail(`skill not found: ${id}`);
+  const out: LibraryShow = { contract: LIBRARY_CONTRACT, kind, id: r.id, title: r.name, status: r.enabled ? "enabled" : "disabled", created: r.created, updated: r.updated, body: r.body, from_note: fromNote(r.origin) };
+  if (r.tags) out.tags = r.tags;
+  if (r.scope) out.scope = r.scope;
+  return out;
+}
+
+export async function libraryShow(env: Env, kind: LibraryKind, id: string): Promise<LibraryShow> {
+  if (kind !== "check") {
+    return env.pgUrl ? withPgDashboardSnapshot(env, async db => libraryShowFromDb(db, kind, id)) : libraryShowFromDb(env.db, kind, id);
   }
-  // check show：run 行（一 run 一行）；body=row_json 去掉本地路径（review①：data_source.source 不出口）
   await ensureIndex(env);
   return readListIndex(env.home, (db) => {
     const rep = db.prepare("SELECT row_json FROM reports WHERE run_id=?").get(id) as any;
-    if (rep) {
-      let j: any = {}; try { j = JSON.parse(rep.row_json || "{}"); } catch {}
-      if (j?.data_source && typeof j.data_source === "object") delete j.data_source.source; // 本地路径
-      const s = j.summary || {};
-      return {
-        contract: LIBRARY_CONTRACT, kind, id,
-        title: j.spec_id ? `verify ${j.spec_id}` : `run ${id}`,
-        summary: `pass ${s.pass ?? 0} · fail ${s.fail ?? 0} · error ${s.error ?? 0}`,
-        status: j.overall ?? "?", created: j.started ?? "", updated: j.finished ?? "",
-        spec_id: j.spec_id || "", finished: j.finished || "",
-        body: JSON.stringify(j),
-      } as LibraryShow;
-    }
-    throw Object.assign(new Error(`check not found: ${id}`), { rc: 1 });
+    if (!rep) throw Object.assign(new Error(`check not found: ${id}`), { rc: 1 });
+    const j = jsonObj(rep.row_json);
+    if (j?.data_source && typeof j.data_source === "object") delete j.data_source.source;
+    return {
+      contract: LIBRARY_CONTRACT, kind, id,
+      title: j.spec_id ? `verify ${j.spec_id}` : `run ${id}`,
+      summary: checkSummary(j.summary),
+      status: j.overall ?? "?", created: j.started ?? "", updated: j.finished ?? "",
+      spec_id: j.spec_id || "", finished: j.finished || "",
+      body: JSON.stringify(j),
+    } as LibraryShow;
   });
 }

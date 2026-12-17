@@ -128,6 +128,8 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 
 `agent log`（含 `--level`、`--run`、`--limit`、`--usage`）与 `agent metrics` 在 PG 上复用同一只读事务快照（机密配置与 `config.set` 机密审计事件已脱敏），零写库、不更新绑定文件、不创建本地 SQLite。PG 模式下 `agent log` 按确定性的 `ts DESC, seq DESC NULLS LAST, id DESC` 排序，避免快照内无序 `rowid` 依赖。`agent ask` 保持拒绝（rc2）。
 
+`library list` 与 `library show`（契约 `ygl-library/1`）在 PG 上可用（#176 W1）：`claim`/`note`/`skill` 复用 `withPgDashboardSnapshot` 只读事务快照，支持 `--limit`/`--cursor`/`--since`/`--scope`/`--project`、frontmatter 首段摘录与 promoted skill 过滤，并对 `claim_evidence` 同时间戳按 `e.id` 决胜、`library show` 按精确 id 优先及 `updated DESC, id DESC` 决胜以消除无序 `rowid` 依赖；`check` 复用工作区本地 `verify/.list-index.sqlite` 与 `verify/specs/<spec_id>/spec.json`（不创建 `ygl-trees.db`）；均零写库、不要求 `YGL_SESSION`、不更新 `pg-binding.json`，用法错误在连库前返 rc2，连接/驱动异常脱敏返 rc1。真 PG 对照见 [B8 library 测试](../packages/ops/tools/tests/b8-pg-library.spec.ts)。
+
 `research claim calibration` 在 PG 上可按项目读取。`--all` 可在无项目选择时读取整个工作区。两端共用校准计算，按事件时间和序号取每条断言的最新评估。同一条查询读取评估和当前裁定，调用不写绑定文件或评估事件。
 
 `research claim evaluate` 在 PG 上按项目读取断言及其关联证据，判定仍由 `ctx.ops.evalClaim` 给出，输出字段与 SQLite 相同。判定成功时写入一条 `claim.eval` 审计事件，走与其它断言写入相同的事务、会话与 `backend_binding` 校验，actor 取自会话；判定不可用（未配置决策模型）时返回离线结果且不写事件。断言不存在或不属于当前项目时按 not-found 拒绝，不写事件。
