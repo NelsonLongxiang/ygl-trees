@@ -13,7 +13,7 @@
  *
  * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-at <sha>:<path>]... [--allow-empty] [--json] [--record <file>]
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -200,9 +200,24 @@ for (const rev of revs) {
     const cleaned = m[1].replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\/+$/, "");
     if (cleaned) readsDeclared.push(cleaned);
   }
-  // List a rename as a deletion and an addition so both paths are available for claim matching.
-  const stat = git(["show", "--format=", "--name-only", "--no-renames", "-z", rev]);
+  const parents = git(["show", "-s", "--format=%P", rev]).trim().split(/\s+/).filter(Boolean);
+  const firstParent = parents[0] || null;
+  // Compare explicitly against the first parent only (excluding second-parent-only diffs on merges),
+  // with --no-renames so both old and new paths of a rename are available for claim matching.
+  const stat = firstParent
+    ? git(["diff", "--name-only", "--no-renames", "-z", firstParent, rev])
+    : git(["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--root", "-z", rev]);
   const changed = stat.split("\0").filter(Boolean);
+  const changedSet = new Set(changed);
+  const existsCache = new Map();
+  const pathExistsInCommit = (p) => {
+    if (changedSet.has(p)) return true;
+    if (existsCache.has(p)) return existsCache.get(p);
+    const inRev = spawnSync("git", ["cat-file", "-e", `${rev}:${p}`], { cwd: root, stdio: "ignore" }).status === 0;
+    const exists = inRev || (firstParent !== null && spawnSync("git", ["cat-file", "-e", `${firstParent}:${p}`], { cwd: root, stdio: "ignore" }).status === 0);
+    existsCache.set(p, exists);
+    return exists;
+  };
   // 路径样 token：反引号内含 / 的串、裸含 / 且不带空格的词、<path> 形
   const tokens = new Set();
   for (const m of msg.matchAll(/`([^`\n]+)`/g)) {
@@ -211,10 +226,20 @@ for (const rev of revs) {
   }
   for (const m of msg.matchAll(/(^|[\s（(【\[；，、：）])\n?([A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-/]+)/g)) tokens.add(m[2]);
   for (const m of msg.matchAll(/<([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+)>/g)) tokens.add(m[1]);
+  const lineSuffixRe = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
+  const seenNorms = new Set();
   for (const tok of tokens) {
-    // 归一：剥首尾标点；含通配/参数样尾部（=、空格）截断
-    const norm = tok.replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "");
+    // 归一：先剥首尾标点与尾随斜杠；若原始路径本身存在于本提交/第一父提交树中，则优先保留真实路径，
+    // 否则再剥反引号内尾随行号/锚点（:42 / :42-50 / :42:5 / #L26-L47）。
+    const raw = tok
+      .replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "")
+      .replace(/\/+$/, "");
+    const norm = lineSuffixRe.test(raw) && !pathExistsInCommit(raw)
+      ? raw.replace(lineSuffixRe, "").replace(/\/+$/, "")
+      : raw;
     if (!norm || norm.length < 3) continue;
+    if (seenNorms.has(norm)) continue;
+    seenNorms.add(norm);
     // 明显非路径放行过检：纯版本号（0.116.0）、数字/数字（0.92/85、60/60 计分）、
     // 旗标（--batch/--file）、单字符目录段（a/b 试写）
     if (/^v?\d+(\.\d+)+$/.test(norm)) continue;
