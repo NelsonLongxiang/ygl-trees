@@ -504,6 +504,24 @@ describe("verify prune --repo — reclaim rebuildable history, keep the round's 
     void results;
   });
 
+  it("reclaims ZIPs after relocation and keeps the final verdict's ZIP", () => {
+    const { v } = repo();
+    const ids = series(v, "spec_m", 1, 5);
+    const archives = join(v, "archives");
+    const filenames = ids.map((id) => {
+      const sidecar = join(archives, id + ".json");
+      const doc = JSON.parse(readFileSync(sidecar, "utf8"));
+      const entry = doc.archives[0];
+      entry.path = join(v, "old-location", "archives", entry.filename);
+      writeFileSync(sidecar, JSON.stringify(doc));
+      return entry.filename as string;
+    });
+    const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW, [], undefined, [ids[2]]);
+    expect(plan.archives.zips.sort()).toEqual([1, 3].map(i => join(archives, filenames[i])).sort());
+    expect(applyPrune(plan).deleted.zips).toBe(2);
+    expect(readdirSync(archives).filter(n => n.endsWith(".zip")).sort()).toEqual([0, 2, 4].map(i => filenames[i]).sort());
+  });
+
   it("a run named only by the ledger, outside every window, stays", () => {
     const { dir, v, results } = repo();
     const ids = series(v, "spec_p", 1, 5);

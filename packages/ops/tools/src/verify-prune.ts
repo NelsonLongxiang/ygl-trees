@@ -433,8 +433,13 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
     let doc: any;
     try { doc = JSON.parse(readFileSync(sidecar, "utf8")); } catch { continue; }
     for (const a of archivesOf(doc)) {
-      const p = typeof a?.path === "string" ? resolve(a.path) : "";
-      if (!p || retainedZips.has(p)) continue;
+      if (typeof a?.path !== "string" || !a.path) continue;
+      let p = resolve(a.path);
+      // A copied verify root can retain absolute paths from the original host.
+      if (!existsSync(p) && typeof a.filename === "string" && /^[^/\\:]+\.zip$/i.test(a.filename)) {
+        p = join(archivesDir, a.filename);
+      }
+      if (retainedZips.has(p)) continue;
       if (!insideRoot(archivesDir, p)) continue; // stored elsewhere, or reached through a link that leaves: not ours
       if (!lstatSync(p, { throwIfNoEntry: false })?.isFile()) continue; // a link or a directory is never a zip to remove
       if (zipsDelete.includes(p)) continue;
