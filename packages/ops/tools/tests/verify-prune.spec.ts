@@ -504,6 +504,66 @@ describe("verify prune --repo — reclaim rebuildable history, keep the round's 
     void results;
   });
 
+  it("a retained sidecar naming a ZIP through a directory alias protects it byte for byte", () => {
+    const { v } = repo();
+    const ids = series(v, "spec_alias", 1, 5);
+    const archives = join(v, "archives");
+    symlinkSync(".", join(archives, "same"), "dir");
+    const keptSidecar = join(archives, ids[4] + ".json");
+    const keptDoc = JSON.parse(readFileSync(keptSidecar, "utf8"));
+    const zip = join(archives, keptDoc.archives[0].filename as string);
+    const before = readFileSync(zip);
+    keptDoc.archives[0].path = join(archives, "same", keptDoc.archives[0].filename);
+    writeFileSync(keptSidecar, JSON.stringify(keptDoc));
+    const gone = join(archives, ids[2] + ".json");
+    const goneDoc = JSON.parse(readFileSync(gone, "utf8"));
+    rmSync(join(archives, goneDoc.archives[0].filename as string), { force: true });
+    goneDoc.archives[0] = { ...goneDoc.archives[0], filename: keptDoc.archives[0].filename, path: zip };
+    writeFileSync(gone, JSON.stringify(goneDoc));
+    const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
+    expect(plan.archives.zips).not.toContain(zip);
+    const deleted = applyPrune(plan).deleted.zips;
+    expect(deleted).toBe(plan.archives.zips.length);
+    expect(existsSync(zip)).toBe(true);
+    expect(readFileSync(zip)).toEqual(before);
+  });
+  it("a shared snapshot is planned and deleted once, matching the dry-run count", () => {
+    const { v } = repo();
+    const shared = sha(91);
+    const ids = series(v, "spec_shared_snap", 1, 5);
+    for (const id of ids.slice(1, 4)) {
+      const file = join(v, "reports", id + ".json");
+      const doc = JSON.parse(readFileSync(file, "utf8"));
+      doc.data_source.sha256 = "sha256:" + shared;
+      writeFileSync(file, JSON.stringify(doc));
+    }
+    const snapshot = join(v, "snapshots", shared + ".sqlite");
+    writeFileSync(snapshot, "shared-snapshot");
+    const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
+    expect(plan.snapshots.delete).toEqual([snapshot]);
+    expect(applyPrune(plan).deleted.snapshots).toBe(plan.snapshots.delete.length);
+    expect(existsSync(snapshot)).toBe(false);
+  });
+
+  it("reclaims both the full-SHA snapshot and a legacy short-name copy of it", () => {
+    const { v } = repo();
+    const ids = series(v, "spec_short_snap", 1, 5);
+    const full = sha(40);
+    const report = join(v, "reports", ids[2] + ".json");
+    const doc = JSON.parse(readFileSync(report, "utf8"));
+    doc.data_source.sha256 = "sha256:" + full;
+    writeFileSync(report, JSON.stringify(doc));
+    const whole = join(v, "snapshots", full + ".sqlite");
+    writeFileSync(whole, "snapshot-bytes");
+    const old = join(v, "snapshots", full.slice(0, 12) + ".sqlite");
+    writeFileSync(old, "legacy-snapshot");
+    const plan = planPrune(v, opts({ keepLast: 1, keepFlips: 0 }), [], NOW);
+    expect(plan.snapshots.delete).toEqual(expect.arrayContaining([whole, old]));
+    expect(applyPrune(plan).deleted.snapshots).toBe(plan.snapshots.delete.length);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(whole)).toBe(false);
+  });
+
   it("reclaims ZIPs after relocation and keeps the final verdict's ZIP", () => {
     const { v } = repo();
     const ids = series(v, "spec_m", 1, 5);

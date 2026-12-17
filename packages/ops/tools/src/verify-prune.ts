@@ -395,6 +395,10 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
   // but only what no kept report still needs. Archives outside the verify root, shared by a kept sidecar, or
   // named by an unreadable report's sidecar stay: a zip is sealed evidence and may live in another home.
   const archivesDir = join(root, "archives");
+  /** Compare archive paths by the file they reach, not the spelling a sidecar recorded. */
+  const zipPath = (p: string): string => {
+    try { return realpathSync(p); } catch { return resolve(p); }
+  };
   const sidecars = names(archivesDir).filter((n) => n.endsWith(".json")).map((n) => join(archivesDir, n));
   const keptSidecars = sidecars.filter((p) => keptRuns.has(basename(p, ".json")) || !byId.has(basename(p, ".json")));
   const retainedZips = new Set<string>();
@@ -403,9 +407,9 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
       const doc = JSON.parse(readFileSync(p, "utf8"));
       for (const a of archivesOf(doc)) {
         if (typeof a?.path !== "string") continue;
-        retainedZips.add(resolve(a.path));
+        retainedZips.add(zipPath(a.path));
         // A kept run may name a zip of this archives/ by a path from another machine: match it by filename here.
-        if (typeof a?.filename === "string" && a.filename && !existsSync(resolve(a.path))) retainedZips.add(join(archivesDir, a.filename));
+        if (typeof a?.filename === "string" && a.filename) retainedZips.add(zipPath(join(archivesDir, a.filename)));
       }
     } catch { /* unreadable sidecar: its zips are protected below by name */ }
   }
@@ -416,8 +420,8 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
     try {
       const doc = JSON.parse(readFileSync(p, "utf8"));
       for (const a of archivesOf(doc)) {
-        if (typeof a?.path === "string") retainedZips.add(resolve(a.path));
-        if (typeof a?.filename === "string" && a.filename) retainedZips.add(join(archivesDir, a.filename));
+        if (typeof a?.path === "string") retainedZips.add(zipPath(a.path));
+        if (typeof a?.filename === "string" && a.filename) retainedZips.add(zipPath(join(archivesDir, a.filename)));
       }
     } catch { /* an unreadable sidecar: keep every zip by run prefix below */ }
   }
@@ -439,7 +443,7 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
       if (!existsSync(p) && typeof a.filename === "string" && /^[^/\\:]+\.zip$/i.test(a.filename)) {
         p = join(archivesDir, a.filename);
       }
-      if (retainedZips.has(p)) continue;
+      if (retainedZips.has(zipPath(p))) continue;
       if (!insideRoot(archivesDir, p)) continue; // stored elsewhere, or reached through a link that leaves: not ours
       if (!lstatSync(p, { throwIfNoEntry: false })?.isFile()) continue; // a link or a directory is never a zip to remove
       if (zipsDelete.includes(p)) continue;
@@ -455,12 +459,11 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
     if (!s || snapKeep.has(s)) continue;
     for (const file of [`${s}.sqlite`, `${s.slice(0, 12)}.sqlite`]) {
       const p = join(snapsDir, file);
-      if (existsSync(p)) { snapsDelete.push(p); snapBytes += size(p); break; }
+      if (!snapsDelete.includes(p) && existsSync(p)) { snapsDelete.push(p); snapBytes += size(p); }
     }
   }
   const reportsDelete = reclaim.map((id) => join(reportsDir, `${id}.json`));
   const reportBytes = reportsDelete.reduce((n, p) => n + (existsSync(p) ? size(p) : 0), 0);
-
   const deletedBySpec = new Map<string, string[]>();
   for (const id of reclaim) (deletedBySpec.get(byId.get(id)!.spec_id) ?? deletedBySpec.set(byId.get(id)!.spec_id, []).get(byId.get(id)!.spec_id)!).push(id);
   const specs = [...bySpec.entries()].map(([spec_id, runs]) => {
