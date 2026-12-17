@@ -54,7 +54,7 @@ kind: 设计
    - 出口：评审验证器改用 `verify tree run` 组合，连续 2 轮根结论、叶子结论与现行编排一致（K=2，属主 2026-10-27 裁定，见 #94 第零节）。
 2. **PG B5 / B6 收尾**
    - verify-on-PG、webui 读 PG、D2 库内绑定记录、D4 会话 id 要求。
-   - 出口：双后端矩阵在真 PG 上全绿（unit + demo + contract-audit + readme-verify + verify 链），再把 `pg-write-backend-plan.md` 护栏 ① 恢复为原始表述（self-check 双后端）。
+   - 出口：双后端矩阵在真 PG 上全绿（unit + demo + contract-audit + readme-verify + verify 链）。`pg-write-backend-plan.md` 护栏 ① 已随 #176 W3.1 恢复为原始表述（self-check 双后端）。
 3. **研究工作台缺口**
    - #80 verify 谓词能力（视图 / 派生表 / pragma）、#82 `project rm`。
    - 出口：两个 issue 的完成清单在发布包上复核通过。

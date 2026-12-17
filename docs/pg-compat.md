@@ -229,7 +229,7 @@ PG 关系变更先持有 evidence 读锁，再持有 claim 写锁至事务提交
 2. 切换到独立的 SQLite 验证工作区并取消设置 `YGL_DB_URL`，执行 `ygl-trees verify run <spec-id> --db <快照路径>`。`--db` 指向上一步生成的业务快照。
 3. 用本次运行回执的 `run_id` 执行 `ygl-trees verify archive <run-id>` 生成验证封包，再执行 `ygl-trees verify archive verify <封包路径>` 检查封包。
 
-`--db postgres://…` 和 `--db postgresql://…` 永久拒绝（rc=2），防止连接凭据进入命令行参数历史。快照链的 Linux 真库用例覆盖从快照生成到封包验证的往返。PG 腿 `self-check` 和 `doctor.verify_on_pg` 的实探针按裁定后续实施。[真库用例](../packages/ops/tools/tests/b8-pg-db-snapshot.spec.ts) · [统筹裁定](https://github.com/NelsonLongxiang/ygl-trees/issues/176#issuecomment-7743470978)
+`--db postgres://…` 和 `--db postgresql://…` 永久拒绝（rc=2），防止连接凭据进入命令行参数历史。快照链的 Linux 真库用例覆盖从快照生成到封包验证的往返。PG 腿 `self-check` 在快照副本上跑核心 corpus，`doctor.verify_on_pg` 为实探针（#505）。[真库用例](../packages/ops/tools/tests/b8-pg-db-snapshot.spec.ts) · [统筹裁定](https://github.com/NelsonLongxiang/ygl-trees/issues/176#issuecomment-7743470978)
 
 ## W2：运维面放行进度（2026-12-10 起，最小片制）
 
