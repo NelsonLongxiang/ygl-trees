@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "e40d4dea8dfc0fa58be61566ce5a074f0e5a55ea1dc779fc190813d511834486",
+      "sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
       "role": "gate"
     },
     {
@@ -2149,6 +2149,14 @@
       "at": "2026-12-17T13:06:42.177Z"
     },
     {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "e40d4dea8dfc0fa58be61566ce5a074f0e5a55ea1dc779fc190813d511834486",
+      "new_sha256": "0abd635d31077ebafae4f83e4427075a3046bd3ad88f3d354633a882a2cbdb4c",
+      "reason": "#96 G7: add strict CLI/PG_IMAGE/PG_PORT validation (rc=2), pure --json and atomic --record ygl-g7-pg-gate/1 receipts with image_digest, and INT/TERM cleanup",
+      "actor": "agy-neon",
+      "at": "2026-12-17T13:18:05.462Z"
+    },
+    {
       "path": "scripts/mutation-pins.mjs",
       "old_sha256": "de85b9b4fe0648b1febe36e5efac1515af763f501b9e7ec35b75bf8b8ebde559",
       "new_sha256": "d1493bbfe396fdb8fc4a8ab575c551d715e9d426d87bb2dfd9e16ad33aa0d047",
@@ -2171,6 +2179,22 @@
       "reason": "#96 G5 rework (#521): emit single {\"error\"} JSON on --json CLI/fatal errors and enforce strict calendar ISO 8601 date validation in --verify",
       "actor": "agy-neon",
       "at": "2026-12-17T14:27:33.888Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "0abd635d31077ebafae4f83e4427075a3046bd3ad88f3d354633a882a2cbdb4c",
+      "new_sha256": "3e731475bc4b4fffceb22bb31dd4119ff2447d3ceaa447e78d748a35272e3c20",
+      "reason": "#96 G7 rework (#520): stop echoing raw CLI/env values, propagate --record write/rename errors on pass path, and harden PG_PORT/PG_IMAGE validation",
+      "actor": "agy-neon",
+      "at": "2026-12-17T15:07:48.532Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "3e731475bc4b4fffceb22bb31dd4119ff2447d3ceaa447e78d748a35272e3c20",
+      "new_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "reason": "#96 G7 r2 rework (#520): validate full PG_IMAGE registry/repo grammar (LC_ALL=C) and emit sanitized JSON error object on --json rc=2 usage errors",
+      "actor": "agy-neon",
+      "at": "2026-12-17T16:08:15.620Z"
     }
   ],
   "kind": "engine",
