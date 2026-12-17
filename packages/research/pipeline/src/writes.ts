@@ -1668,6 +1668,11 @@ export async function skillEnabled(ds: DataSource, name: string, on: boolean): P
   });
 }
 
+const PG_SKILL_REF_COLS: Record<string, string[]> = {
+  skills: ["id", "name"],
+  skill_refs: ["id", "skill_id", "path", "content"],
+};
+
 export async function skillRefAdd(
   ds: DataSource,
   skillName: string,
@@ -1675,15 +1680,21 @@ export async function skillRefAdd(
   content: string
 ): Promise<Record<string, any>> {
   return runTx(ds, async (mgr) => {
-    const s = (await mgr.query(`SELECT id FROM skills WHERE name=?`, [skillName])) as any[];
-    if (!s.length) throw new Error(`skill not found: ${skillName}`);
+    const pg = ormDialect(mgr) === "postgres";
+    if (pg) {
+      await requirePgColumns(mgr, PG_SKILL_REF_COLS);
+      await assertPgWriteTarget(mgr);
+    }
+    const s = (await pgQ(mgr, pg ? `SELECT id FROM skills WHERE name=? FOR UPDATE` : `SELECT id FROM skills WHERE name=?`, [skillName])) as any[];
+    if (!s.length) throw pgDomainErr(mgr, `skill not found: ${skillName}`);
     const id = shortId(["ref", s[0].id, refPath], 10);
-    await mgr.query(
+    await pgQ(
+      mgr,
       `INSERT INTO skill_refs(id,skill_id,path,content) VALUES(?,?,?,?)
        ON CONFLICT(skill_id,path) DO UPDATE SET content=excluded.content`,
       [id, s[0].id, refPath, content]
     );
-    const rows = (await mgr.query(`SELECT * FROM skill_refs WHERE skill_id=? AND path=?`, [s[0].id, refPath])) as any[];
+    const rows = (await pgQ(mgr, `SELECT id,skill_id,path,content FROM skill_refs WHERE skill_id=? AND path=?`, [s[0].id, refPath])) as any[];
     return rows[0];
   });
 }

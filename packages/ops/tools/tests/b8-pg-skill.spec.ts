@@ -260,11 +260,62 @@ describe.skipIf(!adminUrl)("B8 W1-S1 skill list/show on PG (official migration)"
     expect(linkOut.linked.length).toBeGreaterThan(0);
   });
 
-  it("unopened skill actions (init, refs) stay refused on PG with an explicit reason", () => {
-    for (const args of [["skill", "init", "delta"], ["skill", "refs", "add", "alpha", "extra.md", "--body", "x"]]) {
-      const r = cli(args);
-      expect(r.rc, args.join(" ") + " => " + r.text).toBe(2);
-      expect(r.text).toContain("PG mode");
+  it("skill refs list/show/add work on PG with SQLite JSON parity and idempotent upsert", async () => {
+    const sqHome = join(dir, "refs-sqlite");
+    mkdirSync(sqHome, { recursive: true });
+    copyFileSync(join(dir, "seed.sqlite"), join(sqHome, "ygl-trees.db"));
+    const sq = (args: string[]) => cli(args, { YGL_HOME: sqHome, YGL_DB_URL: "" });
+    const keys = (o: object) => Object.keys(o).sort();
+
+    // 1. Seeded ref list & show match SQLite JSON shape and values.
+    const pgRefs = json(cli(["skill", "refs", "alpha", "--json"]));
+    const sqRefs = json(sq(["skill", "refs", "alpha", "--json"]));
+    expect(pgRefs).toEqual(sqRefs);
+    expect(pgRefs).toHaveLength(1);
+    expect(pgRefs[0]).toMatchObject({ skill_id: "sk_alpha", path: "guide.md", content: "step by step" });
+
+    expect(json(cli(["skill", "refs", "show", "alpha", "guide.md", "--json"]))).toEqual(
+      json(sq(["skill", "refs", "show", "alpha", "guide.md", "--json"])),
+    );
+    expect(json(cli(["skill", "refs", "show", "alpha", "missing.md", "--json"]))).toEqual({
+      skill: "alpha", path: "missing.md", content: null,
+    });
+
+    // 2. skill refs add creates and upserts on PG with SQLite-identical output and PG row update.
+    const addArgs = ["skill", "refs", "add", "alpha", "extra.md", "--body", "first pg ref", "--json"];
+    const pgAdd = json(cli(addArgs));
+    const sqAdd = json(sq(addArgs));
+    expect(keys(pgAdd)).toEqual(keys(sqAdd));
+    expect(pgAdd).toEqual({ skill: "alpha", path: "extra.md" });
+    expect(json(cli(["skill", "refs", "show", "alpha", "extra.md", "--json"]))).toEqual({
+      skill: "alpha", path: "extra.md", content: "first pg ref",
+    });
+
+    expect(cli(["skill", "refs", "add", "alpha", "extra.md", "--body", "updated pg ref", "--json"]).rc).toBe(0);
+    const pgRows = (await client.query("SELECT path, content FROM skill_refs WHERE skill_id='sk_alpha' AND path=$1", ["extra.md"])).rows;
+    expect(pgRows).toEqual([{ path: "extra.md", content: "updated pg ref" }]);
+    expect(json(cli(["skill", "refs", "alpha", "--json"])).map((r: any) => r.path)).toEqual(["extra.md", "guide.md"]);
+
+    // 3. -f file input works on PG; missing skill -> rc=1; missing session / bad usage -> rc=2; no SQLite file created.
+    const refFile = join(dir, "from-file.md");
+    writeFileSync(refFile, "loaded from file");
+    expect(cli(["skill", "refs", "add", "alpha", "file.md", "-f", refFile, "--json"]).rc).toBe(0);
+    expect(json(cli(["skill", "refs", "show", "alpha", "file.md", "--json"])).content).toBe("loaded from file");
+
+    for (const miss of [
+      ["skill", "refs", "no-such-skill", "--json"],
+      ["skill", "refs", "show", "no-such-skill", "guide.md", "--json"],
+      ["skill", "refs", "add", "no-such-skill", "x.md", "--body", "x", "--json"],
+    ]) {
+      expect(cli(miss).rc, miss.join(" ")).toBe(1);
     }
+    expect(cli(["skill", "refs", "alpha", "--json"], { YGL_SESSION: "", DSH_SESSION_ID: "" }).rc).toBe(2);
+    expect(existsSync(join(home, "ygl-trees.db"))).toBe(false);
+  });
+
+  it("permanent SQLite-only skill action (init) stays refused on PG with an explicit reason", () => {
+    const r = cli(["skill", "init", "delta"]);
+    expect(r.rc, r.text).toBe(2);
+    expect(r.text).toContain("PG mode");
   });
 });
