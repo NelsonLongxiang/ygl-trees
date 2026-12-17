@@ -205,7 +205,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "db62a980b99ec19b0b4b388c274cf47b4d49917730f5bb6128d12d060749b88c",
+      "sha256": "637833776ec05a2a88090f00312019685da61ab4b07505fd8f2a48bab2c53cde",
       "role": "gate"
     },
     {
@@ -2139,6 +2139,14 @@
       "reason": "#96 G2 rework (#514): require ISO 8601 recorded_at format in --verify",
       "actor": "agy-neon",
       "at": "2026-12-17T05:38:09.386Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "db62a980b99ec19b0b4b388c274cf47b4d49917730f5bb6128d12d060749b88c",
+      "new_sha256": "637833776ec05a2a88090f00312019685da61ab4b07505fd8f2a48bab2c53cde",
+      "reason": "#96 G6: keep --json stdout pure, validate CLI args in all modes (rc=2), and add atomic --record receipt + baseline writes",
+      "actor": "agy-neon",
+      "at": "2026-12-17T13:06:42.177Z"
     }
   ],
   "kind": "engine",
