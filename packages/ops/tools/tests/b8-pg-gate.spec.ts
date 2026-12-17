@@ -245,28 +245,71 @@ describe("#124 B8 release gate wiring",()=>{
     "postgres@sha256:short",
     `postgres:latest@sha256:${validDigest}`,
     `postgres:@sha256:${validDigest}`,
+    "invalid?repo:16",
+    `invalid?${secretToken}:16`,
+    "UPPER/postgres:16",
+    "org/bad#name:16",
+    "org/-bad:16",
+    "org/bad..name:16",
+    "reg?evil.local:5443/postgres:16",
+    "registry.invalid:99999/postgres:16",
+    "registry.invalid:0/postgres:16",
+    `invalid?${secretToken}@sha256:${validDigest}`,
     secretUrl,
    ]) {
     const r = runCase(`--record "${badRec}"`, { PG_IMAGE: img });
     expect(r.status, `PG_IMAGE=${img}\n${r.stderr}`).toBe(2);
+    expect(r.stdout, img).toBe("");
     expect(r.stderr).toContain("PG_IMAGE");
     expect(r.stdout + r.stderr, img).not.toContain(secretToken);
     expect(r.stdout + r.stderr, img).not.toContain("postgres://");
     expect(r.stdout + r.stderr, img).not.toContain("registry.invalid");
+    expect(r.stdout + r.stderr, img).not.toContain("invalid?");
     expect(existsSync(badRec)).toBe(false);
     expect(existsSync(trace)).toBe(false);
    }
    for (const port of ["", "abc", "00", "01", "65536", "70000", "99999999999999999999999999999999999999", secretUrl]) {
     const r = runCase(`--record "${badRec}"`, { PG_PORT: port });
     expect(r.status, `PG_PORT=${port}\n${r.stderr}`).toBe(2);
+    expect(r.stdout, port).toBe("");
     expect(r.stderr).toContain("PG_PORT");
     expect(r.stdout + r.stderr, port).not.toContain(secretToken);
     expect(r.stdout + r.stderr, port).not.toContain("postgres://");
     expect(existsSync(badRec)).toBe(false);
     expect(existsSync(trace)).toBe(false);
    }
+   // --json usage/preflight error contract (AGENTS.md): single sanitized {"error":"..."} on stdout, empty stderr, rc=2, zero docker calls/receipts.
+   for (const { args, env, match } of [
+    { args: "--json --bogus", env: {}, match: "unknown flag" },
+    { args: `--bogus --json`, env: {}, match: "unknown flag" },
+    { args: `--json --${secretToken}`, env: {}, match: "unknown flag" },
+    { args: `--json ${secretUrl}`, env: {}, match: "unexpected positional" },
+    { args: "--json --json", env: {}, match: "duplicate flag" },
+    { args: "--json --record", env: {}, match: "--record" },
+    { args: `--json --record "${recDir}"`, env: {}, match: "regular file" },
+    { args: `--json --record "${badRec}"`, env: { PG_IMAGE: `invalid?${secretToken}:16` }, match: "PG_IMAGE" },
+    { args: `--json --record "${badRec}"`, env: { PG_PORT: "99999" }, match: "PG_PORT" },
+   ]) {
+    const r = runCase(args, env);
+    expect(r.status, `json-err ${args}\nstdout=${r.stdout}\nstderr=${r.stderr}`).toBe(2);
+    expect(r.stderr, args).toBe("");
+    const parsed = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toEqual(["error"]);
+    expect(typeof parsed.error).toBe("string");
+    expect(parsed.error as string).toContain(match);
+    expect(r.stdout + r.stderr, args).not.toContain(secretToken);
+    expect(r.stdout + r.stderr, args).not.toContain("postgres://");
+    expect(r.stdout + r.stderr, args).not.toContain("invalid?");
+    expect(existsSync(badRec), args).toBe(false);
+    expect(existsSync(trace), args).toBe(false);
+   }
    // Positive validation: registry-ported pinned tag and @sha256 digest pass preflight and reach docker.
-   for (const goodImg of ["registry.local:5443/org/postgres:16.4-alpine", `registry.local:5443/postgres@sha256:${validDigest}`]) {
+   for (const goodImg of [
+    "registry.local:5443/org/postgres:16.4-alpine",
+    `registry.local:5443/postgres@sha256:${validDigest}`,
+    "localhost:5000/my-org/pg_custom.v1:16.4-alpine",
+    "localhost/postgres:16",
+   ]) {
     const r = spawnSync(
      process.execPath,
      [resolve(root, "scripts/run-sh.mjs"), `docker() { return 127; }; export -f docker; bash scripts/pg-gate.sh --json`],

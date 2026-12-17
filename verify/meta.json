@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "3e731475bc4b4fffceb22bb31dd4119ff2447d3ceaa447e78d748a35272e3c20",
+      "sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
       "role": "gate"
     },
     {
@@ -2187,6 +2187,14 @@
       "reason": "#96 G7 rework (#520): stop echoing raw CLI/env values, propagate --record write/rename errors on pass path, and harden PG_PORT/PG_IMAGE validation",
       "actor": "agy-neon",
       "at": "2026-12-17T15:07:48.532Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "3e731475bc4b4fffceb22bb31dd4119ff2447d3ceaa447e78d748a35272e3c20",
+      "new_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "reason": "#96 G7 r2 rework (#520): validate full PG_IMAGE registry/repo grammar (LC_ALL=C) and emit sanitized JSON error object on --json rc=2 usage errors",
+      "actor": "agy-neon",
+      "at": "2026-12-17T16:08:15.620Z"
     }
   ],
   "kind": "engine",

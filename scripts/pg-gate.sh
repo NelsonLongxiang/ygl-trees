@@ -8,9 +8,22 @@ set -uo pipefail
 CALLER_PWD="$(pwd)"
 RECORD_ARG=""
 JSON_OUT=0
+JSON_MODE=0
+for arg in "$@"; do
+  if [ "$arg" = "--json" ]; then
+    JSON_MODE=1
+    break
+  fi
+done
 
-usage() {
-  echo "usage: bash scripts/pg-gate.sh [--record <path>] [--json]" >&2
+usage_error() {
+  local msg="$1"
+  if [ "$JSON_MODE" = "1" ]; then
+    printf '{"error":"pg-gate: %s"}\n' "$msg"
+  else
+    printf 'pg-gate: %s\n' "$msg" >&2
+    printf 'usage: bash scripts/pg-gate.sh [--record <path>] [--json]\n' >&2
+  fi
   exit 2
 }
 
@@ -18,36 +31,55 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --json)
       if [ "$JSON_OUT" = "1" ]; then
-        echo "pg-gate: duplicate flag: --json" >&2
-        usage
+        usage_error "duplicate flag: --json"
       fi
       JSON_OUT=1
       shift
       ;;
     --record)
       if [ -n "$RECORD_ARG" ] || [ "$#" -lt 2 ] || [ -z "${2//[[:space:]]/}" ] || [[ "$2" == -* ]]; then
-        echo "pg-gate: --record requires one output file path" >&2
-        usage
+        usage_error "--record requires one output file path"
       fi
       RECORD_ARG="$2"
       shift 2
       ;;
     --record=*)
-      echo "pg-gate: --record requires a separate path argument" >&2
-      usage
+      usage_error "--record requires a separate path argument"
       ;;
     -*)
-      echo "pg-gate: unknown flag (expected --json or --record <path>)" >&2
-      usage
+      usage_error "unknown flag (expected --json or --record <path>)"
       ;;
     *)
-      echo "pg-gate: unexpected positional argument (expected only --json or --record <path>)" >&2
-      usage
+      usage_error "unexpected positional argument (expected only --json or --record <path>)"
       ;;
   esac
 done
 
+is_valid_registry_domain() {
+  local LC_ALL=C
+  local domain="$1"
+  local host="$domain"
+  if [[ "$domain" == *:* ]]; then
+    host="${domain%%:*}"
+    local rport="${domain#*:}"
+    if [ -z "$host" ] || [ -z "$rport" ] || [[ "$rport" == *:* ]]; then
+      return 1
+    fi
+    if ! [[ "$rport" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$rport" -gt 65535 ]; then
+      return 1
+    fi
+  fi
+  [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]
+}
+
+is_valid_repo_component() {
+  local LC_ALL=C
+  local comp="$1"
+  [[ "$comp" =~ ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$ ]]
+}
+
 is_valid_pg_image() {
+  local LC_ALL=C
   local img="$1"
   if [ -z "$img" ] || [[ "$img" =~ [[:space:]] ]] || [[ "$img" == *"://"* ]] || [[ "$img" == /* ]] || [[ "$img" == */ ]] || [[ "$img" == *//* ]]; then
     return 1
@@ -66,10 +98,12 @@ is_valid_pg_image() {
   if [ -z "$last_seg" ]; then
     return 1
   fi
+  local repo_name="$name_part"
+  local has_tag=0
   if [[ "$last_seg" == *:* ]]; then
-    local repo_seg="${last_seg%%:*}"
+    local repo_last="${last_seg%%:*}"
     local tag_seg="${last_seg#*:}"
-    if [ -z "$repo_seg" ] || [ -z "$tag_seg" ] || [[ "$tag_seg" == *:* ]]; then
+    if [ -z "$repo_last" ] || [ -z "$tag_seg" ] || [[ "$tag_seg" == *:* ]]; then
       return 1
     fi
     if ! [[ "$tag_seg" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
@@ -80,15 +114,45 @@ is_valid_pg_image() {
     if [ "$tag_lower" = "latest" ]; then
       return 1
     fi
-    return 0
+    if [[ "$name_part" == */* ]]; then
+      repo_name="${name_part%/*}/${repo_last}"
+    else
+      repo_name="$repo_last"
+    fi
+    has_tag=1
   fi
-  [ "$has_digest" = "1" ]
+  if [ "$has_tag" != "1" ] && [ "$has_digest" != "1" ]; then
+    return 1
+  fi
+  local IFS='/'
+  local segs=()
+  read -r -a segs <<< "$repo_name"
+  local seg_count="${#segs[@]}"
+  if [ "$seg_count" -eq 0 ]; then
+    return 1
+  fi
+  local start_idx=0
+  if [ "$seg_count" -ge 2 ] && { [[ "${segs[0]}" == *.* ]] || [[ "${segs[0]}" == *:* ]] || [ "${segs[0]}" = "localhost" ]; }; then
+    if ! is_valid_registry_domain "${segs[0]}"; then
+      return 1
+    fi
+    start_idx=1
+  fi
+  if [ "$start_idx" -ge "$seg_count" ]; then
+    return 1
+  fi
+  local i
+  for (( i = start_idx; i < seg_count; i++ )); do
+    if ! is_valid_repo_component "${segs[$i]}"; then
+      return 1
+    fi
+  done
+  return 0
 }
 
 if [ "${PG_IMAGE+set}" = "set" ]; then
   if ! is_valid_pg_image "$PG_IMAGE"; then
-    echo "pg-gate: PG_IMAGE must be a pinned image tag (not :latest) or @sha256:<64-hex> digest" >&2
-    exit 2
+    usage_error "PG_IMAGE must be a valid image reference with a pinned tag (not :latest) or @sha256:<64-hex> digest"
   fi
 else
   PG_IMAGE="postgres:16.4-alpine"   # 钉装：镜像 tag 显式记录，漂移即换门
@@ -96,8 +160,7 @@ fi
 
 if [ "${PG_PORT+set}" = "set" ]; then
   if ! [[ "$PG_PORT" =~ ^(0|[1-9][0-9]{0,4})$ ]] || [ "$PG_PORT" -gt 65535 ]; then
-    echo "pg-gate: PG_PORT must be 0 or an integer port 1-65535" >&2
-    exit 2
+    usage_error "PG_PORT must be 0 or an integer port 1-65535"
   fi
 else
   PG_PORT="0"
@@ -105,10 +168,9 @@ fi
 
 RECORD_ABS=""
 if [ -n "$RECORD_ARG" ]; then
-  RECORD_ABS="$(node -e 'const path=require("node:path");console.log(path.resolve(process.argv[1],process.argv[2]))' "$CALLER_PWD" "$RECORD_ARG")" || exit 2
+  RECORD_ABS="$(node -e 'const path=require("node:path");console.log(path.resolve(process.argv[1],process.argv[2]))' "$CALLER_PWD" "$RECORD_ARG")" || usage_error "--record path could not be resolved"
   if [ -d "$RECORD_ABS" ]; then
-    echo "pg-gate: --record path must be a regular file, not a directory" >&2
-    exit 2
+    usage_error "--record path must be a regular file, not a directory"
   fi
 fi
 
