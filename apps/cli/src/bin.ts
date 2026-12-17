@@ -653,11 +653,12 @@ export async function main(argv: string[]): Promise<number> {
   const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_PATROL || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "search", "link", "import", "ingest", "rescope", "promote", "rm", "remove", "supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show", "rm", "restore"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_AGENT_READ = group === "agent" && ["brief", "log", "metrics"].includes(action || "");
+  const PG_LIBRARY = group === "library" && ["list", "show"].includes(action || "");
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
-    const refused = !(PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_READ || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
+    const refused = !(PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_READ || PG_LIBRARY || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief/log/metrics; B8: agent match | kb add/list/show/search/link/import/rescope/promote/rm/remove/supersede/unsupersede/deprecate/undeprecate/ingest | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source add/fetch/list/show/search/rm | evidence add/list/show/assess/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration/evaluate | skill add/import/list/show/match/rm/enable/disable/link | predict list/score/audit | config list/get/set/reset | produce list/show/section/spec/design/export/outline/report | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief/log/metrics | library list/show; B8: agent match | kb add/list/show/search/link/import/rescope/promote/rm/remove/supersede/unsupersede/deprecate/undeprecate/ingest | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source add/fetch/list/show/search/rm | evidence add/list/show/assess/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration/evaluate | skill add/import/list/show/match/rm/enable/disable/link | predict list/score/audit | config list/get/set/reset | produce list/show/section/spec/design/export/outline/report | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
 
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
@@ -677,7 +678,7 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
   }
-  const rejectSqliteWorkspace = PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_READ || (group === "db" && (action === "init" || action === "snapshot"));
+  const rejectSqliteWorkspace = PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_READ || PG_LIBRARY || (group === "db" && (action === "init" || action === "snapshot"));
   if (pgUrl && rejectSqliteWorkspace && require("node:fs").existsSync(dbPath(home))) { bad(ctx, `conflicting targets: SQLite file ${dbPath(home)} present in the selected PG workspace; use a separate YGL_HOME (no SQLite fallback)`); return 2; }
   try {
     if (pgUrl || require("node:fs").existsSync(require("node:path").join(home, "pg-binding.json"))) {
@@ -753,77 +754,79 @@ export async function main(argv: string[]): Promise<number> {
       {
         const ds = await orm.getPgOrm(pgUrl);
         await checkBoundPgSchema(ds, home, pgUrl);
-        const eventColumns = ["id", "ts", "actor", "kind", "entity", "entity_id", "payload", "level", "seq"];
+        const cw = (s: string) => s.split(" ");
+        const kv = cw("key value");
+        const eventColumns = cw("id ts actor kind entity entity_id payload level seq");
         // #176 W5b: schema version first, before any capability probe or binding write.
         await requirePgSchemaVersion(ds, SCHEMA_VERSION);
         if (PG_RESEARCH && action === "query") {
-          await requirePgColumns(ds, { queries: ["id", "project_id", "text", "engine", "status", "note", "content_hash", "created"], query_sources: ["query_id", "source_id", "note", "created"], events: eventColumns });
+          await requirePgColumns(ds, { queries: cw("id project_id text engine status note content_hash created"), query_sources: cw("query_id source_id note created"), events: eventColumns });
         }
         if (group === "kb" && ["link", "import", "ingest", "promote", "rm", "remove", "supersede", "unsupersede", "deprecate", "undeprecate", "list", "show"].includes(action || "")) {
-          const kbLinkCols = ["from_id", "to_id", "rel"];
-          const relCols = "id src_type src_id dst_type dst_id rel weight created".split(" ");
-          const kbCols = "id title body source_url origin tags confidence reuse content_hash scope created updated ngram ngram_tsv".split(" ");
-          await requirePgColumns(ds, action === "link" ? { kb_notes: ["id", "title"], kb_links: kbLinkCols }
-            : action === "rm" || action === "remove" ? { kb_notes: ["id", "title"], kb_links: kbLinkCols, events: eventColumns }
-            : ["supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "") ? { kb_notes: "id title scope origin".split(" "), artifacts: ["id", "project_id"], relations: relCols, events: eventColumns }
+          const kbLinkCols = cw("from_id to_id rel");
+          const relCols = cw("id src_type src_id dst_type dst_id rel weight created");
+          const kbCols = cw("id title body source_url origin tags confidence reuse content_hash scope created updated ngram ngram_tsv");
+          await requirePgColumns(ds, action === "link" ? { kb_notes: cw("id title"), kb_links: kbLinkCols }
+            : action === "rm" || action === "remove" ? { kb_notes: cw("id title"), kb_links: kbLinkCols, events: eventColumns }
+            : ["supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "") ? { kb_notes: cw("id title scope origin"), artifacts: cw("id project_id"), relations: relCols, events: eventColumns }
             : action === "list" || action === "show" ? { kb_notes: kbCols.slice(0, -2), ...(action === "show" ? { kb_links: kbLinkCols } : {}), relations: relCols, events: eventColumns }
-            : action === "promote" ? { kb_notes: "id title body tags scope".split(" "), relations: relCols, evidence: ["id"], claims: ["id"], skills: "id name version description body tags origin enabled hits scope created updated ngram ngram_tsv".split(" "), events: eventColumns }
-            : action === "ingest" ? { artifacts: ["id", "title", "content", "kind"], kb_notes: kbCols, events: eventColumns }
+            : action === "promote" ? { kb_notes: cw("id title body tags scope"), relations: relCols, evidence: ["id"], claims: ["id"], skills: cw("id name version description body tags origin enabled hits scope created updated ngram ngram_tsv"), events: eventColumns }
+            : action === "ingest" ? { artifacts: cw("id title content kind"), kb_notes: kbCols, events: eventColumns }
             : { kb_notes: kbCols });
         }
         if (PG_RESEARCH && action === "claim") {
-          await requirePgColumns(ds, { claims: ["id", "project_id", "text", "status", "confidence", "content_hash", "created", "updated", "channel", "scope"], ...(args._[2] === "calibration" ? { events: eventColumns } : {}) });
+          await requirePgColumns(ds, { claims: cw("id project_id text status confidence content_hash created updated channel scope"), ...(args._[2] === "calibration" ? { events: eventColumns } : {}) });
         }
         if (PG_RESEARCH && ["source", "evidence"].includes(action || "") && args._[2] === "rm") {
-          await requirePgColumns(ds, { sources: ["id", "project_id", "title", "ngram", "ngram_tsv"], evidence: ["id", "project_id", "source_id", "quote", "ngram", "ngram_tsv"], claims: ["id", "project_id", "text", "status", "updated"], claim_evidence: ["claim_id", "evidence_id", "stance"], events: eventColumns });
+          await requirePgColumns(ds, { sources: cw("id project_id title ngram ngram_tsv"), evidence: cw("id project_id source_id quote ngram ngram_tsv"), claims: cw("id project_id text status updated"), claim_evidence: cw("claim_id evidence_id stance"), events: eventColumns });
         }
         if (PG_RESEARCH && action === "source" && args._[2] === "fetch") {
-          await requirePgColumns(ds, { sources: ["id", "project_id", "url", "title", "url_hash", "content_hash", "abstract", "content", "engine", "relevance", "confidence", "tags", "retrieved_at", "created", "ngram", "ngram_tsv"], projects: ["id", "name", "status"], config: ["key", "value"], events: eventColumns });
+          await requirePgColumns(ds, { sources: cw("id project_id url title url_hash content_hash abstract content engine relevance confidence tags retrieved_at created ngram ngram_tsv"), projects: cw("id name status"), config: kv, events: eventColumns });
         }
         if (PG_RESEARCH && action === "evidence" && args._[2] === "assess") {
-          await requirePgColumns(ds, { evidence: ["id", "project_id", "source_id", "quote", "note", "locator"], sources: ["id", "title", "url"], projects: ["id", "name", "status"], events: eventColumns });
+          await requirePgColumns(ds, { evidence: cw("id project_id source_id quote note locator"), sources: cw("id title url"), projects: cw("id name status"), events: eventColumns });
         }
         if (PG_RESEARCH && action === "claim" && ["link", "unlink", "resolve", "unresolve"].includes(args._[2] || "")) {
-          await requirePgColumns(ds, { claims: ["id", "project_id", "text", "status", "updated", "channel"], evidence: ["id", "project_id", "source_id"], claim_evidence: ["claim_id", "evidence_id", "stance"], events: eventColumns });
+          await requirePgColumns(ds, { claims: cw("id project_id text status updated channel"), evidence: cw("id project_id source_id"), claim_evidence: cw("claim_id evidence_id stance"), events: eventColumns });
         }
         if (PG_TECHTREE) {
-          await requirePgColumns(ds, { trees: ["id", "project_id", "name", "note", "created"], nodes: ["id", "tree_id", "key", "name", "kind", "tier", "cost", "cost_unit", "payload", "tags", "created", "ngram"], node_edges: ["id", "tree_id", "parent_id", "child_id", "rel", "mode", "required", "min_level", "weight", "note", "created"], node_state: ["tree_id", "node_id", "context", "status", "updated"], node_index: ["tree_id", "built_at", "dirty", "topo_order", "tiers", "in_degree"], node_closure: ["tree_id", "ancestor", "descendant", "depth"], node_conditions: ["id", "node_id", "name", "kind", "expr", "op", "value", "required", "effect", "weight", "note", "created"], ...(group === "node" && action === "import" ? { meta: ["key", "value"], relations: ["src_type", "src_id", "dst_type", "dst_id"] } : {}), events: eventColumns });
+          await requirePgColumns(ds, { trees: cw("id project_id name note created"), nodes: cw("id tree_id key name kind tier cost cost_unit payload tags created ngram"), node_edges: cw("id tree_id parent_id child_id rel mode required min_level weight note created"), node_state: cw("tree_id node_id context status updated"), node_index: cw("tree_id built_at dirty topo_order tiers in_degree"), node_closure: cw("tree_id ancestor descendant depth"), node_conditions: cw("id node_id name kind expr op value required effect weight note created"), ...(group === "node" && action === "import" ? { meta: kv, relations: cw("src_type src_id dst_type dst_id") } : {}), events: eventColumns });
         }
         if (PG_VERIFY) {
           await requirePgColumns(ds, {
-            verifier_instances: "id identity_sha256 kind pack pack_version binding owner schedule state note created updated incarnation binding_rev".split(" "),
-            verifier_leases: "instance_id generation holder attempt_id expires_at claimed_at claim_op_id terminal_run_id updated".split(" "),
-            verifier_op_receipts: "op_id instance_id kind actor request_sha256 generation outcome result_json created".split(" "),
-            verifier_runs: "id instance_id verdict judged_at target_sha payload_sha256 archive_sha256 created mode lease_generation attempt_id op_id evidence_ref publish_state".split(" "),
-            verifier_packs: "id name version scope manifest_sha256 engine contract_version tags_json specs_json signing_key_id signature signature_status state note created updated".split(" "),
+            verifier_instances: cw("id identity_sha256 kind pack pack_version binding owner schedule state note created updated incarnation binding_rev"),
+            verifier_leases: cw("instance_id generation holder attempt_id expires_at claimed_at claim_op_id terminal_run_id updated"),
+            verifier_op_receipts: cw("op_id instance_id kind actor request_sha256 generation outcome result_json created"),
+            verifier_runs: cw("id instance_id verdict judged_at target_sha payload_sha256 archive_sha256 created mode lease_generation attempt_id op_id evidence_ref publish_state"),
+            verifier_packs: cw("id name version scope manifest_sha256 engine contract_version tags_json specs_json signing_key_id signature signature_status state note created updated"),
             events: eventColumns,
           });
         }
         if (PG_PREDICT) {
-          await requirePgColumns(ds, { claims: ["id", "project_id", "text", "status", "confidence", "channel", "created", "updated"], claim_evidence: ["claim_id", "evidence_id", "stance"], evidence: ["id", "project_id", "source_id", "note", "created"] });
+          await requirePgColumns(ds, { claims: cw("id project_id text status confidence channel created updated"), claim_evidence: cw("claim_id evidence_id stance"), evidence: cw("id project_id source_id note created") });
         }
         if (PG_SKILL || PG_AGENT_MATCH) {
           const skillWrite = PG_SKILL && PG_SKILL_WRITES.has(action || "");
-          const searchCols = action === "add" || action === "import" ? ["ngram", "ngram_tsv"] : action === "match" ? ["ngram_tsv"] : [];
+          const searchCols = action === "add" || action === "import" ? cw("ngram ngram_tsv") : action === "match" ? ["ngram_tsv"] : [];
           await requirePgColumns(ds, {
-            skills: ["id", "name", "version", "description", "body", "tags", "origin", "enabled", "hits", "scope", "created", "updated", ...searchCols],
-            skill_refs: ["id", "skill_id", "path", "content"],
-            relations: ["src_type", "src_id", "dst_type", "dst_id", "rel", ...(action === "match" ? ["id", "created"] : [])],
+            skills: [...cw("id name version description body tags origin enabled hits scope created updated"), ...searchCols],
+            skill_refs: cw("id skill_id path content"),
+            relations: [...cw("src_type src_id dst_type dst_id rel"), ...(action === "match" ? cw("id created") : [])],
             ...(action === "match" || (skillWrite && (action === "add" || action === "import")) ? { events: eventColumns } : {}),
           });
         }
         if (PG_TASK) {
-          await requirePgColumns(ds, { artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"], projects: ["id", "name", "status"], events: eventColumns, ...(action === "stale" ? { config: ["key", "value"] } : {}),
+          await requirePgColumns(ds, { artifacts: cw("id project_id kind title format content version created updated meta"), projects: cw("id name status"), events: eventColumns, ...(action === "stale" ? { config: kv } : {}),
             // --node writes the task first, then the relation: check the relation side up front too.
-            ...(action === "add" && args.flags.node !== undefined ? { relations: "id src_type src_id dst_type dst_id rel weight created".split(" "), trees: ["id", "name"], nodes: ["id", "tree_id", "key", "name"], meta: ["key", "value"] } : {}) });
+            ...(action === "add" && args.flags.node !== undefined ? { relations: cw("id src_type src_id dst_type dst_id rel weight created"), trees: cw("id name"), nodes: cw("id tree_id key name"), meta: kv } : {}) });
         }
         if (PG_CONFIG) {
-          await requirePgColumns(ds, { config: ["key", "value", "note", "updated"], ...(PG_CONFIG_W ? { events: eventColumns } : {}) });
+          await requirePgColumns(ds, { config: cw("key value note updated"), ...(PG_CONFIG_W ? { events: eventColumns } : {}) });
         }
         if (PG_REL) {
           const cols: Record<string, string[]> = Object.fromEntries(
             "relations:id src_type src_id dst_type dst_id rel weight created|meta:key value|trees:id project_id name|nodes:id tree_id key name|claims:id project_id text|evidence:id project_id quote|sources:id project_id title|queries:id project_id text|kb_notes:id title scope origin|artifacts:id project_id kind title|skills:name description|projects:id name"
-              .split("|").map((e) => { const [t, c] = e.split(":"); return [t, c.split(" ")]; })
+              .split("|").map((e) => { const [t, c] = e.split(":"); return [t, cw(c)]; })
           );
           if (PG_REL_WRITES) cols.events = eventColumns;
           await requirePgColumns(ds, cols);
@@ -832,36 +835,36 @@ export async function main(argv: string[]): Promise<number> {
           const report = action === "report";
           const readsResearch = report || action === "outline";
           await requirePgColumns(ds, {
-            artifacts: ["id", "project_id", "kind", "title", "format", "content", "version", "created", "updated", "meta"],
-            projects: ["id", "name", "status", ...(readsResearch ? ["question"] : [])],
-            meta: ["key", "value"],
+            artifacts: cw("id project_id kind title format content version created updated meta"),
+            projects: [...cw("id name status"), ...(readsResearch ? ["question"] : [])],
+            meta: kv,
             ...(readsResearch ? {
-              claims: ["id", "project_id", "text", "status", "created", ...(report ? ["confidence"] : [])],
-              evidence: ["id", "project_id", "source_id", "quote", "created", ...(report ? ["locator"] : [])],
-              sources: ["id", "project_id", "title", ...(report ? ["url", "confidence", "relevance", "retrieved_at"] : [])],
+              claims: [...cw("id project_id text status created"), ...(report ? ["confidence"] : [])],
+              evidence: [...cw("id project_id source_id quote created"), ...(report ? ["locator"] : [])],
+              sources: [...cw("id project_id title"), ...(report ? cw("url confidence relevance retrieved_at") : [])],
               events: eventColumns,
             } : {}),
             ...(report ? {
-              relations: ["src_type", "src_id", "dst_type", "dst_id", "rel"],
-              claim_evidence: ["claim_id", "evidence_id"],
+              relations: cw("src_type src_id dst_type dst_id rel"),
+              claim_evidence: cw("claim_id evidence_id"),
             } : {}),
           });
         }
         if (PG_PROJECT_STATUS) {
-          await requirePgColumns(ds, { projects: ["id", "name", "status", "updated"], meta: ["key", "value"], events: eventColumns, ...(action === "rm" ? Object.fromEntries(["queries", "sources", "evidence", "claims", "artifacts", "trees"].map((t) => [t, ["project_id"]])) : {}) });
+          await requirePgColumns(ds, { projects: cw("id name status updated"), meta: kv, events: eventColumns, ...(action === "rm" ? Object.fromEntries(cw("queries sources evidence claims artifacts trees").map((t) => [t, ["project_id"]])) : {}) });
         }
         if (PG_JOB && action) {
           await requirePgColumns(ds, {
-            jobs: ["id", "title", "command", "every_minutes", "at", "enabled", "runs", "last_run", "status", "created", "project_id", "owner"],
-            runs: ["id", "job_id", "started", "finished", "rc", "output"],
-            ...(action === "list" ? { projects: ["id", "name"], meta: ["key", "value"], config: ["key", "value"] } : {}),
-            ...(action === "show" ? { config: ["key", "value"], events: eventColumns } : {}),
+            jobs: cw("id title command every_minutes at enabled runs last_run status created project_id owner"),
+            runs: cw("id job_id started finished rc output"),
+            ...(action === "list" ? { projects: cw("id name"), meta: kv, config: kv } : {}),
+            ...(action === "show" ? { config: kv, events: eventColumns } : {}),
           });
         }
         if (PG_PATROL) {
           await requirePgColumns(ds, {
-            patrol_checks: ["id", "name", "description", "severity", "enabled"],
-            patrol_findings: ["id", "check_id", "row_key", "severity", "status", "first_seen", "last_seen", "note"],
+            patrol_checks: cw("id name description severity enabled"),
+            patrol_findings: cw("id check_id row_key severity status first_seen last_seen note"),
           });
         }
         const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (["create", "retire", "state", "rebind"].includes(args._[2] || "") || (["patrol", "retention"].includes(args._[2] || "") && args.flags?.apply === true))) || (PG_VERIFY_LEASE && ["claim", "renew", "release"].includes(args._[2] || "")) || (PG_VERIFY_PACK && ["register", "retire"].includes(args._[2] || "")) || PG_VERIFY_RUN;

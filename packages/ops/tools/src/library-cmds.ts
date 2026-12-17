@@ -1,5 +1,6 @@
 /** library 命令壳：#275 市场经验库只读出口。解析参数 → library.ts → 输出。 */
 import type { Env } from "../../../core/database/src/types";
+import { pgFailure, PgCapabilityError } from "../../../core/database/src/pg-workspace";
 import { emitJson, ok, bad } from "../../../core/text/src/fmt";
 import { LIBRARY_LIST_USAGE } from "./library-usage";
 import { LIBRARY_KINDS, libraryList, libraryShow, type LibraryKind } from "./library";
@@ -39,6 +40,10 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
     return 2;
   } catch (e: any) {
     if (e && typeof e.rc === "number") { bad(ctx, e.message); return e.rc; }
+    if (env.pgUrl) {
+      bad(ctx, e instanceof PgCapabilityError ? e.message : pgFailure());
+      return 1;
+    }
     throw e;
   }
 }
