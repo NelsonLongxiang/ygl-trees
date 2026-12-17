@@ -18,8 +18,8 @@
  * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>" [--metric <key>]] [--platform <os>] [--record <file.json>] [--json]
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -128,9 +128,43 @@ if (
   console.error("ratchet: --record requires one output file path");
   process.exit(2);
 }
+function canonicalPath(p) {
+  const real = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+  const abs = resolve(p);
+  const tailParts = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tailParts.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(real(cur), ...tailParts);
+  } catch {
+    return abs;
+  }
+}
+
+function isSameFilePath(a, b) {
+  const ca = canonicalPath(a);
+  const cb = canonicalPath(b);
+  if (ca === cb || (process.platform === "win32" && ca.toLowerCase() === cb.toLowerCase())) return true;
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (sa.dev && sb.dev && sa.ino && sb.ino && sa.dev === sb.dev && sa.ino === sb.ino) return true;
+  } catch {}
+  return false;
+}
+
 const recordPath = recordValues.length === 1 ? resolve(recordValues[0]) : null;
 if (recordPath && existsSync(recordPath) && statSync(recordPath).isDirectory()) {
   console.error(`ratchet: --record path is a directory: ${recordPath}`);
+  process.exit(2);
+}
+if (recordPath && isSameFilePath(recordPath, BASELINE)) {
+  console.error(`ratchet: --record path must not collide with ratchet-baseline.json: ${recordPath}`);
   process.exit(2);
 }
 

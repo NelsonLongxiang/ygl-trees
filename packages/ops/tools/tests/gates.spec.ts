@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, spawnSync, execSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -715,6 +715,8 @@ describe("#96 G6 ratchet attribution", () => {
       const badReceipt = join(root, "receipts/should-not-exist.json");
       const dirTarget = join(root, "receipts/existing-dir");
       mkdirSync(dirTarget, { recursive: true });
+      const symlinkTarget = join(root, "receipts/baseline-link.json");
+      if (process.platform !== "win32") symlinkSync(baselinePath, symlinkTarget);
       for (const flags of [
         ["--bogus"],
         ["--reason", "#96: forgot --write"],
@@ -727,6 +729,10 @@ describe("#96 G6 ratchet attribution", () => {
         ["--record", badReceipt, "--record", badReceipt],
         ["--record=" + badReceipt],
         ["--record", dirTarget],
+        ["--record", baselinePath],
+        ["--record", "ratchet-baseline.json"],
+        ["--write", "--reason", "#96: collide baseline", "--record", baselinePath],
+        ...(process.platform !== "win32" ? [["--record", symlinkTarget], ["--write", "--reason", "#96: collide symlink", "--record", symlinkTarget]] : []),
       ]) {
         const r = run([script, ...flags], { cwd: root });
         expect(r.status, JSON.stringify(flags) + "\n" + r.stderr).toBe(2);
