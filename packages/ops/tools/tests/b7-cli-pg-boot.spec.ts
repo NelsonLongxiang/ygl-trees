@@ -31,11 +31,43 @@ describe.skipIf(!HAS_BIN)("B7 CLI boot PG branch", () => {
   afterAll(() => rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   it("write command in PG mode → rc2 named refusal, no SQLite file created", () => {
-    const r = run(["kb", "ingest", "missing-artifact", "--json"], { YGL_DB_URL: PG });
+    const r = run(["job", "tick", "--json"], { YGL_DB_URL: PG });
     expect(r.rc).toBe(2);
     expect(r.raw).toMatch(/PG mode/);
     expect(r.raw).toMatch(/PG-direct faces: db stats/);
     expect(existsSync(join(HOME, "ygl-trees.db"))).toBe(false); // 不静默建库
+  });
+
+  it("W1 S3: kb ingest enters PG business path (preflight rc2, session rc2, masked rc1, no SQLite fallback)", () => {
+    const badHome = join(HOME, "kb-ingest-bad");
+    for (const argv of [
+      ["kb", "ingest", "--json"],
+      ["kb", "ingest", "art-1", "--scope", "--json"],
+      ["kb", "ingest", "art-1", "--scope=bad:scope:extra", "--json"],
+    ]) {
+      const r = run(argv, { YGL_HOME: badHome, YGL_DB_URL: PG, YGL_SESSION: "w1-s3", YGL_NO_UPDATE_CHECK: "1" });
+      expect(r.rc, argv.join(" ") + ": " + r.raw).toBe(2);
+      expect(r.raw).not.toContain("secret");
+      expect(() => JSON.parse(r.out)).not.toThrow();
+    }
+    expect(existsSync(join(badHome, "ygl-trees.db"))).toBe(false);
+
+    const noSessHome = join(HOME, "kb-ingest-no-sess");
+    const rNoSess = run(["kb", "ingest", "art-1", "--json"], {
+      YGL_HOME: noSessHome, YGL_DB_URL: PG, YGL_SESSION: "", DSH_SESSION_ID: "", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rNoSess.rc, rNoSess.raw).toBe(2);
+    expect(JSON.parse(rNoSess.out).error).toContain("YGL_SESSION or DSH_SESSION_ID");
+    expect(existsSync(join(noSessHome, "ygl-trees.db"))).toBe(false);
+
+    const connHome = join(HOME, "kb-ingest-conn");
+    const rConn = run(["kb", "ingest", "art-1", "--scope=dept:ops", "--json"], {
+      YGL_HOME: connHome, YGL_DB_URL: PG, YGL_SESSION: "w1-s3", YGL_NO_UPDATE_CHECK: "1",
+    });
+    expect(rConn.rc, rConn.raw).toBe(1);
+    expect(JSON.parse(rConn.out).error).not.toContain("needs the SQLite workspace face");
+    expect(rConn.raw).not.toContain("secret");
+    expect(existsSync(join(connHome, "ygl-trees.db"))).toBe(false);
   });
 
   // #176 W4: node search moved to the PG read face — it now enters the PG business
@@ -366,14 +398,14 @@ describe.skipIf(!HAS_BIN)("#93 B7 PG boot hardening", () => {
         for (const [argv, expected] of [
           [["db", "path"], 0],
           [["doctor"], 1],
-          [["kb", "ingest", "missing-artifact"], 2],
+          [["job", "tick"], 2],
         ] as Array<[string[], number]>) {
           const caseHome = mkdtempSync(join(HOME, "formatting-"));
           const r = run([...argv, ...(json ? ["--json"] : [])], { YGL_HOME: caseHome, YGL_DB_URL: target.value, YGL_NO_UPDATE_CHECK: "1" });
           expect(r.rc, argv.join(" ") + (target.valid ? " valid target" : " invalid target")).toBe(target.valid ? expected : 2);
           expect(r.raw).not.toContain(secret);
           expect(r.raw).not.toContain("fixture-user");
-          if (argv[0] === "kb") {
+          if (argv[0] === "job") {
             const message = json ? JSON.parse(r.out).error : r.raw;
             expect(message).toContain(`PG mode (YGL_DB_URL is set, ${target.value.length} chars): this command needs the SQLite workspace face`);
             for (const part of ["postgres://", "127.0.0.1:1", "[invalid", "/none", "application_name", "reader"]) {

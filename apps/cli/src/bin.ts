@@ -650,14 +650,14 @@ export async function main(argv: string[]): Promise<number> {
   // #176 W1: PG owns the queue; run evaluates checks on a SQLite snapshot.
   const PG_PATROL = group === "patrol" && ["list", "findings", "add", "rm", "run", "ack", "fp", "fix"].includes(action || "");
   const PG_PATROL_WRITE = PG_PATROL && !["list", "findings"].includes(action || "");
-  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_PATROL || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "search", "link", "import", "rescope", "promote", "rm", "remove", "supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show", "rm", "restore"].includes(action || ""));
+  const PG_BUSINESS = PG_RESEARCH || PG_TECHTREE || PG_VERIFY || PG_TASK || PG_CONFIG || PG_REL || PG_PRODUCE || PG_JOB || PG_PATROL || PG_SKILL || PG_PREDICT || (group === "kb" && ["add", "list", "show", "search", "link", "import", "ingest", "rescope", "promote", "rm", "remove", "supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "")) || (group === "project" && ["new", "use", "list", "show", "rm", "restore"].includes(action || ""));
   const VERIFY_PG_FREE = group === "verify" && (action === "self-check" || (action === "pack" && PACK_READONLY_SUBS.includes(args._[2] || "")));
   const PG_AGENT_READ = group === "agent" && ["brief", "log", "metrics"].includes(action || "");
   const PG_DIRECT = new Set(["doctor", "webui", "version", "help", "llms"]);
   if (pgUrl) {
     const refused = !(PG_BUSINESS || PG_AGENT_MATCH || PG_AGENT_READ || PG_DIRECT.has(group) || VERIFY_PG_FREE || (group === "db" && (!action || PG_DB_ACTIONS.has(action))));
     if (refused) {
-      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief/log/metrics; B8: agent match | kb add/list/show/search/link/import/rescope/promote/rm/remove/supersede/unsupersede/deprecate/undeprecate | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source add/fetch/list/show/search/rm | evidence add/list/show/assess/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration/evaluate | skill add/import/list/show/match/rm/enable/disable/link | predict list/score/audit | config list/get/set/reset | produce list/show/section/spec/design/export/outline/report | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
+      bad(ctx, `PG mode (YGL_DB_URL is set, ${pgUrl.length} chars): this command needs the SQLite workspace face; PG-direct faces: db stats | db path | db upgrade | db bind-pg | db export | db import | db init | db snapshot | doctor | verify self-check | verify pack lint/inspect/discover | webui | agent brief/log/metrics; B8: agent match | kb add/list/show/search/link/import/rescope/promote/rm/remove/supersede/unsupersede/deprecate/undeprecate/ingest | project new/use/list/show/rm/restore (rm archives; no --force) | tree new/list/show/use | node add/list/show/search/link/unlink/rm/move/index/validate/cond/unlock/lock/can/ready/path/parents/children/ancestors/descendants/export/import/timeline | task add/list/doing/done/todo/reopen/cancel/assign/stale | rel add/rm/list/prune | research query add/attach/list/done | source add/fetch/list/show/search/rm | evidence add/list/show/assess/rm | claim add/list/show/link/unlink/resolve/unresolve/rescope/calibration/evaluate | skill add/import/list/show/match/rm/enable/disable/link | predict list/score/audit | config list/get/set/reset | produce list/show/section/spec/design/export/outline/report | job list/show/logs | patrol list/findings | verify instance create/list/show/retire/state/rebind/cutover-check/fleet/patrol/retention | verify lease claim/renew/release/receipt/accept/publish | verify pack register/list/show/resolve/retire`);
 
       if (!ctx.json) out(ctx, paint(C.dim, "  drop YGL_DB_URL for the normal SQLite workspace, or point it at a PG mirror for read/maintenance faces (B7)", ctx.color));
       return 2;
@@ -742,6 +742,14 @@ export async function main(argv: string[]): Promise<number> {
         : "";
       if (kbMsg) { bad(ctx, kbMsg); return 2; }
     }
+    if (group === "kb" && action === "ingest") {
+      if (!args._[2]) { bad(ctx, "usage: kb ingest <artifactId> [--scope <key>] [--force]"); return 2; }
+      if (args.flags.scope !== undefined) {
+        if (args.flags.scope === true) { bad(ctx, "--scope requires a value"); return 2; }
+        try { (await import("../../../packages/research/pipeline/src/writes")).validateScope(args.flags.scope); }
+        catch (e: any) { bad(ctx, e.message); return 2; }
+      }
+    }
     if (PG_RESEARCH && action === "source" && args._[2] === "fetch" && (!args._[3] || !/^https?:\/\//i.test(String(args._[3])))) {
       bad(ctx, "usage: research source fetch <http(s)://url> [--tags ..] [--confidence A|B|C]"); return 2;
     }
@@ -758,15 +766,17 @@ export async function main(argv: string[]): Promise<number> {
         if (PG_RESEARCH && action === "query") {
           await requirePgColumns(ds, { queries: ["id", "project_id", "text", "engine", "status", "note", "content_hash", "created"], query_sources: ["query_id", "source_id", "note", "created"], events: eventColumns });
         }
-        if (group === "kb" && ["link", "import", "promote", "rm", "remove", "supersede", "unsupersede", "deprecate", "undeprecate", "list", "show"].includes(action || "")) {
+        if (group === "kb" && ["link", "import", "ingest", "promote", "rm", "remove", "supersede", "unsupersede", "deprecate", "undeprecate", "list", "show"].includes(action || "")) {
           const kbLinkCols = ["from_id", "to_id", "rel"];
           const relCols = "id src_type src_id dst_type dst_id rel weight created".split(" ");
+          const kbCols = "id title body source_url origin tags confidence reuse content_hash scope created updated ngram ngram_tsv".split(" ");
           await requirePgColumns(ds, action === "link" ? { kb_notes: ["id", "title"], kb_links: kbLinkCols }
             : action === "rm" || action === "remove" ? { kb_notes: ["id", "title"], kb_links: kbLinkCols, events: eventColumns }
             : ["supersede", "unsupersede", "deprecate", "undeprecate"].includes(action || "") ? { kb_notes: "id title scope origin".split(" "), artifacts: ["id", "project_id"], relations: relCols, events: eventColumns }
             : action === "list" || action === "show" ? { kb_notes: "id title body source_url origin tags confidence reuse content_hash scope created updated".split(" "), ...(action === "show" ? { kb_links: kbLinkCols } : {}), relations: relCols, events: eventColumns }
             : action === "promote" ? { kb_notes: "id title body tags scope".split(" "), relations: relCols, evidence: ["id"], claims: ["id"], skills: "id name version description body tags origin enabled hits scope created updated ngram ngram_tsv".split(" "), events: eventColumns }
-            : { kb_notes: "id title body source_url origin tags confidence reuse content_hash created updated ngram ngram_tsv".split(" ") });
+            : action === "ingest" ? { artifacts: ["id", "title", "content", "kind"], kb_notes: kbCols, events: eventColumns }
+            : { kb_notes: kbCols });
         }
         if (PG_RESEARCH && action === "claim") {
           await requirePgColumns(ds, { claims: ["id", "project_id", "text", "status", "confidence", "content_hash", "created", "updated", "channel", "scope"], ...(args._[2] === "calibration" ? { events: eventColumns } : {}) });

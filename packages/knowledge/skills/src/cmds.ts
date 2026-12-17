@@ -255,15 +255,15 @@ export async function run(env: Env, action: string, rest: string[], args: any): 
         return 2;
       }
       const forceKb = args.flags.force === true || args.flags.force === "true";
-      return sqliteOrm(env)
+      return workspaceOrm(env)
         .then((ds) => writes_kbIngestArtifact(ds, rest[0], forceKb, scope))
         .then((r): number => {
           writeResult(ctx, r as any, (row) => `artifact ingested into kb: ${row.id}  ${clip(row.title, 50)}`);
           return 0;
         })
         .catch((e: any): number => {
-          bad(ctx, env.pgUrl ? (e instanceof PgCapabilityError ? e.message : pgFailure()) : e?.message || String(e));
-          return 1;
+          bad(ctx, e?.rc === 2 || e instanceof PgCapabilityError ? e.message : env.pgUrl ? pgFailure() : e?.message || String(e));
+          return typeof e?.rc === "number" ? e.rc : 1;
         });
     }
     case "rescope": { // #276：改笔记 grant scope；--scope 必给（可空串=未归属）

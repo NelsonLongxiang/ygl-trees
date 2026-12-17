@@ -203,4 +203,40 @@ describe.skipIf(!adminUrl)("B8 batch 3 D knowledge CLI (official migration)", ()
     expect((await client.query("SELECT id FROM events WHERE kind='kb.rm' AND entity_id=$1",[n1])).rows).toHaveLength(1);
     expect(cli(["kb","remove",n1,"--json"]).rc).toBe(1);
   });
+  it("kb ingest reads PG artifacts in one transaction, populates ngram_tsv, preserves scope on duplicate, supports --force, and rolls back on event failure",async()=>{
+    json(cli(["project","new","ingest-proj","--json"]));
+    const art=json(cli(["produce","section","Ingest Fixture","--body","searchable 中文 artifact body","--json"]));
+    const first=json(cli(["kb","ingest",art.id,"--scope=dept:ops","--json"]));
+    expect(first).toMatchObject({title:"Ingest Fixture",body:"searchable 中文 artifact body",tags:"section",origin:`artifact:${art.id}`,confidence:"B",scope:"dept:ops"});
+    expect(first.duplicate).toBeUndefined();
+    expect(first.ngram).toBeUndefined();
+    expect(first.ngram_tsv).toBeUndefined();
+    expect((await client.query("SELECT id FROM kb_notes WHERE id=$1 AND ngram_tsv @@ to_tsquery('simple','searchable')",[first.id])).rows).toEqual([{id:first.id}]);
+    expect((await client.query("SELECT id FROM events WHERE kind='kb.add' AND entity_id=$1",[first.id])).rows).toHaveLength(1);
+
+    const dup=json(cli(["kb","ingest",art.id,"--scope=restricted","--json"]));
+    expect(dup).toMatchObject({id:first.id,scope:"dept:ops",duplicate:true});
+    expect((await client.query("SELECT id FROM events WHERE kind='kb.add' AND entity_id=$1",[first.id])).rows).toHaveLength(1);
+
+    const forced=json(cli(["kb","ingest",art.id,"--force","--scope=bench:shared","--json"]));
+    expect(forced.id).not.toBe(first.id);
+    expect(forced).toMatchObject({origin:`artifact:${art.id}`,scope:"bench:shared"});
+    expect(forced.duplicate).toBeUndefined();
+
+    const missing=cli(["kb","ingest","no-such-art","--json"]);
+    expect(missing.rc).toBe(1);
+    expect(JSON.parse(missing.out).error).toContain("artifact not found: no-such-art");
+
+    const rbArt=json(cli(["produce","section","Ingest Rollback","--body","rollback body","--json"]));
+    await client.query("CREATE FUNCTION b8_kbingest_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='kb.add' AND NEW.payload='Ingest Rollback' THEN RAISE EXCEPTION 'fixture ingest'; END IF; RETURN NEW; END $$");
+    await client.query("CREATE TRIGGER b8_kbingest_abort BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION b8_kbingest_abort()");
+    try{
+      expect(cli(["kb","ingest",rbArt.id,"--json"]).rc).toBe(1);
+      expect((await client.query("SELECT id FROM kb_notes WHERE title='Ingest Rollback'")).rows).toEqual([]);
+      expect((await client.query("SELECT id FROM events WHERE kind='kb.add' AND payload='Ingest Rollback'")).rows).toEqual([]);
+    }finally{
+      await client.query("DROP TRIGGER b8_kbingest_abort ON events");
+      await client.query("DROP FUNCTION b8_kbingest_abort()");
+    }
+  });
 });
