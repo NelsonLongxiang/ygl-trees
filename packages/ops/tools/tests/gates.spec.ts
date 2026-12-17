@@ -1872,6 +1872,131 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
+
+  it("#96 G5 --verify validates clean run receipts against --head and rejects check-anchors, subset, dirty, stale-head, unkilled, and forged receipts", () => {
+    mkdirSync(join(REPO, "tmp"), { recursive: true });
+    const root = mkdtempSync(join(REPO, "tmp/g5-verify-"));
+    const outDir = mkdtempSync(join(REPO, "tmp/g5-verify-out-"));
+    try {
+      const git = (args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git(["init", "-b", "main"]);
+      git(["config", "user.email", "t@t"]);
+      git(["config", "user.name", "t"]);
+      writeFileSync(join(root, "a.js"), "export const A = 1;\n");
+      writeFileSync(join(root, "b.js"), "export const B = 2;\n");
+      writeFileSync(join(root, "check-a.mjs"), 'import { readFileSync } from "node:fs"; if (!readFileSync("a.js","utf8").includes("A = 1")) process.exit(1);\n');
+      writeFileSync(join(root, "check-b.mjs"), 'import { readFileSync } from "node:fs"; if (!readFileSync("b.js","utf8").includes("B = 2")) process.exit(1);\n');
+      git(["add", "."]);
+      git(["commit", "-m", "init"]);
+      const c1 = git(["rev-parse", "HEAD"]);
+
+      const manifest = join(outDir, "pins.json");
+      writeFileSync(manifest, JSON.stringify({
+        pins: [
+          { id: "p1", issue: "#96", file: "a.js", anchor: "A = 1", replacement: "A = 9", testCmd: ["$NODE", "check-a.mjs"] },
+          { id: "p2", issue: "#96", file: "b.js", anchor: "B = 2", replacement: "B = 9", testCmd: ["$NODE", "check-b.mjs"] },
+        ],
+      }, null, 2));
+
+      const goodRec = join(outDir, "good.json");
+      const recRun = run(["scripts/mutation-pins.mjs", "--root", root, "--manifest", manifest, "--record", goodRec, "--json"]);
+      expect(recRun.status, recRun.stdout + recRun.stderr).toBe(0);
+
+      // 1) Genuine clean full-set run receipt passes --verify against matching --head.
+      const vOk = run(["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", "HEAD", "--root", root, "--manifest", manifest, "--json"]);
+      expect(vOk.status, vOk.stdout + vOk.stderr).toBe(0);
+      expect(JSON.parse(vOk.stdout)).toMatchObject({
+        schema: "ygl.g5.mutation-pins.v1",
+        gate: "G5",
+        mode: "verify",
+        ok: true,
+        head_sha: c1,
+        expected_head: c1,
+        pins_verified: 2,
+        findings: [],
+      });
+
+      // 2) --check-anchors receipt is refused (bad-mode).
+      const anchorRec = join(outDir, "anchors.json");
+      expect(run(["scripts/mutation-pins.mjs", "--check-anchors", "--root", root, "--manifest", manifest, "--record", anchorRec, "--json"]).status).toBe(0);
+      const vAnchor = run(["scripts/mutation-pins.mjs", "--verify", anchorRec, "--head", c1, "--root", root, "--manifest", manifest, "--json"]);
+      expect(vAnchor.status).toBe(1);
+      expect(JSON.parse(vAnchor.stdout).findings.map((f: any) => f.kind)).toContain("bad-mode");
+
+      // 3) Subset --pin receipt is refused (pins-digest-mismatch + missing-pin).
+      const subsetRec = join(outDir, "subset.json");
+      expect(run(["scripts/mutation-pins.mjs", "--pin", "p1", "--root", root, "--manifest", manifest, "--record", subsetRec, "--json"]).status).toBe(0);
+      const vSubset = run(["scripts/mutation-pins.mjs", "--verify", subsetRec, "--head", c1, "--root", root, "--manifest", manifest, "--json"]);
+      expect(vSubset.status).toBe(1);
+      const subKinds = JSON.parse(vSubset.stdout).findings.map((f: any) => f.kind);
+      expect(subKinds).toContain("pins-digest-mismatch");
+      expect(subKinds).toContain("missing-pin");
+
+      // 4) Advancing HEAD makes earlier receipt stale (head-mismatch).
+      writeFileSync(join(root, "extra.txt"), "move head\n");
+      git(["add", "extra.txt"]);
+      git(["commit", "-m", "advance"]);
+      const vStale = run(["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", "HEAD", "--root", root, "--manifest", manifest, "--json"]);
+      expect(vStale.status).toBe(1);
+      expect(JSON.parse(vStale.stdout).findings.map((f: any) => f.kind)).toContain("head-mismatch");
+
+      // 5) Tampered receipts fail closed on every invariant.
+      const base = JSON.parse(readFileSync(goodRec, "utf8"));
+      const verifyMutated = (name: string, mut: (d: any) => void) => {
+        const copy = JSON.parse(JSON.stringify(base));
+        mut(copy);
+        const p = join(outDir, `${name}.json`);
+        writeFileSync(p, JSON.stringify(copy, null, 2));
+        const r = run(["scripts/mutation-pins.mjs", "--verify", p, "--head", c1, "--root", root, "--manifest", manifest, "--json"]);
+        expect(r.status, `${name}: ${r.stdout} ${r.stderr}`).toBe(1);
+        return JSON.parse(r.stdout).findings.map((f: any) => f.kind);
+      };
+      expect(verifyMutated("bad-schema", (d) => { d.schema = "wrong/1"; })).toContain("bad-schema");
+      expect(verifyMutated("bad-ts", (d) => { d.recorded_at = "1"; })).toContain("bad-recorded-at");
+      expect(verifyMutated("not-ok", (d) => { d.ok = false; })).toContain("not-ok");
+      expect(verifyMutated("dirty", (d) => { d.worktree_dirty = true; })).toContain("dirty-worktree");
+      expect(verifyMutated("dirty-null", (d) => { d.worktree_dirty = null; })).toContain("dirty-worktree");
+      expect(verifyMutated("survived", (d) => { d.pins[0].status = "survived"; })).toContain("pin-not-killed");
+      expect(verifyMutated("unrestored", (d) => { d.pins[1].restored = false; })).toContain("pin-not-killed");
+      expect(verifyMutated("count-mismatch", (d) => { d.killed = 1; })).toContain("count-mismatch");
+      const dupExtraKinds = verifyMutated("dup-extra", (d) => {
+        d.pins.push({ ...d.pins[0] }, { id: "ghost", ok: true, status: "killed", restored: true });
+      });
+      expect(dupExtraKinds).toContain("duplicate-pin");
+      expect(dupExtraKinds).toContain("unexpected-pin");
+
+      // 6) Invalid --verify CLI usage/paths/refs exit rc2.
+      const badJson = join(outDir, "bad.json");
+      writeFileSync(badJson, "{not json");
+      const arrJson = join(outDir, "arr.json");
+      writeFileSync(arrJson, "[]");
+      for (const badArgs of [
+        ["scripts/mutation-pins.mjs", "--head", "HEAD"],
+        ["scripts/mutation-pins.mjs", "--verify"],
+        ["scripts/mutation-pins.mjs", "--verify", "   "],
+        ["scripts/mutation-pins.mjs", "--verify", "--json"],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--verify", goodRec],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", c1, "--head", c1],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--record", join(outDir, "nope.json")],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--list"],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--check-anchors"],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--pin", "p1"],
+        ["scripts/mutation-pins.mjs", "--verify", outDir],
+        ["scripts/mutation-pins.mjs", "--verify", join(outDir, "missing.json")],
+        ["scripts/mutation-pins.mjs", "--verify", badJson],
+        ["scripts/mutation-pins.mjs", "--verify", arrJson],
+        ["scripts/mutation-pins.mjs", "--verify", goodRec, "--head", "no-such-ref", "--root", root],
+        ["scripts/mutation-pins.mjs", "--json", "--json"],
+        ["scripts/mutation-pins.mjs", "--list", "--check-anchors"],
+      ]) {
+        const r = run(badArgs);
+        expect(r.status, badArgs.join(" ") + "\n" + r.stderr).toBe(2);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
 
 // #96 元测试：钉住上面四条「依赖历史提交对象」的用例在环境正常时**确实跑了**。

@@ -11,6 +11,7 @@
  * 用法：
  *   node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json]
  *                                  [--record <receipt.json>] [--root <repo>] [--manifest <pins.json>]
+ *   node scripts/mutation-pins.mjs --verify <receipt.json> [--head <ref>] [--root <repo>] [--manifest <pins.json>] [--json]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -82,11 +83,17 @@ export const DEFAULT_PINS = [
   },
 ];
 
-const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--record", "--root", "--manifest"]);
+const SHA_RE = /^[0-9a-f]{40}$/i;
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const KNOWN_FLAGS = new Set(["--list", "--check-anchors", "--pin", "--json", "--record", "--root", "--manifest", "--verify", "--head"]);
 
 function usage(msg) {
   if (msg) console.error(`mutation-pins: ${msg}`);
-  console.error("usage: node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--record <file>] [--root <dir>] [--manifest <file>]");
+  console.error(
+    "usage:\n" +
+    "  node scripts/mutation-pins.mjs [--list] [--check-anchors] [--pin <id[,id...]>] [--json] [--record <file>] [--root <dir>] [--manifest <file>]\n" +
+    "  node scripts/mutation-pins.mjs --verify <receipt.json> [--head <ref>] [--root <dir>] [--manifest <file>] [--json]"
+  );
   process.exit(2);
 }
 
@@ -355,9 +362,16 @@ function parseCli(argv) {
   let root = DEFAULT_ROOT;
   let manifestPath = null;
   let recordPath = null;
+  let verifyPath = null;
+  let headRef = null;
   let seenRoot = false;
   let seenManifest = false;
   let seenRecord = false;
+  let seenVerify = false;
+  let seenHead = false;
+  let seenList = false;
+  let seenCheckAnchors = false;
+  let seenJson = false;
   let listOnly = false;
   let checkAnchorsOnly = false;
   let asJson = false;
@@ -366,10 +380,19 @@ function parseCli(argv) {
     const a = argv[i];
     if (!a.startsWith("--")) usage(`unexpected positional argument: ${a}`);
     if (!KNOWN_FLAGS.has(a)) usage(`unknown flag: ${a}`);
-    if (a === "--list") listOnly = true;
-    else if (a === "--check-anchors") checkAnchorsOnly = true;
-    else if (a === "--json") asJson = true;
-    else if (a === "--root") {
+    if (a === "--list") {
+      if (seenList) usage("duplicate --list");
+      seenList = true;
+      listOnly = true;
+    } else if (a === "--check-anchors") {
+      if (seenCheckAnchors) usage("duplicate --check-anchors");
+      seenCheckAnchors = true;
+      checkAnchorsOnly = true;
+    } else if (a === "--json") {
+      if (seenJson) usage("duplicate --json");
+      seenJson = true;
+      asJson = true;
+    } else if (a === "--root") {
       if (seenRoot) usage("duplicate --root");
       seenRoot = true;
       const v = argv[++i];
@@ -387,6 +410,18 @@ function parseCli(argv) {
       const v = argv[++i];
       if (!v || !v.trim() || v.startsWith("-")) usage("--record requires a file path");
       recordPath = resolve(v);
+    } else if (a === "--verify") {
+      if (seenVerify) usage("duplicate --verify");
+      seenVerify = true;
+      const v = argv[++i];
+      if (!v || !v.trim() || v.startsWith("-")) usage("--verify requires a receipt JSON file path");
+      verifyPath = resolve(v);
+    } else if (a === "--head") {
+      if (seenHead) usage("duplicate --head");
+      seenHead = true;
+      const v = argv[++i];
+      if (!v || !v.trim() || v.startsWith("-")) usage("--head requires a git commit ref");
+      headRef = v.trim();
     } else if (a === "--pin") {
       const v = argv[++i];
       if (!v || !v.trim() || v.startsWith("--")) usage("--pin requires one or more pin ids");
@@ -395,8 +430,132 @@ function parseCli(argv) {
       for (const id of ids) selectedIds.push(id);
     }
   }
+  if (headRef && !verifyPath) usage("--head requires --verify");
+  if (verifyPath && recordPath) usage("--verify cannot be combined with --record");
+  if (verifyPath && listOnly) usage("--verify cannot be combined with --list");
+  if (verifyPath && checkAnchorsOnly) usage("--verify cannot be combined with --check-anchors");
+  if (verifyPath && selectedIds.length > 0) usage("--verify cannot be combined with --pin");
+  if (listOnly && checkAnchorsOnly) usage("--list cannot be combined with --check-anchors");
   if (listOnly && recordPath) usage("--record cannot be combined with --list");
-  return { root, manifestPath, recordPath, listOnly, checkAnchorsOnly, asJson, selectedIds };
+  return { root, manifestPath, recordPath, verifyPath, headRef, listOnly, checkAnchorsOnly, asJson, selectedIds };
+}
+
+function runVerify(opts, allPins) {
+  if (!existsSync(opts.verifyPath)) usage(`receipt file not found: ${opts.verifyPath}`);
+  let st;
+  try {
+    st = statSync(opts.verifyPath);
+  } catch {
+    usage(`receipt file not found: ${opts.verifyPath}`);
+  }
+  if (!st.isFile()) usage(`receipt path is not a regular file: ${opts.verifyPath}`);
+
+  let receipt;
+  try {
+    receipt = JSON.parse(readFileSync(opts.verifyPath, "utf8"));
+  } catch (e) {
+    usage(`invalid receipt JSON (${opts.verifyPath}): ${e?.message || e}`);
+  }
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    usage(`receipt must be a JSON object: ${opts.verifyPath}`);
+  }
+
+  let expectedHead = null;
+  if (opts.headRef) {
+    const r = spawnSync("git", ["rev-parse", "--verify", `${opts.headRef}^{commit}`], {
+      cwd: opts.root,
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    const sha = !r.error && r.status === 0 ? String(r.stdout || "").trim() : "";
+    if (!SHA_RE.test(sha)) usage(`invalid --head ref: ${opts.headRef}`);
+    expectedHead = sha;
+  }
+
+  const expectedDigest = pinsDigest(allPins);
+  const findings = [];
+
+  if (receipt.schema !== RECEIPT_SCHEMA || receipt.gate !== "G5") {
+    findings.push({ kind: "bad-schema", detail: `expected schema=${RECEIPT_SCHEMA} gate=G5, got schema=${receipt.schema} gate=${receipt.gate}` });
+  }
+  if (receipt.mode !== "run") {
+    findings.push({ kind: "bad-mode", detail: `expected mode="run", got ${JSON.stringify(receipt.mode)}` });
+  }
+  if (typeof receipt.recorded_at !== "string" || !ISO_8601_RE.test(receipt.recorded_at) || Number.isNaN(Date.parse(receipt.recorded_at))) {
+    findings.push({ kind: "bad-recorded-at", detail: `invalid ISO 8601 recorded_at timestamp: ${String(receipt.recorded_at)}` });
+  }
+  if (receipt.ok !== true) {
+    findings.push({ kind: "not-ok", detail: `receipt.ok must be true, got ${JSON.stringify(receipt.ok)}` });
+  }
+  if (receipt.worktree_dirty !== false) {
+    findings.push({ kind: "dirty-worktree", detail: `release receipt requires worktree_dirty=false, got ${JSON.stringify(receipt.worktree_dirty)}` });
+  }
+  if (typeof receipt.head_sha !== "string" || !SHA_RE.test(receipt.head_sha)) {
+    findings.push({ kind: "head-mismatch", detail: `invalid 40-hex head_sha: ${String(receipt.head_sha)}` });
+  } else if (expectedHead && receipt.head_sha.toLowerCase() !== expectedHead.toLowerCase()) {
+    findings.push({ kind: "head-mismatch", detail: `expected head ${expectedHead}, receipt has ${receipt.head_sha}` });
+  }
+  if (receipt.pins_sha256 !== expectedDigest) {
+    findings.push({ kind: "pins-digest-mismatch", detail: `expected pins_sha256 ${expectedDigest}, got ${String(receipt.pins_sha256)}` });
+  }
+
+  const expectedIds = new Set(allPins.map((p) => p.id));
+  const seen = new Set();
+  if (!Array.isArray(receipt.pins)) {
+    findings.push({ kind: "bad-pins", detail: "receipt.pins must be an array" });
+  } else {
+    if (receipt.total !== allPins.length || receipt.killed !== allPins.length) {
+      findings.push({
+        kind: "count-mismatch",
+        detail: `expected killed=${allPins.length} total=${allPins.length}, got killed=${String(receipt.killed)} total=${String(receipt.total)}`,
+      });
+    }
+    for (const row of receipt.pins) {
+      const id = typeof row?.id === "string" ? row.id : "";
+      if (!expectedIds.has(id)) {
+        findings.push({ kind: "unexpected-pin", detail: `unexpected pin result: ${id || "<empty>"}` });
+        continue;
+      }
+      if (seen.has(id)) {
+        findings.push({ kind: "duplicate-pin", detail: `duplicate pin result: ${id}` });
+        continue;
+      }
+      seen.add(id);
+      if (row.ok !== true || row.status !== "killed" || row.restored !== true) {
+        findings.push({
+          kind: "pin-not-killed",
+          detail: `pin ${id} not verified killed+restored (ok=${String(row.ok)}, status=${String(row.status)}, restored=${String(row.restored)})`,
+        });
+      }
+    }
+    for (const pin of allPins) {
+      if (!seen.has(pin.id)) {
+        findings.push({ kind: "missing-pin", detail: `missing pin result: ${pin.id}` });
+      }
+    }
+  }
+
+  const ok = findings.length === 0;
+  const out = {
+    schema: RECEIPT_SCHEMA,
+    gate: "G5",
+    mode: "verify",
+    ok,
+    receipt_path: opts.verifyPath,
+    head_sha: typeof receipt.head_sha === "string" ? receipt.head_sha : null,
+    expected_head: expectedHead,
+    expected_pins_sha256: expectedDigest,
+    pins_verified: seen.size,
+    findings,
+    verified_at: new Date().toISOString(),
+  };
+  if (opts.asJson) {
+    console.log(JSON.stringify(out, null, 2));
+  } else {
+    console.log(`mutation-pins --verify (G5): ${ok ? "OK" : "FAIL"} (${seen.size}/${allPins.length} pins, ${findings.length} finding(s))`);
+    for (const f of findings) console.error(`  ✗ [${f.kind}] ${f.detail}`);
+  }
+  process.exit(ok ? 0 : 1);
 }
 
 function loadPins(manifestPath) {
@@ -420,6 +579,9 @@ function loadPins(manifestPath) {
 async function main() {
   const opts = parseCli(process.argv.slice(2));
   const allPins = loadPins(opts.manifestPath);
+  if (opts.verifyPath) {
+    runVerify(opts, allPins);
+  }
   const byId = new Map(allPins.map((p) => [p.id, p]));
   let pins = allPins;
   if (opts.selectedIds.length > 0) {
