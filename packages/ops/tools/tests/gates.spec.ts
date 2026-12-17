@@ -295,6 +295,115 @@ describe("#96 G4 commit-claims", () => {
     expect(jOk.exempted).toHaveLength(1);
     expect(jOk.exempted[0]).toMatchObject({ short: "e8600f2f", path: "verify/meta.json", via: "allow", matched: "verify/meta.json" });
   });
+
+  it("G4 handles clean merge commits, deduplicates normalized misses per commit, and strips backtick line refs", () => {
+    const scratch = join(REPO, "tmp");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "ygl-g4-merge-dedup-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("-c", "init.defaultBranch=master", "init", "-q");
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "t");
+      mkdirSync(join(root, "docs"), { recursive: true });
+      mkdirSync(join(root, "scripts"), { recursive: true });
+      writeFileSync(join(root, "docs/guide.md"), "v1\n");
+      writeFileSync(join(root, "scripts/tool.mjs"), "v1\n");
+      git("add", "-A");
+      git("commit", "-qm", "init docs/guide.md and scripts/tool.mjs");
+
+      // 1) Clean two-parent merge commit: changed paths from the merged branch must match,
+      // while an unmerged claimed path still fails closed.
+      git("checkout", "-qb", "topic");
+      writeFileSync(join(root, "docs/guide.md"), "v2\n");
+      git("commit", "-qam", "docs: update docs/guide.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "scripts/tool.mjs"), "v2\n");
+      git("commit", "-qam", "chore: update scripts/tool.mjs");
+      git("merge", "--no-ff", "-q", "-m", "merge: bring in `docs/guide.md:1-2` and `docs/guide.md#L1-L2`", "topic");
+      const mergeOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(mergeOk.status, mergeOk.stdout + mergeOk.stderr).toBe(0);
+      expect(JSON.parse(mergeOk.stdout)).toMatchObject({ ok: true, commits: 1, misses: [] });
+
+      // 2) Merge commit claiming an untouched file still fails, and repeated forms of the same path
+      // (bare + punctuation + backtick line ref) are deduplicated to one miss per commit.
+      git("checkout", "-qb", "topic-bad");
+      writeFileSync(join(root, "docs/guide.md"), "v3\n");
+      git("commit", "-qam", "docs: update docs/guide.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "scripts/tool.mjs"), "v3\n");
+      git("commit", "-qam", "chore: update scripts/tool.mjs");
+      git(
+        "merge",
+        "--no-ff",
+        "-q",
+        "-m",
+        "merge: touches docs/guide.md but falsely claims `scripts/missing.mjs`, scripts/missing.mjs., and `scripts/missing.mjs:42`",
+        "topic-bad"
+      );
+      const mergeBad = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(mergeBad.status).toBe(1);
+      const badJson = JSON.parse(mergeBad.stdout);
+      expect(badJson.ok).toBe(false);
+      expect(badJson.misses).toHaveLength(1);
+      expect(badJson.misses[0]).toMatchObject({ path: "scripts/missing.mjs" });
+
+      // 3) Backticked path:line / path#L... matches when the file IS modified and fails when it is NOT.
+      writeFileSync(join(root, "docs/guide.md"), "v4\n");
+      git("commit", "-qam", "docs: edit `docs/guide.md:12`, `docs/guide.md:12:5`, and `docs/guide.md#L12-L20`");
+      const lineRefOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(lineRefOk.status, lineRefOk.stdout + lineRefOk.stderr).toBe(0);
+
+      writeFileSync(join(root, "docs/guide.md"), "v5\n");
+      git("commit", "-qam", "docs: cite untouched `scripts/tool.mjs:99` and `scripts/tool.mjs#L1-L5`");
+      const lineRefBad = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(lineRefBad.status).toBe(1);
+      const lineBadJson = JSON.parse(lineRefBad.stdout);
+      expect(lineBadJson.misses).toHaveLength(1);
+      expect(lineBadJson.misses[0]).toMatchObject({ path: "scripts/tool.mjs" });
+
+      // 4) Merge commit must diff ONLY against first parent: a file changed on master (second-parent diff only)
+      // must NOT satisfy a merge message claiming it was modified by the merge.
+      git("checkout", "-qb", "topic-second-parent");
+      writeFileSync(join(root, "docs/topic.md"), "topic\n");
+      git("add", "docs/topic.md");
+      git("commit", "-qm", "docs: add docs/topic.md");
+      git("checkout", "-q", "master");
+      writeFileSync(join(root, "docs/master.md"), "master\n");
+      git("add", "docs/master.md");
+      git("commit", "-qm", "docs: add docs/master.md");
+      git("merge", "--no-ff", "-q", "-m", "merge: brings docs/topic.md and falsely claims docs/master.md", "topic-second-parent");
+      const secondParentMiss = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(secondParentMiss.status, secondParentMiss.stdout + secondParentMiss.stderr).toBe(1);
+      const secondParentJson = JSON.parse(secondParentMiss.stdout);
+      expect(secondParentJson.misses).toHaveLength(1);
+      expect(secondParentJson.misses[0]).toMatchObject({ path: "docs/master.md" });
+
+      // 5) Real tracked file whose name ends with a line-anchor suffix (e.g. docs/master.md#L12)
+      // must NOT be collapsed into docs/master.md when only docs/master.md was modified.
+      writeFileSync(join(root, "docs/master.md#L12"), "literal anchor file\n");
+      git("add", "docs/master.md#L12");
+      git("commit", "-qm", "docs: add `docs/master.md#L12`");
+      const realAnchorAdd = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(realAnchorAdd.status, realAnchorAdd.stdout + realAnchorAdd.stderr).toBe(0);
+
+      writeFileSync(join(root, "docs/master.md"), "master v2\n");
+      git("commit", "-qam", "docs: falsely claims `docs/master.md#L12` while only touching docs/master.md");
+      const realAnchorMiss = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(realAnchorMiss.status, realAnchorMiss.stdout + realAnchorMiss.stderr).toBe(1);
+      const realAnchorJson = JSON.parse(realAnchorMiss.stdout);
+      expect(realAnchorJson.misses).toHaveLength(1);
+      expect(realAnchorJson.misses[0]).toMatchObject({ path: "docs/master.md#L12" });
+
+      // Meanwhile, a non-existent line anchor (#L99) on docs/master.md still normalizes to docs/master.md.
+      writeFileSync(join(root, "docs/master.md"), "master v3\n");
+      git("commit", "-qam", "docs: update `docs/master.md#L99`");
+      const virtualAnchorOk = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+      expect(virtualAnchorOk.status, virtualAnchorOk.stdout + virtualAnchorOk.stderr).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
 
 describe("#96 G6 ratchet attribution", () => {
@@ -612,6 +721,134 @@ describe("#96 G9 merge-check", () => {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     ranToEnd("G9 ancestor sha");
   });
+
+  it("rejects bad flags, extra args, --github-master mixing, and invalid/non-commit refs with rc=2 without writing receipt", () => {
+    const root = mkdtempSync(join(tmpdir(), "ygl-g9-cli-"));
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty.gitconfig"), GIT_ALLOW_PROTOCOL: "file" };
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[key];
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+    const call = (...args: string[]) => run([join(REPO, "scripts", "merge-check.mjs"), ...args], { cwd: root, env });
+    try {
+      git("init", "-q", "-b", "master");
+      git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init", "--allow-empty");
+      const c1 = git("rev-parse", "HEAD");
+      const tree = git("rev-parse", "HEAD^{tree}");
+      const rec = join(root, "should-not-exist.json");
+
+      for (const badArgs of [
+        [],
+        ["--unknown"],
+        ["--json"],
+        ["--record"],
+        ["--record", "--json", c1],
+        ["--record", ""],
+        ["--record", rec, "--record", rec, c1],
+        ["--json", "--json", c1, "HEAD"],
+        [c1, "HEAD", "extra", "--record", rec],
+        ["--github-master", "--json"],
+        ["--github-master", c1],
+        ["--github-master", "--record", rec],
+        ["--github-master", "--github-master"],
+      ]) {
+        const r = call(...badArgs);
+        expect(r.status, JSON.stringify(badArgs) + "\n" + r.stderr).toBe(2);
+        expect(r.stdout).toBe("");
+        expect(existsSync(rec)).toBe(false);
+      }
+
+      for (const [badArgs, label] of [
+        [[`${"deadbeef".repeat(5)}`, "--record", rec], /invalid target commit ref/],
+        [[tree, "HEAD", "--record", rec], /invalid target commit ref/],
+        [[c1, "refs/heads/no-such-base", "--record", rec], /invalid base commit ref/],
+        [[c1, tree, "--record", rec], /invalid base commit ref/],
+      ] as [string[], RegExp][]) {
+        const r = call(...badArgs);
+        expect(r.status, JSON.stringify(badArgs) + "\n" + r.stderr).toBe(2);
+        expect(r.stdout).toBe("");
+        expect(r.stderr).toMatch(label);
+        expect(existsSync(rec)).toBe(false);
+      }
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  });
+
+  it("emits --json and atomic --record receipts for ok, not-ancestor, and github-master-unavailable", () => {
+    const github = "https://github.com/NelsonLongxiang/ygl-trees.git";
+    const root = mkdtempSync(join(tmpdir(), "ygl-g9-rec-"));
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty.gitconfig"), GIT_ALLOW_PROTOCOL: "file" };
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[key];
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+    const call = (...args: string[]) => run([join(REPO, "scripts", "merge-check.mjs"), ...args], { cwd: root, env });
+    try {
+      git("init", "-q", "-b", "master");
+      git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base", "--allow-empty");
+      const old = git("rev-parse", "HEAD");
+      git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "master", "--allow-empty");
+      const master = git("rev-parse", "HEAD");
+      git("init", "-q", "--bare", "master.git");
+      git("push", "./master.git", "HEAD:refs/heads/master");
+      git("config", `url.${join(root, "master.git").replace(/\\/g, "/")}.insteadOf`, github);
+      git("checkout", "-q", "-b", "diverged", old);
+      git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "diverged", "--allow-empty");
+      const diverged = git("rev-parse", "HEAD");
+
+      const recDir = join(root, "receipts", "g9");
+      const okFile = join(recDir, "ok.json");
+      const rOk = call(old.slice(0, 8), "--json", "--record", okFile);
+      expect(rOk.status, rOk.stderr).toBe(0);
+      const jOk = JSON.parse(rOk.stdout);
+      expect(jOk).toEqual(JSON.parse(readFileSync(okFile, "utf8")));
+      expect(jOk).toMatchObject({
+        schema: "ygl-g9-merge-check/1",
+        gate: "G9",
+        ok: true,
+        ancestor: true,
+        reason: "ok",
+        commit: old,
+        base_input: "github-master",
+        base_source: "github-master",
+        base_commit: master,
+      });
+      expect(Number.isNaN(Date.parse(jOk.at))).toBe(false);
+
+      const failFile = join(recDir, "fail.json");
+      const rFail = call(diverged, "master", "--json", "--record", failFile);
+      expect(rFail.status, rFail.stderr).toBe(1);
+      const jFail = JSON.parse(rFail.stdout);
+      expect(jFail).toEqual(JSON.parse(readFileSync(failFile, "utf8")));
+      expect(jFail).toMatchObject({
+        schema: "ygl-g9-merge-check/1",
+        gate: "G9",
+        ok: false,
+        ancestor: false,
+        reason: "not-ancestor",
+        commit: diverged,
+        base_input: "master",
+        base_source: "explicit",
+        base_commit: master,
+      });
+
+      git("--git-dir=master.git", "update-ref", "-d", "refs/heads/master");
+      const unavailFile = join(recDir, "unavail.json");
+      const rUnavail = call(master, "--json", "--record", unavailFile);
+      expect(rUnavail.status, rUnavail.stderr).toBe(1);
+      const jUnavail = JSON.parse(rUnavail.stdout);
+      expect(jUnavail).toEqual(JSON.parse(readFileSync(unavailFile, "utf8")));
+      expect(jUnavail).toMatchObject({
+        schema: "ygl-g9-merge-check/1",
+        gate: "G9",
+        ok: false,
+        ancestor: false,
+        reason: "github-master-unavailable",
+        commit: master,
+        base_input: "github-master",
+        base_source: "github-master",
+        base_commit: null,
+      });
+
+      // Atomic write leaves no stray .tmp files behind.
+      expect(readdirSync(recDir).sort()).toEqual(["fail.json", "ok.json", "unavail.json"]);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  });
 });
 
 describe("#96 G9 new topic against GitHub master", () => {
@@ -667,6 +904,54 @@ describe("#96 G9 new topic against GitHub master", () => {
       expectRc(hook(topic, "refs/heads/new-topic"), 1, /GitHub master unavailable/);
       expectRc(hook(zero, "refs/heads/existing", master), 0, /G9 ancestor guard already ran/);
       expectRc(hook(old, "refs/tags/new-tag"), 0, /G9 ancestor guard already ran/);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  }, 60_000);
+
+  it("enforces canonical GitHub master when updating existing refs/heads/master on a stale mirror", (ctx) => {
+    const bash = spawnSync(BASH, ["--version"], { encoding: "utf8" });
+    if (bash.error?.code === "ENOENT") { ctx.skip(`bash not resolvable (${BASH})`); return; }
+    expect(bash.status).toBe(0);
+    const root = mkdtempSync(join(tmpdir(), "ygl-g9-master-update-"));
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty.gitconfig"),
+      GIT_ALLOW_PROTOCOL: "file", YGL_SKIP_HOOKS: "1" };
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[key];
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+    const hook = (local: string, remote: string, old: string) => spawnSync(BASH, [join(REPO, ".githooks/pre-push"), "origin", "fixture"], {
+      cwd: root, env, encoding: "utf8", timeout: 15_000, input: `refs/heads/master ${local} ${remote} ${old}\n`,
+    });
+    const expectRc = (r: ReturnType<typeof hook>, rc: number, diagnostic: RegExp) => {
+      expect(r.error).toBeUndefined();
+      expect(r.signal).toBeNull();
+      const output = r.stdout + r.stderr;
+      expect(r.status, output).toBe(rc);
+      expect(output).toMatch(diagnostic);
+    };
+    try {
+      git("init", "-q", "-b", "master");
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "stale-mirror-tip", "--allow-empty");
+      const staleMirrorTip = git("rev-parse", "HEAD");
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "github-master", "--allow-empty");
+      const githubMaster = git("rev-parse", "HEAD");
+      git("init", "-q", "--bare", "master.git");
+      git("push", "./master.git", "HEAD:refs/heads/master");
+      git("config", `url.${join(root, "master.git").replace(/\\/g, "/")}.insteadOf`, github);
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "ahead-of-github", "--allow-empty");
+      const aheadOfGithub = git("rev-parse", "HEAD");
+      git("checkout", "-q", "-b", "diverged-from-mirror", staleMirrorTip);
+      git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "mirror-only", "--allow-empty");
+      const divergedFromMirror = git("rev-parse", "HEAD");
+      mkdirSync(join(root, "scripts"));
+      writeFileSync(join(root, "scripts/merge-check.mjs"), readFileSync(join(REPO, "scripts/merge-check.mjs")));
+
+      // Fast-forward over stale mirror tip, but missing canonical GitHub master → MUST be blocked even with YGL_SKIP_HOOKS=1.
+      expectRc(hook(divergedFromMirror, "refs/heads/master", staleMirrorTip), 1, /G9 MASTER TRUNK.*GitHub master/);
+      // Commits that descend from both stale mirror tip and canonical GitHub master pass.
+      expectRc(hook(githubMaster, "refs/heads/master", staleMirrorTip), 0, /G9 ancestor guard already ran/);
+      expectRc(hook(aheadOfGithub, "refs/heads/master", staleMirrorTip), 0, /G9 ancestor guard already ran/);
+      // If GitHub master is unavailable, pushing to refs/heads/master fails closed, while non-master existing refs still check remote tip only.
+      git("--git-dir=master.git", "update-ref", "-d", "refs/heads/master");
+      expectRc(hook(aheadOfGithub, "refs/heads/master", staleMirrorTip), 1, /GitHub master unavailable/);
+      expectRc(hook(aheadOfGithub, "refs/heads/existing-feature", staleMirrorTip), 0, /G9 ancestor guard already ran/);
     } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   }, 60_000);
 });

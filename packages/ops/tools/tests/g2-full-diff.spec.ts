@@ -235,6 +235,15 @@ describe("#96 G2 full-diff-gate", () => {
     expect(metaKinds).toContain("bad-range-mode");
     expect(metaKinds).toContain("bad-recorded-at");
 
+    // Non-ISO strings like "1" that Date.parse() accepts must still fail recorded_at validation.
+    const looseTs = JSON.parse(readFileSync(recPath, "utf8"));
+    looseTs.recorded_at = "1";
+    const looseTsPath = join(sandbox, "receipts/loose-ts.json");
+    writeFileSync(looseTsPath, JSON.stringify(looseTs, null, 2));
+    const vLooseTs = gate(["--verify", looseTsPath, "--json"]);
+    expect(vLooseTs.rc).toBe(1);
+    expect(JSON.parse(vLooseTs.out).findings.map((f: any) => f.kind)).toContain("bad-recorded-at");
+
     // Create an orphan commit with no merge-base with cFeat1; --verify --base <orphan> on a three-dot receipt must fail closed.
     const curBranch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
     git(["checkout", "--orphan", "orphan-g2"]);
@@ -410,9 +419,11 @@ describe("#96 G2 full-diff-gate", () => {
     expect(gate(["--verify", recPath, "--verify", recPath]).rc).toBe(2);
     expect(gate(["--verify", recPath, "--head", cFeat1, "--head", cFeat2]).rc).toBe(2);
     expect(gate(["--verify", recPath, "--base", cBase, "--base", cMainMove]).rc).toBe(2);
-    expect(gate(["--verify", sandbox]).rc).toBe(2);
+    const verifyDir = gate(["--verify", sandbox]);
+    expect(verifyDir.rc).toBe(2);
+    expect(verifyDir.raw).toMatch(/receipt path is not a regular file/);
 
-    // Missing --cwd fails with rc=2 and clear diagnostic.
+    // Missing --cwd and non-directory --cwd (regular file) both fail with rc=2 and clear diagnostic.
     const badCwd = spawnSync(NODE, [SCRIPT, `${cBase}..${cFeat1}`, "--cwd", join(sandbox, "no-such-dir")], {
       cwd: REPO,
       encoding: "utf8",
@@ -420,6 +431,14 @@ describe("#96 G2 full-diff-gate", () => {
     });
     expect(badCwd.status).toBe(2);
     expect(badCwd.stderr).toMatch(/invalid --cwd directory/);
+
+    const fileCwd = spawnSync(NODE, [SCRIPT, `${cBase}..${cFeat1}`, "--cwd", recPath], {
+      cwd: REPO,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(fileCwd.status).toBe(2);
+    expect(fileCwd.stderr).toMatch(/invalid --cwd directory/);
 
     // Atomic write cleans up stray .tmp file when target path is an existing directory.
     const dirTarget = join(sandbox, "receipts/is-a-dir");

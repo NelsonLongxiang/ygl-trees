@@ -146,17 +146,29 @@ describe.skipIf(!adminUrl)("B8 #176 W1 claim evaluate on PG (official migration)
     expect(await evalEvents()).toEqual([]);
   });
 
+  async function withSessionEnv<T>(yglSession: string | undefined, dshSession: string | undefined, fn: () => Promise<T>): Promise<T> {
+    const prevYgl = process.env.YGL_SESSION;
+    const prevDsh = process.env.DSH_SESSION_ID;
+    if (yglSession === undefined) delete process.env.YGL_SESSION; else process.env.YGL_SESSION = yglSession;
+    if (dshSession === undefined) delete process.env.DSH_SESSION_ID; else process.env.DSH_SESSION_ID = dshSession;
+    try {
+      return await fn();
+    } finally {
+      if (prevYgl === undefined) delete process.env.YGL_SESSION; else process.env.YGL_SESSION = prevYgl;
+      if (prevDsh === undefined) delete process.env.DSH_SESSION_ID; else process.env.DSH_SESSION_ID = prevDsh;
+    }
+  }
+
   it("a successful verdict lands as one claim.eval audit row with the session actor and the SQLite payload", async () => {
     // Set the claim to supported so the calibration consumer below can compare the
     // model grade against an arbitrated human grade.
     const verdict = { ok: true, confidence_score: 4, confidence_label: "A", reasoning: "stubbed verdict" };
-    process.env.YGL_SESSION = "eval-session";
-    try {
+    await withSessionEnv("eval-session", undefined, async () => {
       const r = await evaluateInProcess("c_eval", verdict);
       expect(r.err).toBe("");
       expect(r.rc).toBe(0);
       expect(r.payload).toMatchObject({ model_confidence: 4, model_label: "A", evidence_count: 1 });
-    } finally { delete process.env.YGL_SESSION; }
+    });
 
     const rows = await evalEvents();
     expect(rows).toHaveLength(1);
@@ -190,18 +202,19 @@ describe.skipIf(!adminUrl)("B8 #176 W1 claim evaluate on PG (official migration)
   it("a failed verdict is not recorded, and a missing session is refused by the PG write guard", async () => {
     const before = (await evalEvents()).length;
     const offline = { ok: false, confidence_score: null, confidence_label: "uncertain", reasoning: "no model" };
-    process.env.YGL_SESSION = "eval-session";
-    let r = await evaluateInProcess("c_eval", offline);
-    expect(r.rc).toBe(0);
-    expect(r.payload.model_confidence).toBeNull();
+    await withSessionEnv("eval-session", undefined, async () => {
+      const r = await evaluateInProcess("c_eval", offline);
+      expect(r.rc).toBe(0);
+      expect(r.payload.model_confidence).toBeNull();
+    });
     expect((await evalEvents()).length).toBe(before);
 
-    delete process.env.YGL_SESSION;
-    try {
-      r = await evaluateInProcess("c_eval", { ok: true, confidence_score: 4, confidence_label: "A", reasoning: "x" });
+    // Clear BOTH YGL_SESSION and DSH_SESSION_ID so an ambient DSH host shell cannot satisfy the PG write guard.
+    await withSessionEnv(undefined, undefined, async () => {
+      const r = await evaluateInProcess("c_eval", { ok: true, confidence_score: 4, confidence_label: "A", reasoning: "x" });
       expect(r.rc).toBe(1);
       expect(String(r.err)).toContain("YGL_SESSION");
-    } finally { delete process.env.YGL_SESSION; }
+    });
     expect((await evalEvents()).length).toBe(before);
   });
 });

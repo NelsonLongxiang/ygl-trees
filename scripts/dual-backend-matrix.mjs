@@ -111,6 +111,11 @@ export function b8TestTarget(raw) {
   }
   return target.toString();
 }
+export function b8ChildEnv(baseEnv, overrides = {}) {
+  const env = { ...baseEnv };
+  for (const key of ["YGL_SESSION", "DSH_SESSION_ID", "YGL_PROJECT", "YGL_TREE"]) delete env[key];
+  return { ...env, YGL_DB_URL: "", YGL_PG_URL: "", ...overrides };
+}
 async function b8Main() {
   const url = b8TestTarget(process.env.B8_TEST_PG_ADMIN_URL);
 
@@ -127,7 +132,7 @@ async function b8Main() {
   let run;
   try {
     run = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run", ...specs, "--maxWorkers=1", "--reporter=json", "--outputFile=" + join(dir, "vitest.json")], {
-      cwd: ROOT, env: { ...process.env, YGL_DB_URL: "", YGL_PG_URL: "", B8_TEST_PG_ADMIN_URL: url },
+      cwd: ROOT, env: b8ChildEnv(process.env, { B8_TEST_PG_ADMIN_URL: url }),
       stdio: ["ignore", log, log], timeout: 15 * 60_000,
     });
   } finally { closeSync(log); }
@@ -202,7 +207,7 @@ async function sqliteGoldenMain() {
   let run;
   try {
     run = spawnSync(process.execPath, goldenArgv(join(dir, "vitest.json")), {
-      cwd: ROOT, env: { ...process.env, YGL_DB_URL: "", YGL_PG_URL: "", B8_SQLITE_BASELINE_BIN: bin },
+      cwd: ROOT, env: b8ChildEnv(process.env, { B8_SQLITE_BASELINE_BIN: bin }),
       stdio: ["ignore", log, log], timeout: 15 * 60_000,
     });
   } finally { closeSync(log); }

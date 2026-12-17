@@ -60,7 +60,7 @@ bash scripts/offline-gate.sh [ref] [--record <path>] [--json]  # 干净克隆 + 
 
 Bundle入口显式传`tsdown --config ./tsdown.config.mjs`，保留仓内minify/keepNames，不发现父目录配置。G1在干净环境校验构建命令固定该相对路径，并检查配置realpath位于本仓根（缺失或symlink指向仓外即拒绝），输出`offline-gate: tsdown config: <绝对路径>`。不可用外层配置读数或忽略仓内压缩配置的产物充当候选制品验收。
 
-G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为空或不在预期临时路径内时立即退出，不开始 clone 或注册删除 trap。只有已校验且存在的本轮工作目录才会在退出时清理。
+G1 在分配前创建仓内 `tmp/`；目录创建或 `mktemp` 失败、结果为空或不在预期临时路径内时立即退出，不开始 clone 或注册删除 trap。只有已校验且存在的本轮工作目录才会在退出时清理。`install` 阶段保留宿主 `HOME`/`USERPROFILE` 以复用本机 pnpm 缓存，`test` 阶段将 `HOME`（及 Windows `USERPROFILE`）切换至本轮隔离空目录、将 `TMPDIR` 切换至本轮隔离临时目录，阻断 `~/.vercel.ai-gateway.env` 与 `~/.ygl-trees` 等宿主主目录凭据或工作区状态泄漏进 `pnpm test`。
 
 ### G2 全量 diff 门 / G3 真调用门（评审过程门禁，检查清单项）
 
@@ -114,9 +114,9 @@ node scripts/volume-gate.mjs      # spec.md 26KB / docs 活跃 880KB 双上限�
 
 ### G9 合并祖先守卫（pre-push 内建 + 事后复核）
 
-- pre-push 拒绝已有 ref 的非快进更新；新建分支（旧 SHA 全零）则要求本次查到的 GitHub master 提交是待推提交的祖先。删除和新 tag 不走新分支检查。`YGL_SKIP_HOOKS` 只跳测试套件，不跳 G9。
-- G9 直接查 canonical GitHub 仓库，不以 Gitee `origin/master` 或本地跟踪引用代替。无法取得基线或本机没有该提交时拒绝；先从 GitHub 获取 master（`git fetch https://github.com/NelsonLongxiang/ygl-trees.git master`），再基于它更新 topic 并重试。
-- 合并后复核：`node scripts/merge-check.mjs <合并 sha>` 默认核该合并是否在 GitHub master 上；显式第二参数只作指定基线的本地对照，不代表 GitHub 核收。
+- pre-push 拒绝已有 ref 的非快进更新；新建分支（旧 SHA 全零）与已有 `refs/heads/master` 更新均要求本次查到的 GitHub master 提交是待推提交的祖先（防向滞后镜像远端推送 `master` 绕过权威主干）。删除和新 tag 不走该分支检查。`YGL_SKIP_HOOKS` 只跳测试套件，不跳 G9。
+- G9 直接查 canonical GitHub 仓库，不以 Gitee `origin/master` 或本地跟踪引用代替。无法取得基线或本机没有该提交时拒绝；先从 GitHub 获取 master（`git fetch https://github.com/NelsonLongxiang/ygl-trees.git master`），再基于它更新 topic/master 并重试。
+- 合并后复核：`node scripts/merge-check.mjs <合并 sha> [base] [--json] [--record <path>]` 默认核该合并是否在 GitHub master 上；显式第二参数只作指定基线的本地对照，不代表 GitHub 核收。`--json` 输出结构化回执，`--record <path>` 原子落盘（schema `ygl-g9-merge-check/1`）；非法参数或无效 commit 引用返回 `rc=2` 且不落盘。
 
 ```bash
 pnpm test          # 单测 + 构建 + demo

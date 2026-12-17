@@ -6,6 +6,10 @@ import { basename, join, resolve } from "node:path";
 import { Client } from "pg";
 import { SCHEMA_VERSION } from "../../../core/database/src/db";
 
+import { runVerify } from "../../../verify/core/src/engine";
+import { SqliteRunner } from "../../../verify/core/src/sqlite-runner";
+import type { Checker, VerifySpec, ReviewRunner } from "../../../verify/core/src/contract";
+
 const root = resolve(__dirname, "../../../..");
 const bin = join(root, "dist/bundle/bin.cjs");
 const adminUrl = process.env.B8_TEST_PG_ADMIN_URL || "";
@@ -205,6 +209,51 @@ describe.skipIf(!adminUrl)("B8 real PG db snapshot (W2-S4, isolated database)", 
       await client!.query("UPDATE first_schema.meta SET value=$1 WHERE key='backend_binding'", [held.rows[0].value]);
     }
   }, 90_000);
+
+  it("preserves the seven checker witnesses between SQLite and a real PG snapshot", async () => {
+    const snapshot = ok(["db", "snapshot"]);
+    const sqliteHome = join(scratch, "witness-sqlite");
+    ok(["db", "init"], sqliteHome, "");
+    ok(["project", "new", "first-project"], sqliteHome, "");
+    ok(["kb", "add", "--title", "中文快照", "--body", "可验证数据", "--scope", "restricted"], sqliteHome, "");
+    const submissionDir = join(scratch, "witness-material");
+    mkdirSync(submissionDir);
+    const material = "first-project snapshot fixture";
+    writeFileSync(join(submissionDir, "material.txt"), material);
+    const checkers: Checker[] = [
+      { type: "sql", sql: "SELECT name FROM projects WHERE name='first-project'", fail_when: "rows==0" },
+      { type: "sql-pair", left: { table: "kb_notes", key: "title", value: "title" }, right: { table: "kb_notes", key: "title", value: "title" }, compare: { mode: "exact" } },
+      { type: "count", sql: "SELECT COUNT(*) AS n FROM projects WHERE name='first-project'", op: "==", value: 1 },
+      { type: "exists", sql: "SELECT title FROM kb_notes WHERE title='中文快照'", expect: true },
+      { type: "file", glob: "*.txt", min: 1, max: 1 },
+      { type: "command", argv: [process.execPath, "--version"], expect_exit: 0 },
+      { type: "agent", rubric: [{ id: "R1", point: "Names the project", evidence_required: "Quote the project name" }] },
+    ];
+    const spec: VerifySpec = {
+      contract_version: "1.2", spec_id: "spec_pg_witness", spec_version: 1, title: "Snapshot witness parity", domain: "general",
+      created: "2026-12-13T00:00:00.000Z", runtime_min: "", verifier: { engine_version: "0.131.0", corpus_version: "1.2" },
+      as_of: { kind: "snapshot", value: "2026-12-13T00:00:00.000Z" }, attachments: [], sealed: { review: false },
+      vu: checkers.map((checker, i) => ({ id: "V" + (i + 1), role: "assert", title: checker.type, severity: "S3", source_clause: material,
+        expected_from: { quote: material, locator: "m:1" }, checker })),
+    };
+    // Use the same deterministic review input for both snapshots, with no model call.
+    const reviewRunner: ReviewRunner = { async review({ vu }) {
+      return (["faithful", "decidable", "not-vacuous"] as const).map(question => ({
+        vu_id: vu.id, checkpoint: "R1", question, verdict: "ok", reason: "Fixture names the project",
+        anchor: { quote: material, locator: "m:1" },
+      }));
+    } };
+    async function run(path: string) {
+      const runner = new SqliteRunner(path);
+      try {
+        const report = await runVerify(spec, { runner, submissionDir, commandAllowlist: [process.execPath], reviewRunner, materialsText: material });
+        expect(report.overall, JSON.stringify(report.vu)).toBe("PASS");
+        expect(report.vu.map(v => v.verdict)).toEqual(checkers.map(() => "PASS"));
+        return report.vu.map(({ id, verdict, witness }) => ({ id, verdict, witness }));
+      } finally { runner.close(); }
+    }
+    expect(await run(snapshot.path)).toEqual(await run(join(sqliteHome, "ygl-trees.db")));
+  }, 120_000);
 
   it("feeds verify run and archive verify through the SQLite snapshot chain", () => {
     const snapshot = ok(["db", "snapshot"]);

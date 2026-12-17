@@ -18,6 +18,7 @@ import { dirname, resolve } from "node:path";
 const SCHEMA = "ygl-g2-full-diff/1";
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const SHA_RE = /^[0-9a-f]{40}$/;
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const VALID_RANGE_MODES = new Set(["two-dot", "three-dot", "single"]);
 const MAX_BUF = 64 * 1024 * 1024;
 
@@ -344,8 +345,8 @@ function runVerify(opts) {
   if (typeof receipt.range_mode !== "string" || !VALID_RANGE_MODES.has(receipt.range_mode)) {
     findings.push({ kind: "bad-range-mode", detail: `expected range_mode in two-dot|three-dot|single, got ${String(receipt.range_mode)}` });
   }
-  if (typeof receipt.recorded_at !== "string" || !receipt.recorded_at.trim() || Number.isNaN(Date.parse(receipt.recorded_at))) {
-    findings.push({ kind: "bad-recorded-at", detail: `invalid recorded_at timestamp: ${String(receipt.recorded_at)}` });
+  if (typeof receipt.recorded_at !== "string" || !ISO_8601_RE.test(receipt.recorded_at) || Number.isNaN(Date.parse(receipt.recorded_at))) {
+    findings.push({ kind: "bad-recorded-at", detail: `invalid ISO 8601 recorded_at timestamp: ${String(receipt.recorded_at)}` });
   }
   if (opts.requireReviewer && (!receipt.reviewer || typeof receipt.reviewer !== "string" || !receipt.reviewer.trim())) {
     findings.push({ kind: "missing-reviewer", detail: "reviewer field is required by --require-reviewer" });
