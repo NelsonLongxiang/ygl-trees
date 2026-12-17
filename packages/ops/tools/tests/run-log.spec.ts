@@ -7,10 +7,10 @@
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, openLog, sanitizeG8Env, writeReceiptAtomic } from "../../../../scripts/lib/run-log.mjs";
+import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "../../../../scripts/lib/run-log.mjs";
 
 const REPO = resolve(__dirname, "../../../..");
 const BIN = join(REPO, "dist/bundle/bin.cjs");
@@ -160,6 +160,109 @@ describe("G8 log handle (#178)", () => {
       expect(r.status, JSON.stringify(args) + "\n" + r.stderr).toBe(2);
     }
     expect(existsSync(untouchedReceipt)).toBe(false);
+  });
+
+  // #96 G8 preflight. Shapes below are copied from real npm 10 output captured on 2026-12-17:
+  // published → stdout is a JSON string ("0.130.0"), rc 0; unpublished → rc 1 with
+  // "npm error code E404" on stderr. Older npm prints "npm ERR! code E404".
+  describe("#96 G8 preflight: npm package must exist before the post-release re-run starts", () => {
+    const fake = (status, stdout, stderr, error) => ({ status, stdout, stderr, error });
+    const calls = [];
+    const run = (cmd, args, opts) => { calls.push({ cmd, args, env: opts.env }); return fake(...cur); };
+    let cur;
+
+    it("published only when the registry answers the exact version as JSON (observed: \"0.130.0\" on npm 11)", () => {
+      cur = [0, "\"0.130.0\"\n", "npm warn config\n"];
+      expect(npmVersionPublished("0.130.0", { run })).toMatchObject({ published: true, detail: "ygl-trees@0.130.0 is on npm" });
+      // Not the expected shape → UNKNOWN, so a mirror/proxy/format change never reads as "unpublished".
+      for (const out of ["\"0.131.0\"\n", "0.130.0\n", "{\"ygl-trees\":\"0.130.0\"}\n", "", "null\n"]) {
+        cur = [0, out, ""];
+        expect(npmVersionPublished("0.130.0", { run }).published, JSON.stringify(out)).toBeNull();
+      }
+      expect(calls[0].args).toEqual(["view", "ygl-trees@0.130.0", "version", "--json"]);
+    });
+
+    it("treats E404 (both npm wordings) as not published", () => {
+      cur = [1, '{\n  "error": {\n    "code": "E404"\n', "npm error code E404\nnpm error 404 No match found for version 0.132.0\n"];
+      expect(npmVersionPublished("0.132.0", { run })).toMatchObject({ published: false });
+      cur = [1, "", "npm ERR! code E404\nnpm ERR! 404 Not Found\n"];
+      expect(npmVersionPublished("0.132.0", { run }).published).toBe(false);
+    });
+
+    it("never reports unpublished when the answer is unknown (offline, 5xx, other code, missing npm)", () => {
+      const unknowns = [
+        [1, "", "npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/ failed\n"],
+        [1, "", "npm error code E503\nnpm error 503 (a /404/ appears in this text)\n"], // 404 in prose, code is E503
+        [1, "", "npm error code E403\n"],
+        [null, "", "", Object.assign(new Error("spawn npm ENOENT"), { code: "ENOENT" })],
+      ];
+      for (const u of unknowns) {
+        cur = u;
+        expect(npmVersionPublished("0.130.0", { run }).published, JSON.stringify(u.slice(0, 3))).toBeNull();
+      }
+    });
+
+    it("passes the sanitized registry env to npm view (no raw process.env)", () => {
+      calls.length = 0; cur = [0, '"0.130.0"', ""];
+      const env = sanitizeG8Env({ ...process.env, YGL_DB_URL: "postgres://x", npm_config_registry: "https://r.example" }, { keepNpmRegistry: true }).env;
+      npmVersionPublished("0.130.0", { run, env });
+      expect(calls[0].env).toBe(env);
+      expect(calls[0].env.YGL_DB_URL).toBeUndefined();
+    });
+  });
+
+  describe("#96 G8 preflight wiring in post-release-check.mjs", () => {
+    const mkBin = (name, npmRc, npmOut, npmErr) => {
+      const bin = join(dir, "g8pre-" + name, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "npm"), '#!/usr/bin/env bash\n' + npmErr.map((l) => "echo " + JSON.stringify(l) + " >&2").join("\n") + "\n" + (npmOut ? "echo " + JSON.stringify(npmOut) + "\n" : "") + "exit " + npmRc + "\n");
+      // git/pnpm stubs record that the script got past the preflight
+      // git/pnpm stubs record that the script got past the preflight; the real install step is npm's.
+      writeFileSync(join(bin, "git"), '#!/usr/bin/env bash\necho "GIT_REACHED" >> "$G8_PRE_TRACE"\necho stub >&2\nexit 1\n');
+      writeFileSync(join(bin, "pnpm"), '#!/usr/bin/env bash\necho "PNPM_REACHED" >> "$G8_PRE_TRACE"\nexit 1\n');
+      for (const tool of ["npm", "git", "pnpm"]) chmodSync(join(bin, tool), 0o755);
+      return bin;
+    };
+    const tmpRoot = join(dir, "g8pre-tmp");
+    mkdirSync(tmpRoot, { recursive: true });
+    const workDirs = () => { try { return readdirSync(tmpRoot).filter((n) => n.startsWith("ygl-post-release-")); } catch { return []; } };
+
+    it("unpublished version: rc 1, one clear line, no clone, no WORK dir, no receipt overwrite", () => {
+      const bin = mkBin("e404", 1, "", ["npm error code E404", "npm error 404 No match found for version 9.9.9"]);
+      const trace = join(dir, "g8pre-e404.trace"); const receipt = join(dir, "g8pre-e404.json");
+      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot, G8_PRE_TRACE: trace };
+      const r = spawnSync(process.execPath, [G8_SCRIPT, "9.9.9", "--record", receipt], { env, encoding: "utf8", timeout: 20_000 });
+      expect(r.status, r.stderr).toBe(1);
+      expect(r.stderr).toMatch(/ygl-trees@9\.9\.9 is not published to npm \(E404\)/);
+      expect(r.stderr).toMatch(/Publish ygl-trees@9\.9\.9 first/);
+      expect(existsSync(trace)).toBe(false); // git/pnpm never ran
+      expect(workDirs()).toEqual([]); // stopped before mkdtemp
+      expect(existsSync(receipt)).toBe(false); // nothing to record: no step ran
+      expect(r.stdout).toBe(""); // --json-ish stdout stays pure: no partial record
+    });
+
+    it("published version: no preflight noise, the run proceeds to the real steps", () => {
+      const bin = mkBin("pub", 0, '"0.130.0"', ["npm warn config"]);
+      const trace = join(dir, "g8pre-pub.trace");
+      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot, G8_PRE_TRACE: trace };
+      const r = spawnSync(process.execPath, [G8_SCRIPT, "0.130.0"], { env, encoding: "utf8", timeout: 20_000 });
+      expect(r.stderr).not.toMatch(/preflight|not published/);
+      expect(r.stderr).not.toMatch(/G8: ygl-trees@0\.130\.0 is not published/);
+      // It reached the existing pipeline (stub npm install then fails, as before this change).
+      expect(r.stderr).toMatch(/3 step\(s\) failed/);
+      expect(r.status).toBe(1);
+    });
+
+    it("unknown registry answer: preflight is skipped and the run is NOT refused", () => {
+      const bin = mkBin("down", 1, "", ["npm error code EAI_AGAIN", "npm error request to https://registry.npmjs.org/ failed"]);
+      const trace = join(dir, "g8pre-down.trace");
+      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: tmpRoot, G8_PRE_TRACE: trace };
+      const r = spawnSync(process.execPath, [G8_SCRIPT, "0.130.0"], { env, encoding: "utf8", timeout: 20_000 });
+      expect(r.stderr).toMatch(/preflight skipped .*EAI_AGAIN|preflight skipped/);
+      expect(r.stderr).not.toMatch(/is not published/);
+      expect(r.status).toBe(1); // fails later in npm-bootstrap with the real error, as before
+      expect(r.stderr).toMatch(/3 step\(s\) failed/);
+    });
   });
 
   it("#96 G8 helpers validate bare SemVer, assert exact npm/tag package versions, and write receipts atomically", () => {

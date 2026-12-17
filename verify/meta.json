@@ -155,7 +155,7 @@
     },
     {
       "path": "scripts/lib/run-log.mjs",
-      "sha256": "73e331bd7f7e602c221d053185aa9f7555b7ff284589e10ae7496bfb420e0c55",
+      "sha256": "ab90c183784305d3e7a68f0a8b2e0328efae1a5e4c3bd8b7857447235ec0b857",
       "role": "gate"
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "path": "scripts/post-release-check.mjs",
-      "sha256": "035a399c9d9e709462aa91233a8a54217d527af9bbde789ec61a408f32dec423",
+      "sha256": "cf43cb01f94311d39c61eabdd57bec4536a429c6775d1a7b8fdbcb5ada3f9258",
       "role": "gate"
     },
     {
@@ -2195,6 +2195,22 @@
       "reason": "#96 G7 r2 rework (#520): validate full PG_IMAGE registry/repo grammar (LC_ALL=C) and emit sanitized JSON error object on --json rc=2 usage errors",
       "actor": "agy-neon",
       "at": "2026-12-17T16:08:15.620Z"
+    },
+    {
+      "path": "scripts/lib/run-log.mjs",
+      "old_sha256": "73e331bd7f7e602c221d053185aa9f7555b7ff284589e10ae7496bfb420e0c55",
+      "new_sha256": "ab90c183784305d3e7a68f0a8b2e0328efae1a5e4c3bd8b7857447235ec0b857",
+      "reason": "#96 G8: add npmVersionPublished preflight helper (definite E404 short-circuits before any WORK dir; unknown answers fall through)",
+      "actor": "8ef12279",
+      "at": "2026-12-17T19:06:03.088Z"
+    },
+    {
+      "path": "scripts/post-release-check.mjs",
+      "old_sha256": "035a399c9d9e709462aa91233a8a54217d527af9bbde789ec61a408f32dec423",
+      "new_sha256": "cf43cb01f94311d39c61eabdd57bec4536a429c6775d1a7b8fdbcb5ada3f9258",
+      "reason": "#96 G8: stop before mkdtemp when the requested version is not on npm (E404), instead of failing after a full tag clone + pnpm test",
+      "actor": "8ef12279",
+      "at": "2026-12-17T19:06:03.137Z"
     }
   ],
   "kind": "engine",

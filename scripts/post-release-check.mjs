@@ -15,7 +15,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
+import { assertPackageVersion, hashFileSha256, isValidReleaseVersion, needsCmdShim, npmVersionPublished, openLog, sanitizeG8Env, writeReceiptAtomic } from "./lib/run-log.mjs";
 
 const argv = process.argv.slice(2);
 let version = "";
@@ -48,6 +48,18 @@ if (!isValidReleaseVersion(version)) {
   console.error(`post-release-check: invalid release version '${version}' (expected bare SemVer like 0.131.0, without leading 'v')`);
   process.exit(2);
 }
+// #96 G8 preflight: G8 is the POST-release re-run, so the package must already be on npm.
+// A tag without a published package (v0.131.0 / v0.132.0 while npm latest was 0.130.0) used to
+// fail only after a full tag clone + `pnpm test`. Ask the registry first and stop here, BEFORE any
+// WORK directory exists, so nothing is left to clean up. Only a definite E404 stops the run; an
+// unknown registry answer (offline box, 5xx) falls through and npm-bootstrap reports the real error.
+const published = npmVersionPublished(version, { run: spawnSync, env: stepEnv({ keepNpmRegistry: true }) });
+if (published.published === false) {
+  console.error(`G8: ${published.detail} — nothing to re-run. Publish ygl-trees@${version} first (or pass the version that is on npm).`);
+  process.exit(1);
+}
+if (published.published === null) console.error(`G8: preflight skipped — ${published.detail}`);
+
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url))); // #267: pathname keeps %7E1 (8.3 short name) / %20 — fileURLToPath decodes
 // #98 复核（macOS）：工作目录**出仓**（os.tmpdir）——仓内会让 npm 向上找到仓库根的
 // workspace package.json（同名 ygl-trees + workspace: 依赖）而崩溃。

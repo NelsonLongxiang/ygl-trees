@@ -85,6 +85,48 @@ export function isValidReleaseVersion(raw) {
   return typeof raw === "string" && RELEASE_SEMVER_RE.test(raw);
 }
 
+/**
+ * #96 G8 preflight: is `ygl-trees@<version>` actually published to npm?
+ *
+ * G8 is the POST-release re-run. Its first real step used to be `npm install`, and
+ * when that failed (tag pushed, package never published) the script carried on to a
+ * full tag clone + `pnpm test` (~30 min on the release box) before reporting the
+ * failure. Asking the registry first makes that case fail in seconds.
+ *
+ * Only a definite "not published" answer short-circuits:
+ *   - { published: true }  — the registry names exactly this version;
+ *   - { published: false } — npm answered E404 for this exact version.
+ * Anything else (network down, registry 5xx, auth, a private registry that is
+ * unreachable, npm itself missing) is { published: null }: UNKNOWN, and the caller
+ * must NOT refuse on it — the existing npm-bootstrap step then surfaces the real
+ * error. A preflight that guessed "unpublished" from any non-zero exit would turn
+ * an offline release box into a false G8 failure.
+ */
+export function npmVersionPublished(version, { run, env, packageName = "ygl-trees", timeout = 60_000 } = {}) {
+  const spawn = run ?? (() => ({ status: null, stdout: "", stderr: "" }));
+  const spec = `${packageName}@${version}`;
+  const r = spawn("npm", ["view", spec, "version", "--json"], { env, encoding: "utf8", timeout });
+  const out = String(r?.stdout ?? "").trim();
+  const err = String(r?.stderr ?? "");
+  if (r?.status === 0) {
+    // `npm view <pkg>@<ver> version --json` prints the version as a JSON string ("0.130.0",
+    // observed on npm 11). A bare unquoted token is what npm prints WITHOUT --json; since this
+    // call always passes --json, anything other than that exact JSON string is an answer we do
+    // not understand (a mirror, a proxy, a future format) and is UNKNOWN, never "unpublished".
+    let named = null;
+    try { named = JSON.parse(out); } catch {}
+    if (named === version) return { published: true, detail: `${spec} is on npm` };
+    return { published: null, detail: `registry answered ${JSON.stringify(out.slice(0, 80))} for ${spec} — not a definite yes` };
+  }
+  // E404 is the only exit we treat as a fact. It is matched on npm's own error line
+  // so an unrelated failure that happens to print "404" in a URL path is not confused.
+  if (/^npm error code E404\b/m.test(err) || /^npm ERR! code E404\b/m.test(err)) {
+    return { published: false, detail: `${spec} is not published to npm (E404)` };
+  }
+  const why = r?.error ? String(r.error.message) : r?.signal ? `signal=${r.signal}` : `rc=${r?.status}`;
+  return { published: null, detail: `npm view ${spec} failed (${why}) — not treated as unpublished` };
+}
+
 /** Verify that `<pkgDir>/package.json` exists and matches the expected package name and exact version. */
 export function assertPackageVersion(pkgDir, expectedVersion, expectedName = "ygl-trees") {
   const pkgPath = join(pkgDir, "package.json");
