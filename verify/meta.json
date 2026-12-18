@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "cf31bf72671c4b433665ae68dbd15a47f67dd5ec593c8ee1e9c644dc35c1a1a1",
+      "sha256": "05b7ea73d0dbc7d4650a47ebf39e76453accddf2753f040c2b5208a53ae5c4b9",
       "role": "gate"
     },
     {
@@ -2328,6 +2328,14 @@
       "reason": "#534 round 2: bind channel-1 no-change claims to adjacent subject paths (commas, and, parens, Chinese comma, byte-identical/identical to/0 lines)",
       "actor": "3bfee4b9",
       "at": "2026-12-18T08:47:22.536Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "cf31bf72671c4b433665ae68dbd15a47f67dd5ec593c8ee1e9c644dc35c1a1a1",
+      "new_sha256": "05b7ea73d0dbc7d4650a47ebf39e76453accddf2753f040c2b5208a53ae5c4b9",
+      "reason": "#534 round 3: reject exception-qualified no-change claims, require path-shaped slash chains; preserve legitimate lists",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:47:31.327Z"
     }
   ],
   "kind": "engine",

@@ -222,6 +222,14 @@ describe("#96 G4 commit-claims", () => {
         expect(g4()).toMatchObject({ rc: 0, misses: [] });
         expect(g4().exempted).toEqual([expect.objectContaining({ path: "scripts/tool.mjs", via: "reference-only" })]);
 
+        // Positive: colon and uppercase no-change predicates still exempt directly named paths.
+        commit("chore: colon diff 0\n\nfix: scripts/gen.mjs: diff 0 行\n- docs/a.md: note", "docs/a.md");
+        expect(g4()).toMatchObject({ rc: 0, misses: [] });
+        expect(g4().exempted).toEqual([expect.objectContaining({ path: "scripts/gen.mjs", via: "reference-only" })]);
+        commit("chore: uppercase\n\nfix: scripts/gen.mjs BYTE-IDENTICAL\n- docs/a.md: note", "docs/a.md");
+        expect(g4()).toMatchObject({ rc: 0, misses: [] });
+        expect(g4().exempted).toEqual([expect.objectContaining({ path: "scripts/gen.mjs", via: "reference-only" })]);
+
         // Negative: the same filename in a real change claim (no exempting wording).
         commit("fix: harden scripts/gen.mjs arg validation\n\n- docs/a.md: note only", "docs/a.md");
         expect(g4().misses).toEqual([expect.objectContaining({ path: "scripts/gen.mjs" })]);
@@ -243,6 +251,12 @@ describe("#96 G4 commit-claims", () => {
       ["change claim with parenthesized byte-identical", "- src/leaked.ts: rejects empty input (src/keep.ts byte-identical)", "src/leaked.ts"],
       ["identical-to + comma does not exempt neighbor", "fix: src/keep.ts is identical to master, src/leaked.ts updated", "src/leaked.ts"],
       ["diff 0 行 + Chinese comma does not exempt neighbor", "fix: src/keep.ts 与 master diff 0 行，src/leaked.ts 重写", "src/leaked.ts"],
+      // #534 round-3 review: an exception qualifier after the no-change predicate means a real change.
+      ["byte-identical except", "fix: src/leaked.ts byte-identical except the null guard", "src/leaked.ts"],
+      ["identical to apart from", "fix: src/leaked.ts is identical to master apart from the retry loop", "src/leaked.ts"],
+      ["Chinese 除了", "fix: src/leaked.ts 与 master 一致（除了空值判断）", "src/leaked.ts"],
+      ["diff 0 行 以外", "fix: src/leaked.ts diff 0 行以外的逻辑重写", "src/leaked.ts"],
+      ["slash chain mixed with prose word", "fix: src/leaked.ts / rewritten / src/keep.ts byte-identical", "src/leaked.ts"],
     ])("reference-only is bound to its object: %s", (_name, msg, path, alsoChanged) => {
       // The one path the message claims without changing must be red, even though the same sentence
       // says something exempting about a different file.

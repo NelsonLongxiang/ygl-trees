@@ -174,11 +174,20 @@ function referencedOnlyPaths(para) {
   const NO_CHANGE_SUBJECT = String.raw`(${NO_CHANGE_TOKEN}(?:\s+\/\s+${NO_CHANGE_TOKEN})*)`;
   const NO_CHANGE_PREDICATE = String.raw`(?::\s*(?:diff\s+0\s*行|\b0\s+lines?\b|\bbyte-identical\b|没有改动|无改动)|\s+(?:(?:is|are|stays?|remains?)\s+)?(?:(?:(?:与|和|vs\.?)\s+[^\s,，;；()（）]+\s+)?diff\s+0\s*行|(?:与|和)\s+[^\s,，;；()（）]+\s+(?:完全)?(?:一致|相同)|\b(?:byte-identical|identical\s+to|same\s+as|0\s+lines?)\b|没有改动|无改动))`;
   const NO_CHANGE_RE = new RegExp(NO_CHANGE_SUBJECT + NO_CHANGE_PREDICATE, "gi");
+  const EXCEPTION_RE = /(?:except|apart\s+from|\bbut\b|other\s+than|save\s+for|除了|以外|之外)/i;
   for (const m of flat.matchAll(NO_CHANGE_RE)) {
-    for (const part of m[1].split(/\s+\/\s+/)) {
-      const unwrapped = part.replace(/^`|`$/g, "");
-      if (unwrapped.includes("/")) add(unwrapped);
-    }
+    // 同一分句内谓语后出现例外限定，说明本提交确实还有改动：不豁免该主语。
+    // 分句边界：逗号/分号/句号/换行，不跨边界找例外。
+    const rest = flat.slice(m.index + m[0].length);
+    const boundary = rest.search(/[,，;；。]/);
+    const tail = boundary >= 0 ? rest.slice(0, boundary) : rest;
+    if (EXCEPTION_RE.test(tail)) continue;
+    const parts = m[1].split(/\s+\/\s+/).map((part) => part.replace(/^`|`$/g, ""));
+    // 斜杠并列链的每一节都必须是路径形：含 / 的仓内路径，或带扩展名的根文件名（如 ratchet-baseline.json）。
+    // 混入 prose 词（rewritten 等）就不构成同一主语链，整链不豁免，不能让链首/链中路径借它过关。
+    const isPathShaped = (p) => /^[A-Za-z0-9_.\-/]+$/.test(p) && (p.includes("/") || /\.[A-Za-z0-9]+$/.test(p));
+    if (!parts.every(isPathShaped)) continue;
+    for (const p of parts) add(p);
   }
   // ② 「no [unrelated] … changes」：只豁免被 no … changes 夹住的那一个路径样对象。
   for (const m of flat.matchAll(/\bno (?:unrelated |other )?((?:[\w.\-]+\/)+[\w.\-]+)(?:\s+(?:DDL|schema))?\s+changes?\b/gi)) add(m[1]);
