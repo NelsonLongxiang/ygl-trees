@@ -117,7 +117,7 @@ export function b8ChildEnv(baseEnv, overrides = {}) {
   return { ...env, YGL_DB_URL: "", YGL_PG_URL: "", ...overrides };
 }
 // Keep the saved summary and machine output identical for the release receipt.
-function emitB8Summary(dir, summary, message) {
+export function emitB8Summary(dir, summary, message) {
   writeFileSync(join(dir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   const human = message + " report=" + relative(ROOT, dir);
   if (process.argv.includes("--json")) {
