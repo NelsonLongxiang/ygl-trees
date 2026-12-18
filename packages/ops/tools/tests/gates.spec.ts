@@ -235,6 +235,14 @@ describe("#96 G4 commit-claims", () => {
       ["regenerated via names the tool, not the leak", "Golden examples were regenerated via scripts/gen.mjs and src/leaked.ts was updated.", "src/leaked.ts"],
       ["refresh sha256 for names the tool, not the leak", "fix(meta): refresh verify/meta.json sha256 for scripts/gen.mjs; src/leaked.ts follows", "src/leaked.ts", ["verify/meta.json"]],
       ["untouched earlier, a real change claim later", "scripts/gen.mjs stays untouched.\n\nthis commit changes scripts/gen.mjs", "scripts/gen.mjs"],
+      // #534 round-2 review (node-a): commas, "and", and parentheses in the same clause must never sweep another path into reference-only.
+      ["comma after byte-identical", "fix: src/keep.ts is byte-identical, src/leaked.ts fixed", "src/leaked.ts"],
+      ["and after byte-identical", "fix: src/keep.ts is byte-identical and src/leaked.ts was rewritten", "src/leaked.ts"],
+      ["bare byte-identical + comma", "fix: src/keep.ts byte-identical, src/leaked.ts hardened against null input", "src/leaked.ts"],
+      ["change claim before comma + byte-identical", "fix(parser): src/leaked.ts rejects empty input, src/keep.ts byte-identical", "src/leaked.ts"],
+      ["change claim with parenthesized byte-identical", "- src/leaked.ts: rejects empty input (src/keep.ts byte-identical)", "src/leaked.ts"],
+      ["identical-to + comma does not exempt neighbor", "fix: src/keep.ts is identical to master, src/leaked.ts updated", "src/leaked.ts"],
+      ["diff 0 行 + Chinese comma does not exempt neighbor", "fix: src/keep.ts 与 master diff 0 行，src/leaked.ts 重写", "src/leaked.ts"],
     ])("reference-only is bound to its object: %s", (_name, msg, path, alsoChanged) => {
       // The one path the message claims without changing must be red, even though the same sentence
       // says something exempting about a different file.

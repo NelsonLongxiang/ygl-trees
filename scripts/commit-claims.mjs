@@ -166,12 +166,19 @@ function referencedOnlyPaths(para) {
   const named = new Set();
   const flat = para.replace(/\s+/g, " ");
   const add = (s) => { const c = cleanPath(s); if (c) named.add(c); };
-  // ① 明确的无改动声明：「X is byte-identical / stays untouched / 与 master diff 0 行」——X 须与措辞同在一个分句里。
-  for (const clause of flat.split(/(?<=[.;。；])\s+|\s+[-–—]\s+/)) {
-    // 注意：单独的 untouched / unchanged 不算证据——提交说明里它几乎总是「引述某个未改文件」（如
-    // "cite untouched scripts/tool.mjs:99"），而不是「本提交没改它」。只有带明确对象和量词的说法才算。
-    if (!/\b(?:byte-identical|identical to|same as)\b|diff 0 行|\b0 lines?\b|(?:与|和)\s*\S+\s*(?:完全)?(?:一致|相同)|没有改动|无改动/i.test(clause)) continue;
-    for (const m of clause.matchAll(/`([^`]+)`|<?([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+)>?/g)) add(m[1] || m[2]);
+  // ① 明确的无改动声明：只豁免语法上紧挨措辞的主语路径（单个路径，或以 " / " 连接的同主语列表，如
+  // 「ratchet-baseline.json / docs/plan.md / verify/meta.json 与 master diff 0 行」），绝不跨逗号、and、
+  // 括号或中间词连带豁免同句里的其他路径。
+  // 单独的 untouched / unchanged 不算证据（易与 "cite untouched path:99" 混淆），只认带明确量词/等同词的谓语。
+  const NO_CHANGE_TOKEN = String.raw`(?:\x60[^\x60]+\x60|<?[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)*>?)`;
+  const NO_CHANGE_SUBJECT = String.raw`(${NO_CHANGE_TOKEN}(?:\s+\/\s+${NO_CHANGE_TOKEN})*)`;
+  const NO_CHANGE_PREDICATE = String.raw`(?::\s*(?:diff\s+0\s*行|\b0\s+lines?\b|\bbyte-identical\b|没有改动|无改动)|\s+(?:(?:is|are|stays?|remains?)\s+)?(?:(?:(?:与|和|vs\.?)\s+[^\s,，;；()（）]+\s+)?diff\s+0\s*行|(?:与|和)\s+[^\s,，;；()（）]+\s+(?:完全)?(?:一致|相同)|\b(?:byte-identical|identical\s+to|same\s+as|0\s+lines?)\b|没有改动|无改动))`;
+  const NO_CHANGE_RE = new RegExp(NO_CHANGE_SUBJECT + NO_CHANGE_PREDICATE, "gi");
+  for (const m of flat.matchAll(NO_CHANGE_RE)) {
+    for (const part of m[1].split(/\s+\/\s+/)) {
+      const unwrapped = part.replace(/^`|`$/g, "");
+      if (unwrapped.includes("/")) add(unwrapped);
+    }
   }
   // ② 「no [unrelated] … changes」：只豁免被 no … changes 夹住的那一个路径样对象。
   for (const m of flat.matchAll(/\bno (?:unrelated |other )?((?:[\w.\-]+\/)+[\w.\-]+)(?:\s+(?:DDL|schema))?\s+changes?\b/gi)) add(m[1]);

@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "b613c200605b181f71d911b4d45b4075ed82a94109870f371419de5430d055fd",
+      "sha256": "cf31bf72671c4b433665ae68dbd15a47f67dd5ec593c8ee1e9c644dc35c1a1a1",
       "role": "gate"
     },
     {
@@ -2320,6 +2320,14 @@
       "reason": "#534 rework: bind reference-only to its object, judge every occurrence, keep line anchors in tokens, require carried title to match the ancestor, hard evidence precedes the anchor gate",
       "actor": "3bfee4b9",
       "at": "2026-12-18T08:47:14.606Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "b613c200605b181f71d911b4d45b4075ed82a94109870f371419de5430d055fd",
+      "new_sha256": "cf31bf72671c4b433665ae68dbd15a47f67dd5ec593c8ee1e9c644dc35c1a1a1",
+      "reason": "#534 round 2: bind channel-1 no-change claims to adjacent subject paths (commas, and, parens, Chinese comma, byte-identical/identical to/0 lines)",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:47:22.536Z"
     }
   ],
   "kind": "engine",
