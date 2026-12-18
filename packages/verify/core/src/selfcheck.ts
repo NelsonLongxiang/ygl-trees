@@ -49,6 +49,8 @@ export interface SelfCheckOptions {
   /** 归档目录（侧车 JSON）；给了就必须同时给 archiveVerifier。 */
   archivesDir?: string;
   archiveVerifier?: (zipPath: string) => { ok: boolean; problems: string[] };
+  /** 策略组语料校验器（由调用方注入 Tree 1.3 引擎，避免 verify-core 依赖 ops）。 */
+  policyVerifier?: (policiesDir: string) => { ok: boolean; detail: string };
   /** 是否实跑语料（默认跑步；`--no-cases` 可关，用于快速自检）。 */
   runCases?: boolean;
   /** 只校验前 N 例（调试用）。 */
@@ -69,7 +71,12 @@ function walk(dir: string, out: string[] = []): string[] {
  * 相对路径 POSIX + sha256，按路径升序，`path:sha256` 换行拼接后再 sha256）。
  */
 export function corpusDigest(corpusDir: string): { entries: Array<{ path: string; sha256: string }>; digest: string } {
-  const files = [...walk(join(corpusDir, "cases")), join(corpusDir, "canonical", "vectors.json")].sort();
+  const policiesDir = join(corpusDir, "policies");
+  const files = [
+    ...walk(join(corpusDir, "cases")),
+    ...(existsSync(policiesDir) ? walk(policiesDir) : []),
+    join(corpusDir, "canonical", "vectors.json"),
+  ].sort();
   const entries = files.map((full) => ({
     path: relative(corpusDir, full).split("\\").join("/"),
     sha256: createHash("sha256").update(readFileSync(full)).digest("hex"),
@@ -142,6 +149,41 @@ function checkShapes(dir: string): SelfCheckItem {
     : { id: "shapes", status: "ok", detail: `${files.length} snapshot(s)` };
 }
 
+function checkPolicies(corpusDir: string, verifier?: (policiesDir: string) => { ok: boolean; detail: string }): SelfCheckItem {
+  const dir = join(corpusDir, "policies");
+  if (!existsSync(dir)) return { id: "corpus-policies", status: "skip", detail: "no policies dir" };
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+  if (!files.length) return { id: "corpus-policies", status: "fail", detail: "no policy files" };
+  const rules = new Set<string>();
+  const cDir = join(corpusDir, "cases");
+  if (existsSync(cDir)) {
+    for (const d of readdirSync(cDir)) {
+      const f = join(cDir, d, "case.json");
+      if (existsSync(f)) {
+        const rid = JSON.parse(readFileSync(f, "utf8")).rule_id;
+        if (rid) rules.add(rid);
+      }
+    }
+  }
+  const bad: string[] = [];
+  for (const f of files) {
+    const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
+    if (!d.policy_id || !d.title || !d.provenance?.sources?.length) bad.push(`${f}: missing metadata`);
+    if (!d.rule_ids?.length || d.rule_ids.some((r: string) => !rules.has(r))) bad.push(`${f}: unknown or empty rule_ids`);
+    if (d.tree_spec?.tree_contract_version !== "1.3") bad.push(`${f}: tree_contract_version must be 1.3`);
+    const sc = d.scenarios ?? [];
+    if (!sc.some((s: any) => s.polarity === "positive") || !sc.some((s: any) => s.polarity === "negative")) {
+      bad.push(`${f}: requires positive and negative scenarios`);
+    }
+  }
+  if (bad.length) return { id: "corpus-policies", status: "fail", detail: bad.join(" | ") };
+  if (verifier) {
+    const r = verifier(dir);
+    return { id: "corpus-policies", status: r.ok ? "ok" : "fail", detail: r.detail };
+  }
+  return { id: "corpus-policies", status: "ok", detail: `${files.length} policy group(s)` };
+}
+
 /** 归档包：逐侧车重算校验链（由调用方注入，避免 verify-core 依赖 ops）。 */
 function checkArchives(dir: string, verifier: (zipPath: string) => { ok: boolean; problems: string[] }): SelfCheckItem {
   const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
@@ -205,6 +247,7 @@ export async function selfCheck(opts: SelfCheckOptions = {}): Promise<SelfCheckR
     items.push(checkShapes(opts.shapesDir ?? join(corpusDir, "shapes")));
     if (opts.runCases === false) {
       items.push({ id: "corpus-cases", status: "skip", detail: "disabled by --no-cases" });
+      items.push({ id: "corpus-policies", status: "skip", detail: "disabled by --no-cases" });
     } else {
       const casesDir = join(corpusDir, "cases");
       try {
@@ -222,6 +265,7 @@ export async function selfCheck(opts: SelfCheckOptions = {}): Promise<SelfCheckR
       } catch (e) {
         items.push({ id: "corpus-cases", status: "fail", detail: `runner threw: ${(e as Error).message}` });
       }
+      items.push(checkPolicies(corpusDir, opts.policyVerifier));
     }
   }
 

@@ -1,0 +1,139 @@
+{
+  "policy_id": "PG-02",
+  "title": "Snapshot retention fault-tolerant first_decisive policy group",
+  "rule_ids": [
+    "FD-07"
+  ],
+  "provenance": {
+    "date": "2026-12-18",
+    "sources": [
+      "ygl-trees#541#issuecomment-7835400025"
+    ],
+    "summary": "Separates primary snapshot retention from ephemeral fallback with guaranteed working-copy cleanup via explicit Tree Contract 1.3 first_decisive strategies."
+  },
+  "tree_spec": {
+    "tree_spec_version": 1,
+    "tree_contract_version": "1.3",
+    "root": "snapshot_strategy",
+    "nodes": [
+      {
+        "id": "snapshot_strategy",
+        "kind": "group",
+        "aggregate": "first_decisive",
+        "severity": "block",
+        "children": [
+          "retain_and_judge",
+          "ephemeral_judge_with_cleanup"
+        ],
+        "strategies": [
+          {
+            "node_id": "retain_and_judge",
+            "precondition": "verify/snapshots directory is writable",
+            "success_when": "verdict in {PASS, FAIL} with snapshot retained and working copy cleaned",
+            "switch_on": "retention directory unwritable -> INFRA_BLOCKED"
+          },
+          {
+            "node_id": "ephemeral_judge_with_cleanup",
+            "precondition": "working snapshot copy succeeded and registered for guaranteed cleanup",
+            "success_when": "verdict in {PASS, FAIL} with zero leaked working copies",
+            "switch_on": "snapshot copy itself fails -> INFRA_BLOCKED"
+          }
+        ]
+      },
+      {
+        "id": "retain_and_judge",
+        "kind": "leaf",
+        "spec_id": "spec_fd_07_refactor_fault_seam_pass"
+      },
+      {
+        "id": "ephemeral_judge_with_cleanup",
+        "kind": "leaf",
+        "spec_id": "spec_fd_07_refactor_fault_seam_pass"
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "positive-primary-retains-and-skips-fallback",
+      "polarity": "positive",
+      "leaf_verdicts": {
+        "retain_and_judge": "PASS",
+        "ephemeral_judge_with_cleanup": "PASS"
+      },
+      "expect": {
+        "verdict": "PASS",
+        "blocked": false,
+        "skipped": [
+          "ephemeral_judge_with_cleanup"
+        ],
+        "selected": {
+          "snapshot_strategy": "retain_and_judge"
+        },
+        "blocking_nodes": []
+      }
+    },
+    {
+      "name": "positive-unwritable-retain-switches-to-ephemeral",
+      "polarity": "positive",
+      "leaf_verdicts": {
+        "retain_and_judge": "INFRA_BLOCKED",
+        "ephemeral_judge_with_cleanup": "PASS"
+      },
+      "expect": {
+        "verdict": "PASS",
+        "blocked": false,
+        "skipped": [],
+        "selected": {
+          "snapshot_strategy": "ephemeral_judge_with_cleanup"
+        },
+        "blocking_nodes": []
+      }
+    },
+    {
+      "name": "negative-fallback-finds-security-violation",
+      "polarity": "negative",
+      "leaf_verdicts": {
+        "retain_and_judge": "INFRA_BLOCKED",
+        "ephemeral_judge_with_cleanup": "FAIL"
+      },
+      "expect": {
+        "verdict": "FAIL",
+        "blocked": true,
+        "skipped": [],
+        "selected": {
+          "snapshot_strategy": "ephemeral_judge_with_cleanup"
+        },
+        "blocking_nodes": [
+          "ephemeral_judge_with_cleanup",
+          "snapshot_strategy"
+        ]
+      },
+      "negative_witness": {
+        "leaf": "ephemeral_judge_with_cleanup",
+        "verdict": "FAIL"
+      }
+    },
+    {
+      "name": "negative-all-strategies-infra-blocked",
+      "polarity": "negative",
+      "leaf_verdicts": {
+        "retain_and_judge": "INFRA_BLOCKED",
+        "ephemeral_judge_with_cleanup": "INFRA_BLOCKED"
+      },
+      "expect": {
+        "verdict": "INFRA_BLOCKED",
+        "blocked": true,
+        "skipped": [],
+        "blocking_nodes": [
+          "ephemeral_judge_with_cleanup",
+          "retain_and_judge",
+          "snapshot_strategy"
+        ]
+      },
+      "negative_witness": {
+        "leaf": "retain_and_judge",
+        "verdict": "INFRA_BLOCKED"
+      }
+    }
+  ]
+}

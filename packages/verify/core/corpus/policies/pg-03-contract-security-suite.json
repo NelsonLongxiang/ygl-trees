@@ -1,0 +1,163 @@
+{
+  "policy_id": "PG-03",
+  "title": "Public SDK, transaction contract, and dual-backend decidability release gate",
+  "rule_ids": [
+    "FD-01",
+    "FD-04",
+    "FD-05",
+    "FD-06"
+  ],
+  "provenance": {
+    "date": "2026-12-18",
+    "sources": [
+      "ygl-trees#535#issuecomment-7830367675",
+      "ygl-trees#538#issuecomment-7833034517",
+      "ygl-trees#539#issuecomment-7833739799",
+      "ygl-trees#540#issuecomment-7833414656"
+    ],
+    "summary": "Enforces public SDK narrow-request/CLI alignment, commit-knowledge monotonicity, union non-disclosure, custody/shutdown drain, and Tree 1.3 quorum(2) dual-backend decidability."
+  },
+  "tree_spec": {
+    "tree_spec_version": 1,
+    "tree_contract_version": "1.3",
+    "root": "release_contract_gate",
+    "nodes": [
+      {
+        "id": "release_contract_gate",
+        "kind": "group",
+        "aggregate": "all_pass",
+        "children": [
+          "sdk_contract",
+          "tx_invariants",
+          "dual_backend"
+        ]
+      },
+      {
+        "id": "sdk_contract",
+        "kind": "leaf",
+        "severity": "block",
+        "spec_id": "spec_fd_01_sdk_contract_alignment_pass"
+      },
+      {
+        "id": "tx_invariants",
+        "kind": "group",
+        "aggregate": "seq",
+        "severity": "block",
+        "children": [
+          "precheck_and_knowledge",
+          "union_nondisclosure",
+          "custody_shutdown"
+        ]
+      },
+      {
+        "id": "precheck_and_knowledge",
+        "kind": "leaf",
+        "spec_id": "spec_fd_04_commit_knowledge_precheck_pass"
+      },
+      {
+        "id": "union_nondisclosure",
+        "kind": "leaf",
+        "spec_id": "spec_fd_05_union_nondisclosure_pass"
+      },
+      {
+        "id": "custody_shutdown",
+        "kind": "leaf",
+        "spec_id": "spec_fd_06_custody_shutdown_drain_pass"
+      },
+      {
+        "id": "dual_backend",
+        "kind": "group",
+        "aggregate": "quorum(2)",
+        "severity": "block",
+        "children": [
+          "sqlite_leg",
+          "pg_leg"
+        ]
+      },
+      {
+        "id": "sqlite_leg",
+        "kind": "leaf",
+        "spec_id": "spec_fd_06_custody_shutdown_drain_pass"
+      },
+      {
+        "id": "pg_leg",
+        "kind": "leaf",
+        "spec_id": "spec_fd_06_custody_shutdown_drain_pass"
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "positive-all-contract-and-dual-backend-pass",
+      "polarity": "positive",
+      "leaf_verdicts": {
+        "sdk_contract": "PASS",
+        "precheck_and_knowledge": "PASS",
+        "union_nondisclosure": "PASS",
+        "custody_shutdown": "PASS",
+        "sqlite_leg": "PASS",
+        "pg_leg": "PASS"
+      },
+      "expect": {
+        "verdict": "PASS",
+        "blocked": false,
+        "skipped": [],
+        "blocking_nodes": []
+      }
+    },
+    {
+      "name": "negative-nondisclosure-violation-short-circuits-tx-chain",
+      "polarity": "negative",
+      "leaf_verdicts": {
+        "sdk_contract": "PASS",
+        "precheck_and_knowledge": "PASS",
+        "union_nondisclosure": "FAIL",
+        "custody_shutdown": "PASS",
+        "sqlite_leg": "PASS",
+        "pg_leg": "PASS"
+      },
+      "expect": {
+        "verdict": "FAIL",
+        "blocked": true,
+        "skipped": [
+          "custody_shutdown"
+        ],
+        "blocking_nodes": [
+          "release_contract_gate",
+          "tx_invariants",
+          "union_nondisclosure"
+        ]
+      },
+      "negative_witness": {
+        "leaf": "union_nondisclosure",
+        "verdict": "FAIL"
+      }
+    },
+    {
+      "name": "negative-pg-infra-blocked-stays-infra-blocked-under-quorum-1_3",
+      "polarity": "negative",
+      "leaf_verdicts": {
+        "sdk_contract": "PASS",
+        "precheck_and_knowledge": "PASS",
+        "union_nondisclosure": "PASS",
+        "custody_shutdown": "PASS",
+        "sqlite_leg": "PASS",
+        "pg_leg": "INFRA_BLOCKED"
+      },
+      "expect": {
+        "verdict": "INFRA_BLOCKED",
+        "blocked": true,
+        "skipped": [],
+        "blocking_nodes": [
+          "dual_backend",
+          "pg_leg",
+          "release_contract_gate"
+        ]
+      },
+      "negative_witness": {
+        "leaf": "pg_leg",
+        "verdict": "INFRA_BLOCKED"
+      }
+    }
+  ]
+}

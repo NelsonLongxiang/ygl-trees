@@ -1,0 +1,27 @@
+{
+  "rule_id": "FD-07",
+  "polarity": "negative",
+  "checker": "count",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#541",
+    "comment": "ygl-trees#541#issuecomment-7835400025",
+    "issue": "ygl-trees#518",
+    "date": "2026-12-18",
+    "reviewer": "node-a",
+    "failure_class": "refactor-behavior-drift-and-uncovered-fault-security-seam"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-07",
+    "ygl#541",
+    "snapshot-cleanup",
+    "allowlist",
+    "negative"
+  ],
+  "expects": "FAIL：tree 留存失败泄漏工作副本且缺测试覆盖，HTTP 丢失服务端 commandAllowlist 或退化为 500",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "FAIL"
+  }
+}
