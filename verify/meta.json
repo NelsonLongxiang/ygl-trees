@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "b226d77ecbe3ecf684f08f5c630cb2001a58ea8b6ae8a0a3a1eea8f85a9e38f1",
+      "sha256": "35684358b3e01ff4156a85792f506436552d0087e6e5457a1261c9ac5653b600",
       "role": "gate"
     },
     {
@@ -2352,6 +2352,14 @@
       "reason": "#534 round 5: a clause boundary only separates subjects; the same subject's continuation after a boundary, a newline, a blank line or a literal backslash-n must pass the tail whitelist; tail complements are reachable",
       "actor": "3bfee4b9",
       "at": "2026-12-18T13:27:26.874Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "b226d77ecbe3ecf684f08f5c630cb2001a58ea8b6ae8a0a3a1eea8f85a9e38f1",
+      "new_sha256": "35684358b3e01ff4156a85792f506436552d0087e6e5457a1261c9ac5653b600",
+      "reason": "#534 round 6: require Git evidence for independent path subjects",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T15:18:07.353Z"
     }
   ],
   "kind": "engine",

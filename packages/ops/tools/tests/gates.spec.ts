@@ -294,6 +294,11 @@ describe("#96 G4 commit-claims", () => {
       ["literal backslash-n 只改", "fix: src/leaked.ts 与 master 一致。\n只改了空值判断", "src/leaked.ts"],
       ["English period excluding", "fix: src/leaked.ts byte-identical. excluding the guard", "src/leaked.ts"],
       ["semicolon then a complement and a real change", "fix: src/leaked.ts is byte-identical; as before, but the guard was rewritten", "src/leaked.ts"],
+      // #534 round-6: common slash-bearing prose is not a new repository-path subject.
+      ["slash abbreviation after a sentence boundary", "fix: src/leaked.ts 与 master 一致。N/A 但空值判断重写", "src/leaked.ts"],
+      ["slash conjunction after a sentence boundary", "fix: src/leaked.ts 与 master 一致。and/or 只改了空值判断", "src/leaked.ts"],
+      ["technical abbreviation after a semicolon", "fix: src/leaked.ts byte-identical; I/O path rewritten", "src/leaked.ts"],
+      ["fraction in a list item", "fix: src/leaked.ts 与 master 一致。\n- 1/2 只改了空值判断", "src/leaked.ts"],
       // Guards for the reachable tail whitelist: a whitelisted complement never covers an exception that follows.
       ["identical to + exception", "fix: src/leaked.ts is identical to master except the null guard", "src/leaked.ts"],
       ["same as + 但", "fix: src/leaked.ts is same as master but the guard changed", "src/leaked.ts"],
