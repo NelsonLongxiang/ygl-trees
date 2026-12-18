@@ -38,6 +38,7 @@ function fixtureService(ds: DataSource, target = TARGET, projectId = "p1", read 
   });
 }
 const appendDerived = (ds: DataSource, input: AppendDerivedRequest, target: typeof TARGET) => fixtureService(ds, target, input.project_id).appendDerived(input);
+const keyOf = ({ workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key }: AppendDerivedRequest) => ({ workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key });
 const lookupReceipt = async (ds: DataSource, input: ReceiptLookupInput, target: typeof TARGET, readProject: (id: string) => Promise<boolean>) => {
   const project = input.mode === "match" ? parseAppendDerivedRequest(input.expected_request).project_id : input.request.project_id;
   return fixtureService(ds, target, project, await readProject(project)).lookupReceipt(input);
@@ -248,9 +249,9 @@ describe("#297 internal append-derived receipt service", () => {
     expect(matched).toEqual({ mode: "match", status: "matched", intent_match: "matched", result: { receipt_id: first.receipt_id, intent_sha256: first.intent_sha256, artifact: first.artifact, relation: first.relation }, current_preconditions: "not_evaluated" });
     expect(await lookupReceipt(ds, { mode: "match", expected_request: { ...request, output: { ...request.output, content: "other" } } }, TARGET, async () => true))
       .toEqual({ mode: "match", status: "conflict", intent_match: "conflict" });
-    expect(await lookupReceipt(ds, { mode: "key_only", request }, TARGET, async () => true))
+    expect(await lookupReceipt(ds, { mode: "key_only", request: keyOf(request) }, TARGET, async () => true))
       .toEqual({ mode: "key_only", status: "found", intent_match: "not_checked", receipt_id: first.receipt_id, intent_schema_id: "artifact.append-derived.intent" });
-    expect(await lookupReceipt(ds, { mode: "key_only", request: { ...request, request_key: "missing" } }, TARGET, async () => true))
+    expect(await lookupReceipt(ds, { mode: "key_only", request: { ...keyOf(request), request_key: "missing" } }, TARGET, async () => true))
       .toEqual({ mode: "key_only", status: "not_found", intent_match: "not_checked" });
     await expect(lookupReceipt(ds, { mode: "match", expected_request: request }, TARGET, async () => false)).rejects.toMatchObject({ code: "unsupported" });
     expect(Number((await receiptCount(ds) as Array<{ n: number }>)[0].n)).toBe(1);
@@ -368,9 +369,9 @@ describe("#297 internal append-derived receipt service", () => {
     const before = businessCounts(other);
     for (const changed of [{ ...request, namespace: "other" }, { ...request, project_id: "p2" }]) {
       await expect(service.appendDerived(changed)).rejects.toMatchObject({ code: "unsupported" });
-      await expect(service.lookupReceipt({ mode: "key_only", request: changed })).rejects.toMatchObject({ code: "unsupported" });
+      await expect(service.lookupReceipt({ mode: "key_only", request: keyOf(changed) })).rejects.toMatchObject({ code: "unsupported" });
     }
-    await expect(service.lookupReceipt({ mode: "key_only", request: { ...request, operation: "unrelated" } })).rejects.toMatchObject({ code: "unsupported" });
+    await expect(service.lookupReceipt({ mode: "key_only", request: { ...keyOf(request), operation: "unrelated" } })).rejects.toMatchObject({ code: "invalid", category: "usage" });
     const writeOnly = fixtureService(ds, TARGET, "p1", false);
     await expect(writeOnly.lookupReceipt({ mode: "match", expected_request: request })).rejects.toMatchObject({ code: "unsupported" });
     await expect(service.lookupReceipt({ mode: "match", expected_request: request })).resolves.toMatchObject({ status: "matched", result: { receipt_id: committed.receipt_id } });
@@ -424,10 +425,10 @@ describe("#297 internal append-derived receipt service", () => {
       maintenanceEpoch: "2", authorizationEpoch: "2", actions: ["read_receipt"], ...(custodian === undefined ? {} : { custodian }),
     });
     const ordinary = createManagedReceiptService(orm, invocation, { current: async connection => registration(connection) });
-    for (const lookup of [{ mode: "match" as const, expected_request: request }, { mode: "key_only" as const, request }]) {
+    for (const lookup of [{ mode: "match" as const, expected_request: request }, { mode: "key_only" as const, request: keyOf(request) }]) {
       await expect(ordinary.lookupReceipt(lookup)).rejects.toMatchObject({ code: "unsupported" });
     }
-    await expect(ordinary.lookupReceipt({ mode: "key_only", request: { ...request, request_key: "unknown" } })).rejects.toMatchObject({ code: "unsupported" });
+    await expect(ordinary.lookupReceipt({ mode: "key_only", request: { ...keyOf(request), request_key: "unknown" } })).rejects.toMatchObject({ code: "unsupported" });
     await expect(fixtureService(ds).appendDerived(request)).rejects.toMatchObject({ code: "conflict" });
     expect(businessCounts(other)).toEqual(before);
     const custodian = createManagedReceiptService(orm, invocation, { current: async connection => registration(connection, true) });
@@ -436,7 +437,7 @@ describe("#297 internal append-derived receipt service", () => {
       result: { receipt_id: first.receipt_id, intent_sha256: first.intent_sha256, artifact: first.artifact, relation: first.relation },
       current_preconditions: "not_evaluated",
     });
-    await expect(custodian.lookupReceipt({ mode: "key_only", request })).resolves.toEqual({
+    await expect(custodian.lookupReceipt({ mode: "key_only", request: keyOf(request) })).resolves.toEqual({
       mode: "key_only", status: "found", intent_match: "not_checked",
       receipt_id: first.receipt_id, intent_schema_id: "artifact.append-derived.intent",
     });

@@ -834,7 +834,8 @@ describe("#289 D2: C3/C4 authority seam (fail-closed default, epoch/revocation/s
       try {
         const staleRead = await executeReceiptShowEntry(ds, { entry: "cli", authority: epochAuth, request: { mode: "key_only", request: keyTupleOf(req) } });
         expect(staleRead).toMatchObject({ ok: false, exit_code: 1, error: { category: "unsupported" } });
-        expect(querySpy).not.toHaveBeenCalled();
+        // C3 verifies native connection identity before granting access to the receipt table.
+        expect(querySpy.mock.calls.every(([sql]) => !/command_receipts/i.test(String(sql)))).toBe(true);
       } finally {
         querySpy.mockRestore();
       }
