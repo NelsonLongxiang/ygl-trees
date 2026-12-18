@@ -18,7 +18,7 @@
 | `origin` | 身份从何而来。目前只有 `schema-upgrade` |
 | `registered_at` / `updated_at` | 登记与最近变更时间 |
 
-`command_receipts` 行里的 `workspace_id` / `database_incarnation` 是调用时提交的目标值；本表保存原生身份值，受保护的维护登记必须独立核验实际资源与代次，二者不是同一回事。当前没有任何代码把二者接起来——那是 C3 的工作。
+`command_receipts` 行里的 `workspace_id` / `database_incarnation` 是调用时提交的目标值；本表保存原生身份值，受保护的维护登记必须独立核验实际资源与代次，二者不是同一回事。C3 内部受管服务已按同一 manager 与 scoped owner 核对二者；生产部署仍需可信维护提供者与 C4 连续性核验。
 
 ## 2. 不变量（由测试固定）
 
@@ -35,7 +35,7 @@
 |---|---|---|
 | 新建工作区 | 登记新身份，`disabled` | 已实现 |
 | 旧库升级（≤v19） | 同一事务内登记新身份，`disabled` | 已实现 |
-| 正常重开 | 读取既有身份，不重新登记 | 已实现（只读回，授权重核待 C3） |
+| 正常重开 | 读取既有身份，不重新登记 | 已实现（C3 受管服务重核连接身份及授权） |
 | `db export` | 不导出身份行 | 已实现 |
 | dump 重放 / 备份恢复 | 逻辑 dump 重放保留目标自身身份，拒绝导入身份行，历史收据原样保全 | 已实现 |
 | PG 镜像 / 迁移 / 导入 | 不镜像身份表；PG 侧建表但永不写行 | 已实现 |
@@ -70,3 +70,4 @@ C3 内部服务在应用装配面接入维护提供者。普通 CLI 没有该提
 | 导出不含身份行、恢复得到自己的身份、重放不重键 | `packages/ops/tools/tests/workspace-identity-dump.spec.ts`（真实 CLI `db export` + `replayDumpInto`） |
 | PG 升级轨每版恰一步 | `packages/ops/tools/tests/pg-upgrade.spec.ts` |
 | ORM 目录与关系计数 | `apps/cli/tests/workspace-orm.spec.ts` |
+| C3 原生连接绑定、维护授权与 N04 历史读取 | `packages/research/pipeline/tests/transaction-receipt.spec.ts` |
