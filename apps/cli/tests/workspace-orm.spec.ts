@@ -12,7 +12,7 @@ import { getOrm as implicitSqlite, getPgOrm as implicitPg, closeOrm as implicitC
 import { createScopedOrm } from "../../../packages/core/database/src/scoped-orm";
 
 const golden = [
-  ["Event", "events"], ["PatrolCheck", "patrol_checks"], ["PatrolFinding", "patrol_findings"], ["VerifierPack", "verifier_packs"], ["VerifierInstance", "verifier_instances"], ["VerifierRun", "verifier_runs"], ["VerifierLease", "verifier_leases"], ["VerifierOpReceipt", "verifier_op_receipts"],
+  ["Event", "events"], ["PatrolCheck", "patrol_checks"], ["PatrolFinding", "patrol_findings"], ["VerifierPack", "verifier_packs"], ["VerifierInstance", "verifier_instances"], ["VerifierRun", "verifier_runs"], ["VerifierLease", "verifier_leases"], ["VerifierOpReceipt", "verifier_op_receipts"], ["WorkspaceIdentity", "workspace_identity"],
   ["Project", "projects"], ["Query", "queries"], ["Source", "sources"], ["QuerySource", "query_sources"], ["Evidence", "evidence"], ["Claim", "claims"], ["ClaimEvidence", "claim_evidence"],
   ["CommandReceipt", "command_receipts"],
 ];
@@ -25,7 +25,7 @@ function fixture() {
   const file = path.join(root, "workspace.db"), db = new DB(file); resources.push(() => db.close()); return { file, db };
 }
 describe("explicit workspace ORM composition", () => {
-  it("keeps the independent 16-entity/table golden separate from owner declarations", () => {
+  it("keeps the independent 17-entity/table golden separate from owner declarations", () => {
     expect([...CORE_ENTITY_MANIFEST.entities, ...RESEARCH_ENTITY_MANIFEST.entities].map(x => [x.key, x.table])).toEqual(golden);
     expect([...CORE_ENTITY_REGISTRATIONS, ...RESEARCH_ENTITY_REGISTRATIONS].map(x => [x.key, x.table])).toEqual(golden);
   });
@@ -36,18 +36,19 @@ describe("explicit workspace ORM composition", () => {
   it("seals the same complete catalog regardless of owner or registration order", () => {
     const a = sealEntityCatalog(createEntitySelection([CORE_ENTITY_MANIFEST, RESEARCH_ENTITY_MANIFEST]), [...CORE_ENTITY_REGISTRATIONS, ...RESEARCH_ENTITY_REGISTRATIONS]);
     const b = sealEntityCatalog(createEntitySelection([RESEARCH_ENTITY_MANIFEST, CORE_ENTITY_MANIFEST]), [...RESEARCH_ENTITY_REGISTRATIONS, ...CORE_ENTITY_REGISTRATIONS].reverse());
-    expect(a.entities).toEqual(b.entities); expect(a.entities).toHaveLength(16);
+    expect(a.entities).toEqual(b.entities); expect(a.entities).toHaveLength(17);
   });
-  it("opens all 16 entity metadata entries with 16 closed relations at schema v19", async () => {
+  it("opens all 17 entity metadata entries with 16 closed relations at schema v20", async () => {
     const { file, db } = fixture(), owner = createWorkspaceOrm({ dialect: "sqlite", file }); resources.push(() => owner.close());
     const [first, second] = await Promise.all([owner.getOrm(file), owner.getOrm(file)]);
     expect(first).toBe(second); expect(first.options.synchronize).toBe(false);
     expect(first.entityMetadatas.map(x => x.tableName).sort()).toEqual(golden.map(x => x[1]).sort());
     const relations = first.entityMetadatas.flatMap(x => x.relations);
+    // 17 entities but still 16 relations: workspace_identity (v20) declares none.
     expect(relations).toHaveLength(16);
     expect(relations.every(r => first.entityMetadatas.includes(r.inverseEntityMetadata))).toBe(true);
     expect(db.get("PRAGMA user_version")).toEqual({ user_version: SCHEMA_VERSION });
-    expect(SCHEMA_VERSION).toBe(19); // verifier_packs (#205 S4)
+    expect(SCHEMA_VERSION).toBe(20); // v20 workspace_identity (#289 C1) · v19 verifier_packs (#205 S4)
   });
   it("old no-owner adapters refuse before closing another owner", async () => {
     const { file } = fixture(), owner = createWorkspaceOrm({ dialect: "sqlite", file }); resources.push(() => owner.close());
@@ -61,8 +62,8 @@ describe("explicit workspace ORM composition", () => {
     const { file } = fixture();
     const owner = createScopedOrm({ target: { dialect: "sqlite", file }, selection: createEntitySelection([CORE_ENTITY_MANIFEST]), loadSelected: async () => CORE_ENTITY_REGISTRATIONS });
     resources.push(() => owner.close());
-    const ds = await owner.getOrm(file); expect(ds.entityMetadatas.map(x => x.tableName).sort()).toEqual(golden.slice(0, 8).map(x => x[1]).sort());
-    expect(ds.entityMetadatas).toHaveLength(8);
+    const ds = await owner.getOrm(file); expect(ds.entityMetadatas.map(x => x.tableName).sort()).toEqual(golden.slice(0, 9).map(x => x[1]).sort());
+    expect(ds.entityMetadatas).toHaveLength(9);
   });
   it("uses a new owner after close, with no process-global close or stale registry state", async () => {
     const { file } = fixture(), first = createWorkspaceOrm({ dialect: "sqlite", file }), second = createWorkspaceOrm({ dialect: "sqlite", file });
@@ -72,6 +73,6 @@ describe("explicit workspace ORM composition", () => {
     expect(await b.query("SELECT COUNT(*) n FROM projects")).toEqual([{ n: 0 }]);
     await expect(first.getOrm(file)).rejects.toThrow(/closed/);
     const third = createWorkspaceOrm({ dialect: "sqlite", file }); resources.push(() => third.close());
-    expect((await third.getOrm(file)).entityMetadatas).toHaveLength(16);
+    expect((await third.getOrm(file)).entityMetadatas).toHaveLength(17);
   });
 });

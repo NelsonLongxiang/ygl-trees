@@ -233,6 +233,7 @@ CREATE TABLE verifier_instances (id text PRIMARY KEY, identity_sha256 text NOT N
 CREATE TABLE verifier_runs (id text PRIMARY KEY, instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE, verdict text NOT NULL, judged_at text NOT NULL, target_sha text NOT NULL DEFAULT '', payload_sha256 text NOT NULL DEFAULT '', archive_sha256 text NOT NULL DEFAULT '', executor text NOT NULL DEFAULT '', engine_version text NOT NULL DEFAULT '', created text NOT NULL, mode text NOT NULL DEFAULT 'historical', lease_generation bigint NOT NULL DEFAULT 0, attempt_id text NOT NULL DEFAULT '', op_id text NOT NULL DEFAULT '', spec_id text NOT NULL DEFAULT '', spec_version integer NOT NULL DEFAULT 0, spec_sha256 text NOT NULL DEFAULT '', evidence_ref text NOT NULL DEFAULT '', publish_state text NOT NULL DEFAULT 'ready', tuple_sha256 text NOT NULL DEFAULT '');
 CREATE TABLE verifier_leases (instance_id text PRIMARY KEY REFERENCES verifier_instances(id) ON DELETE CASCADE, generation bigint NOT NULL DEFAULT 0, holder text, attempt_id text, expires_at text, claimed_at text, claim_op_id text, terminal_run_id text, updated text NOT NULL);
 CREATE TABLE verifier_op_receipts (op_id text PRIMARY KEY, instance_id text NOT NULL REFERENCES verifier_instances(id) ON DELETE CASCADE, kind text NOT NULL, actor text NOT NULL, request_sha256 text NOT NULL, generation bigint NOT NULL DEFAULT 0, outcome text NOT NULL, result_json text NOT NULL, created text NOT NULL);
+CREATE TABLE workspace_identity (id text PRIMARY KEY NOT NULL CHECK (id = 'default'), workspace_id text NOT NULL, database_incarnation text NOT NULL, backend text NOT NULL DEFAULT 'sqlite', write_capability text NOT NULL DEFAULT 'disabled', origin text NOT NULL DEFAULT '', registered_at text NOT NULL, updated_at text NOT NULL);
 `;
 
 const MIGRATE_INDEXES = `
@@ -654,6 +655,8 @@ export const PG_UPGRADES: PgUpgradeStep[] = [
   },
   { version: 18, note: "v18: command_receipts (#297 historical success receipts)", sql: migrateTableDdl(["command_receipts"]) },
   { version: 19, note: "v19: verifier_packs (#205 S4 verifier pack registry)", sql: migrateTableDdl(["verifier_packs"]) },
+  // v20 (#289 C1): structure only. PG writes no identity row and enables no write capability.
+  { version: 20, note: "v20: workspace_identity (#289 C1 native identity, structure only on PG)", sql: migrateTableDdl(["workspace_identity"]) },
 ];
 
 /** CREATE TABLE IF NOT EXISTS statements for the named tables, taken from MIGRATE_DDL — the one PG DDL text, so an

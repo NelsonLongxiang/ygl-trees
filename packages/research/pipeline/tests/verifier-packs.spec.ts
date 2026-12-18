@@ -148,7 +148,7 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
     sql: String(db.get("SELECT sql AS s FROM sqlite_master WHERE type='table' AND name='verifier_packs'")?.s).replace(/\s+/g, " "),
   });
 
-  it("upgrades a v18 workspace to the exact same verifier_packs structure as a fresh v19 DB", () => {
+  it("upgrades a v18 workspace to the exact same verifier_packs structure as a fresh DB", () => {
     mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
     const root = mkdtempSync(join(process.cwd(), "tmp/pack-v18-"));
     cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -157,9 +157,11 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
 
     const native = new Sqlite(upgradedFile);
     try {
+      // A true v18 database: neither the v19 pack registry nor the v20 identity table exists yet.
       const v18Sql = SCHEMA_SQL
         .replace(/CREATE TABLE IF NOT EXISTS verifier_packs [^\n]+\n/, "")
-        .replace(/CREATE INDEX IF NOT EXISTS idx_verifier_packs_scope [^\n]+\n/, "");
+        .replace(/CREATE INDEX IF NOT EXISTS idx_verifier_packs_scope [^\n]+\n/, "")
+        .replace(/CREATE TABLE IF NOT EXISTS workspace_identity \([\s\S]*?\n\);\n/, "");
       native.exec(v18Sql);
       expect(native.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='verifier_packs'").all()).toEqual([]);
       native.pragma("user_version=18");
@@ -175,15 +177,17 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
 
     const upgraded = new DB(upgradedFile, { managed: true });
     try {
-      expect(SCHEMA_VERSION).toBe(19);
-      expect(upgraded.get("PRAGMA user_version")).toEqual({ user_version: 19 });
+      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(19);
+      expect(upgraded.get("PRAGMA user_version")).toEqual({ user_version: SCHEMA_VERSION });
       expect(packShape(upgraded)).toEqual(expected);
       expect(expected.columns.map((c: any) => c.name)).toHaveLength(16);
       expect(expected.indexes.some((i: any) => i.name === "idx_verifier_packs_scope")).toBe(true);
       expect(expected.indexes.some((i: any) => i.unique === 1)).toBe(true);
       expect(upgraded.get("SELECT id,name FROM projects WHERE id='p1'")).toEqual({ id: "p1", name: "kept" });
       expect(upgraded.all("SELECT version,note FROM schema_migrations WHERE backend='sqlite' AND version=18")).toEqual([{ version: 18, note: "v18 fixture" }]);
-      expect(upgraded.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=19")).toHaveLength(1);
+      // One open takes v18 straight to the current version, which records a single ledger row for it.
+      expect(upgraded.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=?", [SCHEMA_VERSION])).toHaveLength(1);
+      expect(upgraded.get("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='workspace_identity'")).toEqual({ hit: 1 });
     } finally {
       upgraded.closeStrict();
     }
@@ -191,7 +195,8 @@ describe("Schema v19 (verifier_packs) migration & 9-touchpoint parity", () => {
     const reopened = new DB(upgradedFile, { managed: true });
     try {
       expect(packShape(reopened)).toEqual(expected);
-      expect(reopened.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=19")).toHaveLength(1);
+      // Reopening adds nothing: the single ledger row for the current version is still the only one.
+      expect(reopened.all("SELECT version FROM schema_migrations WHERE backend='sqlite' AND version=?", [SCHEMA_VERSION])).toHaveLength(1);
     } finally {
       reopened.closeStrict();
     }
