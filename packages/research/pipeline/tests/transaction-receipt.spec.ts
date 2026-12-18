@@ -6,7 +6,7 @@ import { createEntitySelection, sealEntityCatalog } from "../../../core/database
 import { DB } from "../../../core/database/src/db";
 import { CORE_ENTITY_REGISTRATIONS } from "../../../core/database/src/entities";
 import { CORE_ENTITY_MANIFEST } from "../../../core/database/src/entity-manifest";
-import { createScopedOrm, type ScopedOrm } from "../../../core/database/src/scoped-orm";
+import { createScopedOrm, type ScopedOrm, type ScopedSqliteConnection } from "../../../core/database/src/scoped-orm";
 import { InvocationOwner } from "../../../core/database/src/invocation";
 import { CommandReceipt, RESEARCH_ENTITY_REGISTRATIONS } from "../src/entities";
 import { RESEARCH_ENTITY_MANIFEST } from "../src/entity-manifest";
@@ -408,6 +408,135 @@ describe("#297 internal append-derived receipt service", () => {
     await expect(reader.appendDerived(request)).rejects.toMatchObject({ code: "unsupported" });
     await expect(reader.lookupReceipt({ mode: "match", expected_request: request })).resolves.toMatchObject({ status: "matched", result: { receipt_id: first.receipt_id } });
     expect(businessCounts(other)).toEqual(before);
+  }));
+
+  it("#289 C3/N04: a deleted project refuses ordinary history reads and permits only an approved custodian", () => fixture(async (ds, other, request) => {
+    const first = await fixtureService(ds).appendDerived(request);
+    const stored = other.get("SELECT * FROM command_receipts WHERE receipt_id=?", [first.receipt_id]);
+    // Simulate authorized maintenance deletion in this isolated fixture.
+    await ds.query("DELETE FROM projects WHERE id='p1'");
+    expect(Number((await ds.query("SELECT COUNT(*) AS n FROM projects WHERE id='p1'") as Array<{ n: number }>)[0].n)).toBe(0);
+    expect(Number((await receiptCount(ds) as Array<{ n: number }>)[0].n)).toBe(1);
+    const before = businessCounts(other);
+    const { orm, invocation } = owners.get(ds)!;
+    const registration = (connection: ScopedSqliteConnection, custodian?: boolean): ReceiptRegistration => ({
+      ...TARGET, connectionEpoch: connection.epoch, principal: "fixture-custodian", namespace: "review", projectId: "p1",
+      maintenanceEpoch: "2", authorizationEpoch: "2", actions: ["read_receipt"], ...(custodian === undefined ? {} : { custodian }),
+    });
+    const ordinary = createManagedReceiptService(orm, invocation, { current: async connection => registration(connection) });
+    for (const lookup of [{ mode: "match" as const, expected_request: request }, { mode: "key_only" as const, request }]) {
+      await expect(ordinary.lookupReceipt(lookup)).rejects.toMatchObject({ code: "unsupported" });
+    }
+    await expect(ordinary.lookupReceipt({ mode: "key_only", request: { ...request, request_key: "unknown" } })).rejects.toMatchObject({ code: "unsupported" });
+    await expect(fixtureService(ds).appendDerived(request)).rejects.toMatchObject({ code: "conflict" });
+    expect(businessCounts(other)).toEqual(before);
+    const custodian = createManagedReceiptService(orm, invocation, { current: async connection => registration(connection, true) });
+    await expect(custodian.lookupReceipt({ mode: "match", expected_request: request })).resolves.toEqual({
+      mode: "match", status: "matched", intent_match: "matched",
+      result: { receipt_id: first.receipt_id, intent_sha256: first.intent_sha256, artifact: first.artifact, relation: first.relation },
+      current_preconditions: "not_evaluated",
+    });
+    await expect(custodian.lookupReceipt({ mode: "key_only", request })).resolves.toEqual({
+      mode: "key_only", status: "found", intent_match: "not_checked",
+      receipt_id: first.receipt_id, intent_schema_id: "artifact.append-derived.intent",
+    });
+    await expect(custodian.appendDerived(request)).rejects.toMatchObject({ code: "unsupported" });
+    expect(businessCounts(other)).toEqual(before);
+    expect(other.get("SELECT * FROM command_receipts WHERE receipt_id=?", [first.receipt_id])).toEqual(stored);
+  }));
+
+  it("#289 C3: invocation close drains an accepted in-flight receipt transaction and then releases the owner", () => fixture(async (ds, other, request, file) => {
+    const { orm, invocation } = owners.get(ds)!;
+    let entered!: () => void, release!: () => void;
+    const insideProvider = new Promise<void>(resolve => { entered = resolve; });
+    const proceed = new Promise<void>(resolve => { release = resolve; });
+    const service = createManagedReceiptService(orm, invocation, { current: async connection => {
+      entered();
+      await proceed;
+      return { ...TARGET, connectionEpoch: connection.epoch, principal: "fixture", namespace: "review", projectId: "p1", maintenanceEpoch: "1", authorizationEpoch: "1", actions: ["append_derived", "read_receipt"] };
+    } });
+    const before = businessCounts(other);
+    const pending = service.appendDerived(request);
+    await insideProvider;
+    const queued = service.lookupReceipt({ mode: "match", expected_request: request });
+    let closed = false;
+    const closing = closeFixture(ds).then(() => { closed = true; });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(closed).toBe(false);
+      expect(ds.isInitialized).toBe(true);
+      await expect(service.appendDerived(request)).rejects.toThrow(/not accepting/);
+    } finally { release(); }
+    const first = await pending;
+    expect(first).toMatchObject({ replayed: false, receipt_id: expect.stringMatching(/^rcp_/), artifact: { version: 1 } });
+    await expect(queued).resolves.toMatchObject({ status: "matched", result: { receipt_id: first.receipt_id } });
+    await closing;
+    expect(closed).toBe(true);
+    expect(businessCounts(other)).toEqual({ artifacts: before.artifacts + 1, relations: before.relations + 1, events: before.events + 3, receipts: before.receipts + 1 });
+    expect(ds.isInitialized).toBe(false);
+    await expect(orm.getOrm(file)).rejects.toThrow(/closed/);
+    await expect(service.appendDerived(request)).rejects.toThrow(/not accepting/);
+  }));
+
+  it("#289 C3: owner close during an in-flight receipt transaction rolls back cleanly and rejects later borrows", () => fixture(async (ds, other, request, file) => {
+    const { orm, invocation } = owners.get(ds)!;
+    let entered!: () => void, release!: () => void;
+    const insideProvider = new Promise<void>(resolve => { entered = resolve; });
+    const proceed = new Promise<void>(resolve => { release = resolve; });
+    const service = createManagedReceiptService(orm, invocation, { current: async connection => {
+      entered();
+      await proceed;
+      return { ...TARGET, connectionEpoch: connection.epoch, principal: "fixture", namespace: "review", projectId: "p1", maintenanceEpoch: "1", authorizationEpoch: "1", actions: ["append_derived"] };
+    } });
+    const before = businessCounts(other);
+    const pending = service.appendDerived(request);
+    await insideProvider;
+    let closed = false;
+    const closing = orm.close().then(() => { closed = true; });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(closed).toBe(false);
+      expect(ds.isInitialized).toBe(true);
+      await expect(orm.getOrm(file)).rejects.toThrow(/closed/);
+    } finally { release(); }
+    await expect(pending).rejects.toMatchObject({ code: "unsupported" });
+    await closing;
+    expect(closed).toBe(true);
+    expect(businessCounts(other)).toEqual(before);
+    expect(ds.isInitialized).toBe(false);
+    await expect(orm.getOrm(file)).rejects.toThrow(/closed/);
+    await expect(service.appendDerived(request)).rejects.toMatchObject({ code: "unsupported" });
+    const reopened = await secondConnection(file);
+    try {
+      await expect(fixtureService(reopened).lookupReceipt({ mode: "match", expected_request: request })).resolves.toEqual({ mode: "match", status: "not_found", intent_match: "not_found" });
+      expect(businessCounts(other)).toEqual(before);
+    } finally { await closeFixture(reopened); }
+  }));
+
+  it("#289 C3: post-commit invocation cleanup failure preserves the confirmed durable receipt", () => fixture(async (ds, other, request, file) => {
+    const { orm } = owners.get(ds)!;
+    const invocation = new InvocationOwner();
+    invocation.own({ name: "orm", close: () => orm.close() });
+    const failure = new Error("fixture connection release failed");
+    invocation.own({ name: "other-connection", close: () => { throw failure; } });
+    const service = createManagedReceiptService(orm, invocation, { current: async connection => ({
+      ...TARGET, connectionEpoch: connection.epoch, principal: "fixture", namespace: "review", projectId: "p1",
+      maintenanceEpoch: "1", authorizationEpoch: "1", actions: ["append_derived"],
+    }) });
+    const first = await service.appendDerived(request);
+    const committed = businessCounts(other);
+    await expect(invocation.close()).rejects.toMatchObject({ name: "InvocationCleanupError", failures: [{ phase: "release", name: "other-connection", cause: failure }] });
+    expect(ds.isInitialized).toBe(false);
+    await expect(service.appendDerived(request)).rejects.toThrow(/not accepting/);
+    const reopened = await secondConnection(file);
+    try {
+      await expect(fixtureService(reopened).lookupReceipt({ mode: "match", expected_request: request })).resolves.toEqual({
+        mode: "match", status: "matched", intent_match: "matched",
+        result: { receipt_id: first.receipt_id, intent_sha256: first.intent_sha256, artifact: first.artifact, relation: first.relation },
+        current_preconditions: "not_evaluated",
+      });
+      expect(businessCounts(other)).toEqual(committed);
+    } finally { await closeFixture(reopened); }
   }));
 
   it("#289 C3: writer reservation serializes maintenance disable against a successful commit", () => fixture(async (ds, other, request) => {
