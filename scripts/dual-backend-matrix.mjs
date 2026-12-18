@@ -116,6 +116,24 @@ export function b8ChildEnv(baseEnv, overrides = {}) {
   for (const key of ["YGL_SESSION", "DSH_SESSION_ID", "YGL_PROJECT", "YGL_TREE"]) delete env[key];
   return { ...env, YGL_DB_URL: "", YGL_PG_URL: "", ...overrides };
 }
+/**
+ * Budget for one B8 Vitest child (real PG, and the SQLite golden leg).
+ *
+ * Measured 2026-12-19 on master 7600f1da, Windows x64, Node 24.12.0, postgres:16.4-alpine, --maxWorkers=1:
+ * the 34 real-PG suites passed one at a time in 1003 s in total (slowest b8-pg-techtree 135.5 s,
+ * b8-pg-research 62.7 s, b8-pg-skill 62.1 s, b8-pg-kb-loop 61.3 s). The former 15 min budget was
+ * set when the gate had ~203 cases and no longer covers the suite, so a healthy run was killed at the
+ * deadline without a Vitest report (#96). 30 min is the measured wall time plus ~80 % headroom for a
+ * slower release machine. A hang is still bounded: the child is killed at the deadline and the
+ * failure names the reason instead of silently losing the report.
+ */
+export const B8_CHILD_TIMEOUT_MS = 30 * 60_000;
+
+/** Why a B8 child failed: exit status, signal, spawn error and elapsed time, never a bare "failed". */
+export function describeChildFailure(stage, run, startedMs) {
+  const reason = run.error ? String(run.error.code || run.error.message) : run.signal ? "signal " + run.signal : "exit " + run.status;
+  return stage + " failed (" + reason + ", " + ((Date.now() - startedMs) / 1000).toFixed(1) + " s); inspect ";
+}
 // Keep the saved summary and machine output identical for the release receipt.
 export function emitB8Summary(dir, summary, message) {
   writeFileSync(join(dir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
@@ -141,14 +159,15 @@ async function b8Main() {
   const specs = pgSpecs();
   if (!specs.length) throw new Error("B8 PG specs not found");
   const log = openSync(join(dir, "vitest.log"), "w");
+  const startedMs = Date.now();
   let run;
   try {
     run = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run", ...specs, "--maxWorkers=1", "--reporter=json", "--outputFile=" + join(dir, "vitest.json")], {
       cwd: ROOT, env: b8ChildEnv(process.env, { B8_TEST_PG_ADMIN_URL: url }),
-      stdio: ["ignore", log, log], timeout: 15 * 60_000,
+      stdio: ["ignore", log, log], timeout: B8_CHILD_TIMEOUT_MS,
     });
   } finally { closeSync(log); }
-  if (run.error || run.status !== 0) throw new Error("B8 real PG tests failed; inspect " + relative(ROOT, dir));
+  if (run.error || run.status !== 0) throw new Error("B8 real PG tests " + describeChildFailure("run", run, startedMs) + relative(ROOT, dir));
   const result = countPgReport(JSON.parse(readFileSync(join(dir, "vitest.json"), "utf8")), specs);
   const summary = { b8_pg: result, report: relative(ROOT, join(dir, "vitest.json")) };
   emitB8Summary(dir, summary, "b8_pg: " + result.passed + " passed, 0 skipped; offline=" + result.offline + "; suites=" + result.files);
@@ -216,14 +235,15 @@ async function sqliteGoldenMain() {
   const bin = join(dir, "package/dist/bundle/bin.cjs");
   goldenHash(readFileSync(bin), SQLITE_BASELINE.bundle_sha256);
   const log = openSync(join(dir, "vitest.log"), "w");
+  const startedMs = Date.now();
   let run;
   try {
     run = spawnSync(process.execPath, goldenArgv(join(dir, "vitest.json")), {
       cwd: ROOT, env: b8ChildEnv(process.env, { B8_SQLITE_BASELINE_BIN: bin }),
-      stdio: ["ignore", log, log], timeout: 15 * 60_000,
+      stdio: ["ignore", log, log], timeout: B8_CHILD_TIMEOUT_MS,
     });
   } finally { closeSync(log); }
-  if (run.error || run.status !== 0) throw new Error("SQLite golden regression failed; inspect " + relative(ROOT, dir));
+  if (run.error || run.status !== 0) throw new Error("SQLite golden regression " + describeChildFailure("run", run, startedMs) + relative(ROOT, dir));
   const result = goldenReport(JSON.parse(readFileSync(join(dir, "vitest.json"), "utf8")));
   goldenHash(readFileSync(join(ROOT, "dist/bundle/bin.cjs")), candidateSha);
   const summary = { b8_sqlite_golden: result, baseline: SQLITE_BASELINE, source, candidate_bundle_sha256: candidateSha, report: relative(ROOT, join(dir, "vitest.json")) };

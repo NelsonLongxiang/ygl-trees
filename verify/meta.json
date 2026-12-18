@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "sha256": "bfcf7a9f181f65f2cdcbb24dc41aecc90a2f92f56f7457d91e2afd4d995f763e",
       "role": "gate"
     },
     {
@@ -2368,6 +2368,14 @@
       "reason": "#534 round 7: verify historical path-state statements against both Git trees",
       "actor": "3bfee4b9",
       "at": "2026-12-18T16:25:22.978Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "new_sha256": "bfcf7a9f181f65f2cdcbb24dc41aecc90a2f92f56f7457d91e2afd4d995f763e",
+      "reason": "#96 G7: B8 child budget 15->30 min per measured 1003 s suite; failure names reason and elapsed time",
+      "actor": "612d91ad",
+      "at": "2026-12-18T18:27:23.600Z"
     }
   ],
   "kind": "engine",
