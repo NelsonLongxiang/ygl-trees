@@ -116,6 +116,18 @@ export function b8ChildEnv(baseEnv, overrides = {}) {
   for (const key of ["YGL_SESSION", "DSH_SESSION_ID", "YGL_PROJECT", "YGL_TREE"]) delete env[key];
   return { ...env, YGL_DB_URL: "", YGL_PG_URL: "", ...overrides };
 }
+// Keep the saved summary and machine output identical for the release receipt.
+export function emitB8Summary(dir, summary, message) {
+  writeFileSync(join(dir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+  const human = message + " report=" + relative(ROOT, dir);
+  if (process.argv.includes("--json")) {
+    console.error(human);
+    console.log(JSON.stringify(summary));
+  } else {
+    console.log(human);
+  }
+}
+
 async function b8Main() {
   const url = b8TestTarget(process.env.B8_TEST_PG_ADMIN_URL);
 
@@ -138,8 +150,8 @@ async function b8Main() {
   } finally { closeSync(log); }
   if (run.error || run.status !== 0) throw new Error("B8 real PG tests failed; inspect " + relative(ROOT, dir));
   const result = countPgReport(JSON.parse(readFileSync(join(dir, "vitest.json"), "utf8")), specs);
-  writeFileSync(join(dir, "summary.json"), JSON.stringify({ b8_pg: result, report: relative(ROOT, join(dir, "vitest.json")) }, null, 2) + "\n");
-  console.log("b8_pg: " + result.passed + " passed, 0 skipped; offline=" + result.offline + "; suites=" + result.files + "; report=" + relative(ROOT, dir));
+  const summary = { b8_pg: result, report: relative(ROOT, join(dir, "vitest.json")) };
+  emitB8Summary(dir, summary, "b8_pg: " + result.passed + " passed, 0 skipped; offline=" + result.offline + "; suites=" + result.files);
 }
 
 export const SQLITE_BASELINE = Object.freeze({
@@ -214,8 +226,8 @@ async function sqliteGoldenMain() {
   if (run.error || run.status !== 0) throw new Error("SQLite golden regression failed; inspect " + relative(ROOT, dir));
   const result = goldenReport(JSON.parse(readFileSync(join(dir, "vitest.json"), "utf8")));
   goldenHash(readFileSync(join(ROOT, "dist/bundle/bin.cjs")), candidateSha);
-  writeFileSync(join(dir, "summary.json"), JSON.stringify({ b8_sqlite_golden: result, baseline: SQLITE_BASELINE, source, candidate_bundle_sha256: candidateSha, report: relative(ROOT, join(dir, "vitest.json")) }, null, 2) + "\n");
-  console.log("b8_sqlite_golden: 1 passed, 0 skipped (baseline ygl-trees@" + SQLITE_BASELINE.version + " sha256 " + SQLITE_BASELINE.bundle_sha256 + ") report=" + relative(ROOT, dir));
+  const summary = { b8_sqlite_golden: result, baseline: SQLITE_BASELINE, source, candidate_bundle_sha256: candidateSha, report: relative(ROOT, join(dir, "vitest.json")) };
+  emitB8Summary(dir, summary, "b8_sqlite_golden: 1 passed, 0 skipped (baseline ygl-trees@" + SQLITE_BASELINE.version + " sha256 " + SQLITE_BASELINE.bundle_sha256 + ")");
 }
 
 function matrixMain() {

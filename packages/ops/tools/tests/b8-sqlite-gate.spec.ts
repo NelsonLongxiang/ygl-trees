@@ -6,7 +6,7 @@ const loadGate=()=>import(pathToFileURL(resolve(__dirname,'../../../../scripts/d
 import {resolve} from 'node:path';
 const root=resolve(__dirname,'../../../..');
 describe('#132 required SQLite golden release gate',()=>{
- it('G7 invokes the golden entry before strict matrix',()=>{const s=readFileSync(resolve(root,'scripts/pg-gate.sh'),'utf8');expect(s).toContain('--b8-sqlite-only');expect(s.indexOf('node scripts/dual-backend-matrix.mjs --b8-sqlite-only')).toBeLessThan(s.indexOf('node scripts/dual-backend-matrix.mjs --strict'));});
+ it('G7 invokes the golden entry before strict matrix',()=>{const s=readFileSync(resolve(root,'scripts/pg-gate.sh'),'utf8');expect(s).toContain('--b8-sqlite-only');expect(s.indexOf('capture_b8_summary b8_sqlite_golden --b8-sqlite-only')).toBeLessThan(s.indexOf('node scripts/dual-backend-matrix.mjs --strict'));});
  it('release record requires baseline version,sha256 and zero-skip line',()=>{expect(readFileSync(resolve(root,'docs/release.md'),'utf8')).toContain('b8_sqlite_golden:');});
  it('counts exactly one passed golden case and rejects skipped,failed,missing and extra reports',async()=>{
   const {goldenReport}=await loadGate();const file='packages/ops/tools/tests/b8-sqlite-golden.spec.ts';const row=(status:string)=>({name:root+'/'+file,assertionResults:[{status}]});

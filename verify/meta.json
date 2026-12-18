@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
       "role": "gate"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
       "role": "gate"
     },
     {
@@ -2280,6 +2280,30 @@
       "reason": "initial registration (--add; #37 item 1 anchor)",
       "actor": "612d91ad",
       "at": "2026-12-18T03:10:27.871Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "new_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "reason": "#176 embed exact B8 stage summary in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.652Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "new_sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
+      "reason": "#176 retain validated B8 summaries in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.696Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "new_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "reason": "#547 regression coverage of real B8 summary emitter",
+      "actor": "8ef12279",
+      "at": "2026-12-18T12:40:58.340Z"
     }
   ],
   "kind": "engine",
