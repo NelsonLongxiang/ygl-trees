@@ -173,8 +173,11 @@ describe.skipIf(!adminUrl)("B8 real PG webui (W2-S6, read-only dashboard, isolat
       expect(b(pg.data.brief[key]), "brief." + key).toBe(a(sqlite.data.brief[key]));
     }
     // The import and PG selection commands generate their own audit events.
-    const { events: pgEvents, ...pgCounts } = pg.data.brief.counts;
-    const { events: sqliteEvents, ...sqliteCounts } = sqlite.data.brief.counts;
+    // Local maintenance identity is deliberately excluded from PG migration and mirror data.
+    const { events: pgEvents, workspace_identity: pgIdentity, ...pgCounts } = pg.data.brief.counts;
+    const { events: sqliteEvents, workspace_identity: sqliteIdentity, ...sqliteCounts } = sqlite.data.brief.counts;
+    expect(sqliteIdentity).toBe(1);
+    expect(pgIdentity).toBe(0);
     expect(pgCounts).toEqual(sqliteCounts);
     expect(pgEvents).toBeGreaterThanOrEqual(sqliteEvents);
     expect(pg.data.brief.selection_source).toBe("session");
