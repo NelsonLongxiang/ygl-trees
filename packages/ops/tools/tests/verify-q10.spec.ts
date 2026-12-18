@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { aggregateTreeVerdict } from "../src/verify-cmds";
 import { jcsCanonical } from "../src/jcs";
+import { corpus_version } from "../../../verify/core/corpus/manifest.json";
 
 const REPO = resolve(__dirname, "../../../..");
 const BIN = join(REPO, "dist/bundle/bin.cjs");
@@ -84,6 +86,14 @@ describe.skipIf(!HAS_BIN)("A1 v1.2 Q10 rework (5-value / STALE / Q11 / JCS)", ()
     expect(r1.j.tree_run_id).not.toBe(r2.j.tree_run_id);
     // V7: same input → same digest
     expect(r1.j.verdict_digest).toBe(r2.j.verdict_digest);
+    // The old leaf's frozen metadata survives execution; new group artifacts use the build corpus.
+    const leaf = r1.j.nodes.find((n: any) => n.node_id === "leaf");
+    const group = r1.j.nodes.find((n: any) => n.node_id === "root");
+    const reportOf = (id: string) => JSON.parse(readFileSync(join(home, "verify", "reports", id + ".json"), "utf8"));
+    const groupReport = reportOf(group.report_id);
+    expect(reportOf(leaf.report_id).verifier.corpus_version).toBe("1.2");
+    expect(groupReport.verifier.corpus_version).toBe(corpus_version);
+    expect(JSON.parse(readFileSync(join(home, "verify", "specs", groupReport.spec_id, "spec.json"), "utf8")).verifier.corpus_version).toBe(corpus_version);
   }, 120_000);
 
   it("V22: leaf target mismatch → STALE, propagates to root (not PASS)", () => {
@@ -247,7 +257,7 @@ describe.skipIf(!HAS_BIN)("A1 v1.2 Q10 rework (5-value / STALE / Q11 / JCS)", ()
     mkdirSync(matDir, { recursive: true });
     writeFileSync(join(matDir, "material.txt"), JSON.stringify({
       tree_spec_id: "ts_pin", tree_spec_version: 1, title: "p", root: "leaf",
-      corpus_version: "1.2", contract_version: "1.2",
+      corpus_version, contract_version: "1.2",
       nodes: [{ id: "leaf", kind: "leaf", spec_id: "spec_q10" }],
     }));
     writeFileSync(join(matDir, "material.json"),
@@ -255,8 +265,41 @@ describe.skipIf(!HAS_BIN)("A1 v1.2 Q10 rework (5-value / STALE / Q11 / JCS)", ()
     const prep = run(["verify", "tree", "prepare", "mat_tree_pin"], home);
     expect(prep.rc, prep.out).toBe(0);
     const spec = JSON.parse(readFileSync(prep.j.path, "utf8"));
-    expect(spec.corpus_version).toBe("1.2");
+    expect(spec.corpus_version).toBe(corpus_version);
     expect(spec.contract_version).toBe("1.2");
+    // A historical corpus pin is still a mismatch when preparing a NEW tree.
+    const oldMat = join(home, "verify", "materials", "mat_tree_old_corpus");
+    mkdirSync(oldMat, { recursive: true });
+    writeFileSync(join(oldMat, "material.txt"), JSON.stringify({ tree_spec_version: 1, root: "leaf", corpus_version: "1.2", nodes: [{ id: "leaf", kind: "leaf", spec_id: "spec_q10" }] }));
+    writeFileSync(join(oldMat, "material.json"), JSON.stringify({ material_id: "mat_tree_old_corpus", title: "old corpus", text_path: "material.txt", files: [] }));
+    const frozenBefore = readdirSync(join(home, "verify", "trees")).sort();
+    const refused = run(["verify", "tree", "prepare", "mat_tree_old_corpus"], home);
+    expect(refused.rc, refused.out).toBe(2);
+    expect(String(refused.j?.error)).toContain(`G8: tree spec pins corpus_version=1.2 but this engine is ${corpus_version}`);
+    expect(readdirSync(join(home, "verify", "trees")).sort()).toEqual(frozenBefore);
+
+    // Model a tree frozen by an earlier build with its original canonical identity.
+    const historical = { ...spec, corpus_version: "1.2" };
+    historical.tree_spec_sha256 = createHash("sha256").update(jcsCanonical({
+      root: historical.root,
+      nodes: historical.nodes.slice().sort((a: any, b: any) => a.id.localeCompare(b.id)),
+      pinned: historical.pinned,
+      target: historical.target ?? null,
+      subject: historical.subject ?? null,
+      engine_version: historical.engine_version ?? null,
+      corpus_version: historical.corpus_version,
+      contract_version: historical.contract_version ?? null,
+    })).digest("hex");
+    historical.tree_spec_id = "ts_" + historical.tree_spec_sha256.slice(0, 12);
+    const oldTree = join(home, "verify", "trees", historical.tree_spec_id + ".json");
+    const frozen = JSON.stringify(historical);
+    writeFileSync(oldTree, frozen);
+    const replay = run(["verify", "tree", "run", historical.tree_spec_id, "--db", snap, "--no-archive"], home);
+    expect(replay.rc, replay.out).toBe(0);
+    expect(replay.j.verdict).toBe("PASS");
+    expect(readFileSync(oldTree, "utf8")).toBe(frozen);
+    const leafReport = JSON.parse(readFileSync(join(home, "verify", "reports", replay.j.nodes[0].report_id + ".json"), "utf8"));
+    expect(leafReport.verifier.corpus_version).toBe("1.2");
   }, 120_000);
 
   it("Q12: pinned from a COMPLETED run works; same-round created → rc2", () => {
