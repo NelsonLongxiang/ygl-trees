@@ -189,6 +189,8 @@ ST_SEED_INIT="not-run"
 ST_SEED_MIGRATE="not-run"
 ST_MATRIX="not-run"
 RECEIPT_EMITTED=0
+B8_PG_SUMMARY=""
+B8_SQLITE_SUMMARY=""
 
 log() {
   if [ "$JSON_OUT" = "1" ]; then
@@ -203,6 +205,28 @@ if [ "$JSON_OUT" = "1" ]; then
 else
   run_stage() { "$@"; }
 fi
+
+capture_b8_summary() {
+  local stage="$1" flag="$2" summary
+  summary="$(node scripts/dual-backend-matrix.mjs "$flag" --json)" || return $?
+  node -e '
+    const [stage, text] = process.argv.slice(1);
+    try {
+      const s = JSON.parse(text);
+      const r = s[stage];
+      if (!r || !Number.isSafeInteger(r.passed) || r.passed < 1 || r.skipped !== 0 ||
+          typeof s.report !== "string" || !s.report.replaceAll("\\", "/").match(/^tmp\/b8-(?:pg|sqlite)-gate-[^/]+\/vitest\.json$/)) throw Error();
+      if (stage === "b8_pg" && (!Number.isSafeInteger(r.files) || r.files < 1 ||
+          !Number.isSafeInteger(r.offline) || r.offline < 0)) throw Error();
+      if (stage === "b8_sqlite_golden" && (r.passed !== 1 || !s.baseline?.version ||
+          !/^[0-9a-f]{64}$/.test(s.baseline.bundle_sha256) || !/^[0-9a-f]{64}$/.test(s.baseline.tar_sha256))) throw Error();
+      process.stdout.write(JSON.stringify(s));
+    } catch {
+      process.stderr.write("pg-gate: invalid or missing " + stage + " summary\n");
+      process.exitCode = 1;
+    }
+  ' "$stage" "$summary"
+}
 
 emit_receipt() {
   local ok_flag="$1" exit_code="$2" failed_stage="$3"
@@ -219,7 +243,7 @@ emit_receipt() {
     const [
       okStr, rcStr, failedStage, headSha, image, imageDigest,
       stBuild, stB8Pg, stB8Sqlite, stSeedInit, stSeedMigrate, stMatrix,
-      startMsStr, recordAbs, jsonOut
+      startMsStr, recordAbs, jsonOut, b8PgSummary, b8SqliteSummary
     ] = process.argv.slice(1);
     const startMs = Number(startMsStr);
     const payload = {
@@ -240,6 +264,8 @@ emit_receipt() {
         seed_migrate: stSeedMigrate,
         matrix: stMatrix,
       },
+      b8_pg_summary: b8PgSummary ? JSON.parse(b8PgSummary) : null,
+      b8_sqlite_golden_summary: b8SqliteSummary ? JSON.parse(b8SqliteSummary) : null,
       node_version: process.version,
       platform: process.platform,
       duration_ms: Number.isFinite(startMs) ? Math.max(0, Date.now() - startMs) : 0,
@@ -263,7 +289,7 @@ emit_receipt() {
     if (jsonOut === "1") process.stdout.write(text);
   ' "$ok_flag" "$exit_code" "$failed_stage" "$HEAD_SHA" "$PG_IMAGE" "$IMAGE_DIGEST" \
     "$ST_BUILD" "$ST_B8_PG" "$ST_B8_SQLITE" "$ST_SEED_INIT" "$ST_SEED_MIGRATE" "$ST_MATRIX" \
-    "$START_MS" "$RECORD_ABS" "$JSON_OUT"
+    "$START_MS" "$RECORD_ABS" "$JSON_OUT" "$B8_PG_SUMMARY" "$B8_SQLITE_SUMMARY"
 }
 
 PG_PW="gategate"
@@ -302,9 +328,9 @@ pnpm build > tmp/pg-gate-build.log 2>&1 || { log "✗ pnpm build failed — G7 r
 ST_BUILD="pass"
 export YGL_PG_URL="postgres://postgres:$PG_PW@127.0.0.1:$PG_PORT/ygl"
 export B8_TEST_PG_ADMIN_URL="postgres://postgres:$PG_PW@127.0.0.1:$PG_PORT/postgres"
-run_stage node scripts/dual-backend-matrix.mjs --b8-pg-only || { RC=$?; ST_B8_PG="fail"; emit_receipt false "$RC" "b8_pg"; exit "$RC"; }
+B8_PG_SUMMARY="$(capture_b8_summary b8_pg --b8-pg-only)" || { RC=$?; ST_B8_PG="fail"; emit_receipt false "$RC" "b8_pg"; exit "$RC"; }
 ST_B8_PG="pass"
-run_stage node scripts/dual-backend-matrix.mjs --b8-sqlite-only || { RC=$?; ST_B8_SQLITE="fail"; emit_receipt false "$RC" "b8_sqlite_golden"; exit "$RC"; }
+B8_SQLITE_SUMMARY="$(capture_b8_summary b8_sqlite_golden --b8-sqlite-only)" || { RC=$?; ST_B8_SQLITE="fail"; emit_receipt false "$RC" "b8_sqlite_golden"; exit "$RC"; }
 ST_B8_SQLITE="pass"
 unset B8_TEST_PG_ADMIN_URL  # dedicated report above owns B8 counts; matrix must not rerun the same suite
 # Seed the disposable PG container through the same SQLite migration used by the release fixtures.

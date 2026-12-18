@@ -35,7 +35,7 @@ describe("#124 B8 release gate wiring",()=>{
   const s=readFileSync(resolve(root,"scripts/pg-gate.sh"),"utf8");
   expect(s).toContain("B8_TEST_PG_ADMIN_URL");expect(s).toContain("POSTGRES_DB=ygl");
   expect(s.indexOf("node scripts/dual-backend-matrix.mjs")).toBeGreaterThan(0);
-  expect(s.indexOf("node scripts/dual-backend-matrix.mjs --b8-pg-only")).toBeLessThan(s.indexOf("node scripts/dual-backend-matrix.mjs --strict"));
+  expect(s.indexOf("capture_b8_summary b8_pg --b8-pg-only")).toBeLessThan(s.indexOf("node scripts/dual-backend-matrix.mjs --strict"));
  });
  it("matrix keeps every step's full output on disk and prints the tail of a failing step",()=>{
   const m=readFileSync(resolve(root,"scripts/dual-backend-matrix.mjs"),"utf8");
@@ -86,7 +86,7 @@ describe("#124 B8 release gate wiring",()=>{
  });
  it("G7 builds the checked-out head after PG is ready and before any suite runs (no stale dist)",()=>{
   const g=readFileSync(resolve(root,"scripts/pg-gate.sh"),"utf8");
-  const ready=g.lastIndexOf("pg_isready"),build=g.indexOf("pnpm build >"),b8=g.indexOf("dual-backend-matrix.mjs --b8-pg-only");
+  const ready=g.lastIndexOf("pg_isready"),build=g.indexOf("pnpm build >"),b8=g.indexOf("capture_b8_summary b8_pg --b8-pg-only");
   expect(ready).toBeGreaterThan(-1);expect(build).toBeGreaterThan(ready);expect(b8).toBeGreaterThan(build);
   expect(g).toMatch(/pnpm build > tmp\/pg-gate-build\.log 2>&1 \|\| \{[^}]*exit 1; \}/);
  });
@@ -361,7 +361,14 @@ describe("#124 B8 release gate wiring",()=>{
    writeFileSync(join(scratch, "scripts/pg-gate.sh"), readFileSync(resolve(root, "scripts/pg-gate.sh")));
    writeFileSync(
     join(scratch, "scripts/dual-backend-matrix.mjs"),
-    'const arg = process.argv[2] || ""; console.log("stub matrix " + arg); if (process.env.G7_STUB_FAIL === arg) process.exit(1);\n',
+    [
+     'const arg = process.argv[2] || ""; if (process.env.G7_STUB_FAIL === arg) process.exit(1);',
+     'if (process.env.G7_STUB_FAIL === "missing-summary" && arg === "--b8-pg-only") process.exit(0);',
+     'if (process.env.G7_STUB_FAIL === "skipped-golden" && arg === "--b8-sqlite-only") { console.log(JSON.stringify({b8_sqlite_golden:{passed:0,skipped:1}})); process.exit(0); }',
+     'if (arg === "--b8-pg-only") console.log(JSON.stringify({b8_pg:{passed:7,skipped:0,offline:3,files:2}, report:"tmp/b8-pg-gate-fixture/vitest.json"}));',
+     'else if (arg === "--b8-sqlite-only") console.log(JSON.stringify({b8_sqlite_golden:{passed:1,skipped:0}, baseline:{version:"0.117.1",tar_sha256:"a".repeat(64),bundle_sha256:"b".repeat(64)}, report:"tmp/b8-sqlite-gate-fixture/vitest.json"}));',
+     'else console.log("stub matrix " + arg);',
+    ].join("\n"),
    );
    writeFileSync(join(scratch, "dist/bundle/bin.cjs"), 'console.log("{}");\n');
 
@@ -411,6 +418,8 @@ describe("#124 B8 release gate wiring",()=>{
     legs: ["sqlite", "pg"],
     stages: { build: "pass", b8_pg: "pass", b8_sqlite_golden: "pass", seed_init: "pass", seed_migrate: "pass", matrix: "pass" },
    });
+   expect(passObj.b8_pg_summary).toEqual({b8_pg:{passed:7,skipped:0,offline:3,files:2},report:"tmp/b8-pg-gate-fixture/vitest.json"});
+   expect(passObj.b8_sqlite_golden_summary).toMatchObject({b8_sqlite_golden:{passed:1,skipped:0},baseline:{version:"0.117.1"},report:"tmp/b8-sqlite-gate-fixture/vitest.json"});
    expect(readFileSync(passTrace, "utf8")).toContain("rm -f " + id);
    expect(readdirSync(join(scratch, "tmp")).filter((f) => f.startsWith("g7-seed."))).toEqual([]);
 
@@ -430,7 +439,19 @@ describe("#124 B8 release gate wiring",()=>{
     image_digest: digest,
     stages: { build: "pass", b8_pg: "fail", b8_sqlite_golden: "not-run", seed_init: "not-run", seed_migrate: "not-run", matrix: "not-run" },
    });
+   expect(failObj.b8_pg_summary).toBeNull();
+   expect(failObj.b8_sqlite_golden_summary).toBeNull();
    expect(readFileSync(failTrace, "utf8")).toContain("rm -f " + id);
+
+   // A zero exit without valid evidence must not mark the stage as passed.
+   for (const [mode, stage] of [["missing-summary", "b8_pg"], ["skipped-golden", "b8_sqlite_golden"]]) {
+    const run = runStub(join(scratch, "out", mode + ".json"), join(scratch, mode + ".log"), mode);
+    expect(run.status, run.stdout + run.stderr).toBe(1);
+    const receipt = JSON.parse(run.stdout);
+    expect(receipt).toMatchObject({ok:false, failed_stage:stage, stages:{[stage]:"fail"}});
+    expect(receipt[stage === "b8_pg" ? "b8_pg_summary" : "b8_sqlite_golden_summary"]).toBeNull();
+    if (stage === "b8_sqlite_golden") expect(receipt.b8_pg_summary).toEqual(passObj.b8_pg_summary);
+   }
 
    // Receipt write failure propagation on an all-pass run:
    // (a) parent path is a regular file -> rc=1, empty JSON stdout
