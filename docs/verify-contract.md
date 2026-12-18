@@ -9,6 +9,13 @@ kind: 规范
 > M13-1 的第一步：契约先行。三个 JSON 是唯一接口真相——TS 参考实现、Rust 二进制、黄金语料都只认这三个形状。
 > **冻结条件**：①评审席 direct-30389fca（fdc757f6）与 direct-7510b90f（302cb119）两份意见收敛；②**七型 checker 形状齐**（sql / sql-pair / count / exists / file / command / agent，corpus 每型 ≥1 案例）；③`contract_version` 钉为 `1.0` 并在 CHANGELOG 记。冻结后任何变更走 `contract_version` 自增。
 
+## 0b. 契约 1.4 增量（2026-12-18，#518 第二片）
+
+- **已落地：`count`/`exists` 谓词形态的空扫描域一致性**（见 §2.1）。TS 与 Rust 两端统一先按同一 `renderScan` 产出的 `predicate.scan` 计算扫描域行数作为 `witness.rows_scanned`（`predicate.where` 不进 scope），`witness.rows_matched` 记实际命中行数。
+- **判定与错误优先级**：`ERROR > NEEDS-MATERIAL > PASS/FAIL`。构造错、查询错、`count.against` 右值为 NULL 或非有限数等均先判 `ERROR`；其后只要扫描域为空（`rows_scanned === 0`），直接判 `NEEDS-MATERIAL`（无论 `op`/`value`/`against` 或 `expect=true/false`）；非空扫描域再按声明条件判 `PASS`/`FAIL`。
+- **版本门与向后兼容**：引擎支持 `1.1 / 1.2 / 1.3 / 1.4`，未知版本（如 `1.5`）入口拒跑 `unsupported contract_version`。`1.1 / 1.2 / 1.3` 既有契约保持原扫描口径和既有冻结报告逐字节不变；`1.4` 继承 `1.3` 全部形态与安全守卫（`glob`/`not-glob`、pragma、derived、views、`isolationRefusal`、`snapshot_views`、`input_errors`）。
+- **增量语料**：语料冻结至 `1.5`（47 → 53 例，已有 47 例零改动），新增覆盖 `count`/`exists` 空扫描域、非空域零命中/有命中、`count.against` NULL 错误优先级与 `1.3` 向后兼容。
+
 ## 0a. 契约 1.3 增量（2026-11-11，属主「批准 1.3 范围」，#80 / #232）
 
 1.3 的范围分三次落地，本节随每次合并补全。完成标准与关单条件见 #80 正文。
@@ -279,16 +286,18 @@ prepare 产出的 spec **只允许谓词 AST**，不允许手写 SQL（`authored
 | `sql`（**手写形态**，无 `scope_sql`） | 源表行数回退（构造守卫要求 sql 自带 WHERE，否则 ERROR） | 违规行数 | **NEEDS-MATERIAL** | **PASS**（无违规） | `fail_when` |
 | `sql`（fail_when=rows==0，找缺失） | 源表行数合计 | 命中行数 | **NEEDS-MATERIAL** | **FAIL**（应存在） | `fail_when` |
 | `sql-pair` | 两侧键并集数 | **违规对数**（与契约示例 `rows_matched:3` 对齐） | **NEEDS-MATERIAL**（无可比键） | **PASS 当且仅当 violations=0**；键集不相交 → **FAIL** | `compare`/`cardinality` |
-| `count`（from/sql） | 上游行数或源表行数 | 计数结果 | **NEEDS-MATERIAL** | 由 `op`+`value` 判定（0 本身是合法计数） | `op`/`value` |
-| `exists`（expect=true，找存在） | 源表行数 | 命中行数（0/1+） | **NEEDS-MATERIAL**（引擎装配期降级，非检查器内判） | **FAIL** | `expect` |
-| `exists`（expect=false，找不存在） | 源表行数 | 命中行数 | **NEEDS-MATERIAL** | **PASS** | `expect` |
+| `count`（**谓词形态**，1.4） | **域内行数**：与 find 同一次渲染的 `scan` 域（无 scan 时 = 源表行数；`where` 不进 scope） | 命中计数结果 | **NEEDS-MATERIAL**（`ERROR` 如 `against` 右值 NULL 优先于空扫描域） | 由 `op`+`value`/`against` 判定（非空域下 0 本身是合法计数） | `predicate.scan`/`op`/`value`/`against` |
+| `count`（from/sql 或 1.1–1.3 谓词） | 上游行数或源表行数 | 计数结果 | **NEEDS-MATERIAL** | 由 `op`+`value` 判定（0 本身是合法计数） | `op`/`value` |
+| `exists`（**谓词形态**，1.4） | **域内行数**：与 find 同一次渲染的 `scan` 域（无 scan 时 = 源表行数；`where` 不进 scope） | 命中行数（0/1+） | **NEEDS-MATERIAL**（无论 `expect=true` 或 `false`，引擎检查器内直接判定） | `expect=true` → **FAIL**；`expect=false` → **PASS** | `predicate.scan`/`expect` |
+| `exists`（手写 sql 或 1.1–1.3 谓词，expect=true） | 源表行数 | 命中行数（0/1+） | **NEEDS-MATERIAL**（引擎装配期降级，非检查器内判） | **FAIL** | `expect` |
+| `exists`（手写 sql 或 1.1–1.3 谓词，expect=false） | 源表行数 | 命中行数 | **NEEDS-MATERIAL** | **PASS** | `expect` |
 | `file` | 提交物文件总数 | glob 命中的文件数 | **NEEDS-MATERIAL**（目录为空） | `min`/`require` 缺省时 **PASS**；`min>0`/`require` 命中缺失 → **FAIL** | `min`/`max`/`require` |
 | `command`（**执行事实，不属 fact 层**，不进 §2.1 折叠判据；见 md §6.1） | — | — | 仅以 `expect_exit`/`stdout_matches` 判 | 同左 | `expect_exit` |
 | `agent` | —（review 层） | — | 缺凭证/无 review runner → **ERROR** | 由 rubric 判 | `rubric`/`pass_if` |
 
 > **聚合对（sql-pair 双侧聚合，r9 E3）**：两侧都是谓词聚合时必须各自先算 scope——任一侧 `rows_scanned=0` → **NEEDS-MATERIAL**（批号打错/漏批时两侧 SUM 都是 NULL，「同构缺失」不能判相等）。谓词侧与 rowset 侧混用 → 构造期 **ERROR**（键空间不相交）。
 
-> **count/exists 谓词形态的扫描面（1.0 已知局限，r11 R2）**：`count`/`exists` 的谓词形态当前用 `SELECT count(*) FROM <from><where>` 直接取数，witness 的 `rows_scanned` 取的是**该次查询的扫描行数**（即源表/域行数），而不是「判据命中数」。因此在「期望 0 命中」的场景里，`sql` 形态仍可能出现「0 行 ⇒ 无违规行可看」的空转嫌疑——这个口径 1.0 冻结不改，1.1 收紧为「谓词形态的 count/exists 与 sql 形态同规则：先算 scan 域行数，域为空即 NEEDS-MATERIAL」。
+> **count/exists 谓词形态的扫描面（1.0–1.3 冻结口径 → 1.4 收紧，#518 第二片 / r11 R2）**：1.1–1.3 契约下 `count`/`exists` 谓词形态沿用源表总行数作为 `rows_scanned`，保持已冻结语料与历史报告向后兼容。**契约 1.4** 起，`count`（含 `count.against`）与 `exists` 的谓词形态与 `sql` 谓词同口径：先以同一 `renderScan` 产出的 `pred.scan` 计算扫描域行数作为 `witness.rows_scanned`（`pred.where` 不进 scope），`rows_matched` 记实际命中数；**错误优先级 `ERROR > NEEDS-MATERIAL > PASS/FAIL`**（构造错、查询错、`count.against` 右值为 NULL 或非有限数等一律先判 `ERROR`），其后只要 `rows_scanned === 0` 即直接判 **NEEDS-MATERIAL**（无论期望成立还是不成立、无论 `expect=true/false`），非空扫描域再按 `op`/`expect` 正常判 `PASS`/`FAIL`。1.4 同时继承 1.3 全部形态（`glob`/`not-glob`、pragma、derived、views）与安全守卫（`isolationRefusal`、`snapshot_views`、`input_errors`）。
 
 > **review 层字段口径**：`ReviewFinding.checkpoint` 是 rubric 检查点 id 的正式通道（reason 前缀 `rubric:<id>` 仅为兼容）；只有**同一 VU** 的 ok findings 能覆盖检查点（跨 VU 冒领按未覆盖处理）。`spec.materials_sha256` 给出时，run 会在开 review 前复核材料哈希，不一致 → ERROR（W15）。
 >

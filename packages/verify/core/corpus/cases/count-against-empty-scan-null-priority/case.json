@@ -1,0 +1,15 @@
+{
+  "checker": "count",
+  "domain": "contract-1.4",
+  "tags": [
+    "error-priority",
+    "against-null",
+    "empty-scan-scope",
+    "count-against"
+  ],
+  "expects": "NEEDS-MATERIAL：V1 空域叠加 against NULL 时 ERROR 优先于空扫描域；V2 空域叠加 against count=0 时判 NEEDS-MATERIAL",
+  "expect_verdicts": {
+    "V1": "ERROR",
+    "V2": "NEEDS-MATERIAL"
+  }
+}

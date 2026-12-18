@@ -302,6 +302,40 @@ pub fn run_fact_checker(
     opts: &VerifyOptions,
     outputs: &HashMap<String, Vec<Row>>,
 ) -> VuResult {
+    run_fact_checker_with_scope(vu, runner, opts, outputs, false)
+}
+
+/// 1.4 (#518 S2): count/exists predicate scan domain row count — same scope semantics as sql predicate.
+fn query_scope_count(runner: &SqliteRunner, from: &str, scan_sql: &str) -> Result<i64, String> {
+    let scope_rows = runner
+        .query(&format!("SELECT count(*) AS n FROM {from}{scan_sql}"))
+        .map_err(|e| format!("rendered scope query failed: {e}"))?;
+    if scope_rows.len() != 1 || scope_rows[0].len() != 1 {
+        return Err("rendered scope query must return one row and one column".into());
+    }
+    match first_value(&scope_rows[0]) {
+        Some(Value::Number(num)) => {
+            if let Some(i) = num.as_i64() {
+                if i >= 0 {
+                    return Ok(i);
+                }
+            }
+            Err(format!("rendered scope count is not a non-negative integer (got {num})"))
+        }
+        other => Err(format!(
+            "rendered scope count is not a non-negative integer (got {})",
+            other.map(|v| v.to_string()).unwrap_or_else(|| "null".into())
+        )),
+    }
+}
+
+fn run_fact_checker_with_scope(
+    vu: &VerifyUnit,
+    runner: &SqliteRunner,
+    opts: &VerifyOptions,
+    outputs: &HashMap<String, Vec<Row>>,
+    strict_scan_scope: bool,
+) -> VuResult {
     let fingerprint = runner.schema_fingerprint().unwrap_or_else(|_| EMPTY_SCHEMA.to_string());
     match &vu.checker {
         Checker::Sql(c) => {
@@ -615,6 +649,7 @@ pub fn run_fact_checker(
             // mandatory (no default) — spec validity must never depend on data.
             let mut compared: Option<Value> = None;
             let target: f64;
+            let is_predicate_count = c.against.is_some() || c.predicate.is_some();
             let (n, scanned, sources) = if let Some(against) = &c.against {
                 if against.agg.is_empty() {
                     return err_code(
@@ -627,6 +662,9 @@ pub fn run_fact_checker(
                     Some(p) => p,
                     None => return err(vu, "count.against requires the predicate form (count is the left side)"),
                 };
+                if pred.agg.as_ref().map(|a| !a.is_empty()).unwrap_or(false) {
+                    return err(vu, "count predicate must not carry agg — the count itself is the aggregate (r9 E2)");
+                }
                 let scan = match render_scan(pred) {
                     Ok(s) => s,
                     Err(e) => return err(vu, e),
@@ -661,8 +699,16 @@ pub fn run_fact_checker(
                     .and_then(|r| r.iter().find(|(k, _)| k == "right_value"))
                     .map(|(_, v)| v.clone())
                     .unwrap_or(Value::Null);
-                let (scanned, sources) =
+                let (fallback_scanned, sources) =
                     rows_scanned_from_sql(runner, &format!("SELECT count(*) AS n FROM {}{}", scan.from, scan.where_sql));
+                let scanned = if strict_scan_scope {
+                    match query_scope_count(runner, &scan.from, &scan.scan_sql) {
+                        Ok(cnt) => cnt,
+                        Err(e) => return err(vu, e),
+                    }
+                } else {
+                    fallback_scanned
+                };
                 if right_v.is_null() {
                     let w = witness(scanned, left_n as i64, sources, &fingerprint);
                     return vu_result(
@@ -710,7 +756,15 @@ pub fn run_fact_checker(
                     Err(e) => return err(vu, format!("query failed: {e}")),
                 };
                 let count = rows.first().and_then(first_value).and_then(number_of).unwrap_or(0.0);
-                let (scanned, sources) = rows_scanned_from_sql(runner, &sql);
+                let (fallback_scanned, sources) = rows_scanned_from_sql(runner, &sql);
+                let scanned = if strict_scan_scope {
+                    match query_scope_count(runner, &scan.from, &scan.scan_sql) {
+                        Ok(cnt) => cnt,
+                        Err(e) => return err(vu, e),
+                    }
+                } else {
+                    fallback_scanned
+                };
                 target = match c.value {
                     Some(v) => v,
                     None => return err(vu, "count target is not a number"),
@@ -736,6 +790,17 @@ pub fn run_fact_checker(
                 };
                 (count, scanned, sources)
             };
+            let w = witness(scanned, n as i64, sources, &fingerprint);
+            let mut evidence = json!({ "count": n, "op": c.op, "expected": target });
+            if let (Some(compared), Value::Object(base)) = (compared, &mut evidence) {
+                base.insert("compared".into(), compared);
+            }
+            if strict_scan_scope && is_predicate_count && scanned == 0 {
+                if let Value::Object(base) = &mut evidence {
+                    base.insert("reason".into(), json!("zero rows scanned — wrong table or empty data"));
+                }
+                return vu_result(vu, Verdict::NeedsMaterial, Some(w), Some(evidence));
+            }
             let pass = match c.op.as_str() {
                 ">=" => n >= target,
                 "<=" => n <= target,
@@ -744,14 +809,10 @@ pub fn run_fact_checker(
                 ">" => n > target,
                 _ => n < target,
             };
-            let w = witness(scanned, n as i64, sources, &fingerprint);
-            let mut evidence = json!({ "count": n, "op": c.op, "expected": target });
-            if let (Some(compared), Value::Object(base)) = (compared, &mut evidence) {
-                base.insert("compared".into(), compared);
-            }
             vu_result(vu, if pass { Verdict::Pass } else { Verdict::Fail }, Some(w), Some(evidence))
         }
         Checker::Exists(c) => {
+            let mut predicate_scope: Option<(String, String)> = None;
             let sql = if let Some(pred) = &c.predicate {
                 if pred.agg.as_ref().map(|a| !a.is_empty()).unwrap_or(false) {
                     return err(vu, "exists predicate must not carry agg (r9 E2)");
@@ -760,7 +821,9 @@ pub fn run_fact_checker(
                     Ok(s) => s,
                     Err(e) => return err(vu, e),
                 };
-                format!("SELECT 1 FROM {}{}", scan.from, scan.where_sql)
+                let q = format!("SELECT 1 FROM {}{}", scan.from, scan.where_sql);
+                predicate_scope = Some((scan.from, scan.scan_sql));
+                q
             } else {
                 match &c.sql {
                     Some(s) => {
@@ -777,8 +840,32 @@ pub fn run_fact_checker(
                 Err(e) => return err(vu, format!("query failed: {e}")),
             };
             let present = !rows.is_empty();
-            let (scanned, sources) = rows_scanned_from_sql(runner, &sql);
+            let (fallback_scanned, sources) = rows_scanned_from_sql(runner, &sql);
+            let scanned = if strict_scan_scope {
+                if let Some((from, scan_sql)) = &predicate_scope {
+                    match query_scope_count(runner, from, scan_sql) {
+                        Ok(cnt) => cnt,
+                        Err(e) => return err(vu, e),
+                    }
+                } else {
+                    fallback_scanned
+                }
+            } else {
+                fallback_scanned
+            };
             let w = witness(scanned, rows.len() as i64, sources, &fingerprint);
+            if strict_scan_scope && predicate_scope.is_some() && scanned == 0 {
+                return vu_result(
+                    vu,
+                    Verdict::NeedsMaterial,
+                    Some(w),
+                    Some(json!({
+                        "reason": "zero rows scanned — wrong table or empty data",
+                        "present": present,
+                        "expect": c.expect
+                    })),
+                );
+            }
             vu_result(
                 vu,
                 if present == c.expect { Verdict::Pass } else { Verdict::Fail },
@@ -1079,8 +1166,8 @@ pub fn run_verify(spec: &VerifySpec, opts: &VerifyOptions) -> Result<VerifyRepor
             crate::contract::KNOWN_CONTRACT_VERSIONS.join(", ")
         ));
     }
-    // 1.3: glob / not-glob are only admissible in a spec that declares 1.3 (same rule as engine.ts).
-    if spec.contract_version != "1.3" {
+    // 1.3+: glob / not-glob are only admissible in a spec that declares 1.3 or newer (same rule as engine.ts).
+    if !crate::contract::is_contract_at_least_13(&spec.contract_version) {
         let uses13 = spec.views.is_some() || spec.vu.iter().any(|vu| match &vu.checker {
             Checker::Sql(c) => c.predicate.as_ref().map(contains_op13).unwrap_or(false),
             Checker::SqlPair(c) => {
@@ -1159,8 +1246,8 @@ pub fn run_verify(spec: &VerifySpec, opts: &VerifyOptions) -> Result<VerifyRepor
     if !spec.vu.iter().any(|u| u.role == "assert") {
         return Err("spec has no assert units — nothing to verify".into());
     }
-    // 1.3 (#80): red-team assertion on supplied SQL text, stored snapshot views, then in-memory isolation.
-    if spec.contract_version == "1.3" {
+    // 1.3+ (#80): red-team assertion on supplied SQL text, stored snapshot views, then in-memory isolation.
+    if crate::contract::is_contract_at_least_13(&spec.contract_version) {
         for vu in &spec.vu {
             let text = match &vu.checker {
                 Checker::Sql(c) => format!("{} {}", c.sql.clone().unwrap_or_default(), c.scope_sql.clone().unwrap_or_default()),
@@ -1238,7 +1325,8 @@ pub fn run_verify(spec: &VerifySpec, opts: &VerifyOptions) -> Result<VerifyRepor
             }
             continue;
         }
-        let mut result = run_fact_checker(vu, opts.runner, opts, &outputs);
+        let strict_scan_scope = crate::contract::is_contract_at_least_14(&spec.contract_version);
+        let mut result = run_fact_checker_with_scope(vu, opts.runner, opts, &outputs, strict_scan_scope);
         // 级联（评审 a）：引用了取数失败/构造错误的单元 → 下游一律 ERROR
         let broken: Vec<String> = refs
             .iter()
@@ -1328,8 +1416,8 @@ pub fn run_verify(spec: &VerifySpec, opts: &VerifyOptions) -> Result<VerifyRepor
             json!({ "vu": r.id, "severity": r.severity, "row_count": row_count })
         })
         .collect();
-    // 1.3 (#80 item 7): a snapshot whose collector recorded failed reads never yields PASS (engine.ts, same text).
-    if spec.contract_version == "1.3" {
+    // 1.3+ (#80 item 7): a snapshot whose collector recorded failed reads never yields PASS (engine.ts, same text).
+    if crate::contract::is_contract_at_least_13(&spec.contract_version) {
         let input_errors: Vec<(String, i64)> = opts.runner.collect_errors()?.into_iter().filter(|(_, n)| *n > 0).collect();
         if !input_errors.is_empty() {
             let reason = format!(

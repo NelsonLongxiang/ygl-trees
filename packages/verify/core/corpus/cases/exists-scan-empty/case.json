@@ -1,0 +1,14 @@
+{
+  "checker": "exists",
+  "domain": "contract-1.4",
+  "tags": [
+    "needs-material",
+    "empty-scan-scope",
+    "exists"
+  ],
+  "expects": "NEEDS-MATERIAL：源表非空但 pred.scan 域为空时，exists 谓词形态（expect=true 与 expect=false）一律判 NEEDS-MATERIAL 且 rows_scanned=0",
+  "expect_verdicts": {
+    "V1": "NEEDS-MATERIAL",
+    "V2": "NEEDS-MATERIAL"
+  }
+}

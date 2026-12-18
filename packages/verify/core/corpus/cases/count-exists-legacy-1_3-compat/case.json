@@ -1,0 +1,15 @@
+{
+  "checker": "count",
+  "domain": "contract-1.3",
+  "tags": [
+    "pass",
+    "compat",
+    "count",
+    "exists"
+  ],
+  "expects": "PASS：旧契约 1.3 下 count/exists 谓词仍沿用源表行数作为 rows_scanned，保持历史冻结口径兼容",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "overall": "NEEDS-MATERIAL",
+  "summary": {
+    "pass": 0,
+    "fail": 0,
+    "needs_material": 2,
+    "error": 0
+  },
+  "vu": [
+    {
+      "id": "V1",
+      "verdict": "NEEDS-MATERIAL",
+      "witness": {
+        "rows_scanned": 0,
+        "rows_matched": 0
+      }
+    },
+    {
+      "id": "V2",
+      "verdict": "NEEDS-MATERIAL",
+      "witness": {
+        "rows_scanned": 0,
+        "rows_matched": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "contract_version": "1.4",
+  "spec_id": "spec_count_against_empty_scan_null_priority",
+  "spec_version": 1,
+  "verifier": {
+    "engine_version": "0.1.0",
+    "corpus_version": "1.5"
+  },
+  "as_of": {
+    "kind": "snapshot",
+    "value": "2026-10-19T00:00:00.000Z"
+  },
+  "attachments": [],
+  "sealed": {
+    "review": false
+  },
+  "vu": [
+    {
+      "id": "V1",
+      "role": "assert",
+      "title": "V1",
+      "severity": "S1",
+      "source_clause": "空扫描域且 against 右值为 NULL 时 ERROR 优先于 NEEDS-MATERIAL",
+      "expected_from": {
+        "quote": "空扫描域且 against 右值为 NULL 时 ERROR 优先于 NEEDS-MATERIAL",
+        "locator": "spec.md:1"
+      },
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "orders",
+          "select": ["id"],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              { "col": "batch", "op": "=", "value": "b9" }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              { "col": "status", "op": "=", "value": "ok" }
+            ]
+          }
+        },
+        "against": {
+          "from": "policy",
+          "col": "limit_n",
+          "agg": "max"
+        },
+        "op": "<="
+      }
+    },
+    {
+      "id": "V2",
+      "role": "assert",
+      "title": "V2",
+      "severity": "S1",
+      "source_clause": "空扫描域且 against 右值为非 NULL（count=0）时判 NEEDS-MATERIAL",
+      "expected_from": {
+        "quote": "空扫描域且 against 右值为非 NULL（count=0）时判 NEEDS-MATERIAL",
+        "locator": "spec.md:2"
+      },
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "orders",
+          "select": ["id"],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              { "col": "batch", "op": "=", "value": "b9" }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              { "col": "status", "op": "=", "value": "ok" }
+            ]
+          }
+        },
+        "against": {
+          "from": "policy",
+          "col": "limit_n",
+          "agg": "count"
+        },
+        "op": "=="
+      }
+    }
+  ]
+}

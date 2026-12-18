@@ -1,0 +1,16 @@
+{
+  "checker": "exists",
+  "domain": "contract-1.4",
+  "tags": [
+    "fail",
+    "pass",
+    "scan-scope",
+    "exists"
+  ],
+  "expects": "FAIL：非空扫描域（b1=3 行，整表=7 行）区分 rows_scanned 与 rows_matched，零命中与有命中按 expect 正常判定",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "FAIL",
+    "V3": "PASS"
+  }
+}
