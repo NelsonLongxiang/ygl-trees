@@ -14,7 +14,7 @@ import { Store } from "../../../research/pipeline/src/reads";
 import type { MeasurementProducer, VerifySpec } from "../../../verify/core/src/contract";
 import { payloadHash } from "../../../verify/core/src/engine";
 import * as sqliteRunnerMod from "../../../verify/core/src/sqlite-runner";
-import { putBlob } from "../src/blob-store";
+import { putBlob, blobPath } from "../src/blob-store";
 import { run as runVerifyCmd } from "../src/verify-cmds";
 import { runViaHttp } from "../src/verify-jobs";
 import {
@@ -34,10 +34,12 @@ let scratchTmp = "";
 let prevTemp: string | undefined;
 let prevTmpdir: string | undefined;
 
-function makeSpec(specId: string, opts: { sql?: string; contractVersion?: string; fileGlob?: string } = {}): VerifySpec {
-  const checker = opts.fileGlob
-    ? { type: "file" as const, glob: opts.fileGlob, min_count: 1 }
-    : { type: "exists" as const, sql: opts.sql ?? "SELECT 1 FROM items WHERE id = 1", expect: true };
+function makeSpec(specId: string, opts: { sql?: string; contractVersion?: string; fileGlob?: string; commandArgv?: string[] } = {}): VerifySpec {
+  const checker = opts.commandArgv
+    ? { type: "command" as const, argv: opts.commandArgv, expect_exit: 0 }
+    : opts.fileGlob
+      ? { type: "file" as const, glob: opts.fileGlob, min_count: 1 }
+      : { type: "exists" as const, sql: opts.sql ?? "SELECT 1 FROM items WHERE id = 1", expect: true };
   return {
     contract_version: (opts.contractVersion ?? "1.2") as VerifySpec["contract_version"],
     spec_id: specId,
@@ -174,6 +176,8 @@ describe("verify-judge single verdict core (#518 S5)", () => {
     expect(existsSync(res.reportPath)).toBe(true);
     expect(res.archiveError).toBe("");
     expect(res.archived?.archive_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const retainedPath = join(verifyRoot, "snapshots", `${res.snapshot.sha256.replace(/^sha256:/, "")}.sqlite`);
+    expect(existsSync(retainedPath)).toBe(true);
     expect(snapshotScratchFiles()).toEqual([]);
   });
 
@@ -436,6 +440,112 @@ describe("verify-judge single verdict core (#518 S5)", () => {
       const leafReport = JSON.parse(readFileSync(join(verifyRoot, "reports", `${leafNode.report_id}.json`), "utf8"));
       expect(leafReport.payload_sha256).toBe(payloadHash(leafReport));
       expect(leafReport.data_source.provenance).toMatchObject({ status: "changed", baseline_run_id: cliOut.run_id });
+      expect(snapshotScratchFiles()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("verify tree run completes and cleans up working copy when verify/snapshots is unwritable", async () => {
+    const base = join(rootTmp, "tree-unwritable-snap");
+    const home = join(base, "home");
+    const verifyRoot = join(home, "verify");
+    mkdirSync(join(verifyRoot, "trees"), { recursive: true });
+    // Place a regular file at verify/snapshots so mkdirSync(..., { recursive: true }) inside retainSnapshot
+    // fails deterministically even in root containers (macOS/Linux/Windows).
+    writeFileSync(join(verifyRoot, "snapshots"), "not-a-directory", "utf8");
+
+    const db = new DB(join(base, "ygl.db"));
+    const store = new Store(db);
+    const spec = makeSpec("spec_tree_unwritable");
+    seedFrozenSpec(verifyRoot, spec, true);
+    const snapFile = join(base, "biz.sqlite");
+    makeSqliteDb(snapFile);
+
+    const treeSpec = {
+      tree_spec_version: 1,
+      tree_spec_id: "ts_unwritable01",
+      tree_spec_sha256: "b".repeat(64),
+      root: "root",
+      nodes: [
+        { id: "root", kind: "group", aggregate: "all_pass", children: ["leaf"] },
+        { id: "leaf", kind: "leaf", spec_id: spec.spec_id },
+      ],
+      pinned: {},
+    };
+    writeFileSync(join(verifyRoot, "trees", "ts_unwritable01.json"), JSON.stringify(treeSpec), "utf8");
+
+    try {
+      const cap = makeCaptureCtx(true);
+      const envTree = { orm: ormFixture, home, db, store, ctx: cap.ctx, version: "0.132.0-test" } as any;
+      const rc = await runVerifyCmd(envTree, "tree", ["run", "ts_unwritable01"], { flags: { db: snapFile } });
+      expect(rc, cap.errors.join("\n")).toBe(0);
+      const treeOut = cap.payloads[0] as any;
+      expect(treeOut.verdict).toBe("PASS");
+      expect(snapshotScratchFiles()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("runViaHttp forwards server commandAllowlist and maps SnapshotFailure / JudgeExecutionError to HTTP 422", async () => {
+    const base = join(rootTmp, "http-seams");
+    const home = join(base, "home");
+    const verifyRoot = join(home, "verify");
+    mkdirSync(verifyRoot, { recursive: true });
+
+    const db = new DB(join(base, "ygl.db"));
+    const store = new Store(db);
+    const cmdSpec = makeSpec("spec_http_cmd", { commandArgv: [process.execPath, "-e", "process.exit(0)"] });
+    seedFrozenSpec(verifyRoot, cmdSpec, true);
+    const badVerSpec = makeSpec("spec_http_badver", { contractVersion: "0.0" });
+    seedFrozenSpec(verifyRoot, badVerSpec, true);
+
+    const snapFile = join(base, "biz.sqlite");
+    makeSqliteDb(snapFile);
+    const blobRef = putBlob(verifyRoot, readFileSync(snapFile), "biz.sqlite", "application/vnd.sqlite3");
+    const httpEnv = { orm: ormFixture, home, db, store, version: "0.132.0-test" } as any;
+
+    try {
+      // Server allowlist permits process.execPath → PASS (kills dropping commandAllowlist forwarding)
+      const allowed = await runViaHttp(
+        httpEnv,
+        { spec_id: cmdSpec.spec_id, snapshot_sha256: blobRef.sha256, no_archive: true },
+        { commandAllowlist: [process.execPath] },
+      );
+      expect(allowed.status).toBe(200);
+      expect((allowed.body as any).overall).toBe("PASS");
+
+      // Empty server allowlist rejects command → ERROR
+      const denied = await runViaHttp(
+        httpEnv,
+        { spec_id: cmdSpec.spec_id, snapshot_sha256: blobRef.sha256, no_archive: true },
+        { commandAllowlist: [] },
+      );
+      expect(denied.status).toBe(200);
+      expect((denied.body as any).overall).toBe("ERROR");
+
+      // JudgeExecutionError maps to HTTP 422 (never 500) and cleans up working copy
+      const rejected = await runViaHttp(
+        httpEnv,
+        { spec_id: badVerSpec.spec_id, snapshot_sha256: blobRef.sha256, no_archive: true },
+        { commandAllowlist: [] },
+      );
+      expect(rejected.status).toBe(422);
+      expect(String((rejected.body as any).error)).toContain("run rejected:");
+      expect(snapshotScratchFiles()).toEqual([]);
+
+      // SnapshotFailure maps to HTTP 422 (never 500): replace blob file with a directory so snapshotCopy fails
+      const bPath = blobPath(verifyRoot, blobRef.sha256);
+      rmSync(bPath, { force: true });
+      mkdirSync(bPath, { recursive: true });
+      const snapFailed = await runViaHttp(
+        httpEnv,
+        { spec_id: cmdSpec.spec_id, snapshot_sha256: blobRef.sha256, no_archive: true },
+        { commandAllowlist: [process.execPath] },
+      );
+      expect(snapFailed.status).toBe(422);
+      expect(String((snapFailed.body as any).error)).toContain("cannot copy snapshot:");
       expect(snapshotScratchFiles()).toEqual([]);
     } finally {
       db.close();
