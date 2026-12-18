@@ -1,0 +1,16 @@
+{
+  "checker": "count",
+  "domain": "contract-1.4",
+  "tags": [
+    "needs-material",
+    "empty-scan-scope",
+    "count",
+    "count-against"
+  ],
+  "expects": "NEEDS-MATERIAL：源表非空但 pred.scan 域为空时，count 谓词形态（含 >=、== 与 against）一律判 NEEDS-MATERIAL 且 rows_scanned=0",
+  "expect_verdicts": {
+    "V1": "NEEDS-MATERIAL",
+    "V2": "NEEDS-MATERIAL",
+    "V3": "NEEDS-MATERIAL"
+  }
+}

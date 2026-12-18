@@ -4,6 +4,16 @@
 本文件记录 **契约版本** 与 **语料版本** 的演进差异。ygl-trees 主仓 CHANGELOG 记产品版本；这里只记「验证器语义」的变更，
 因为报告的可重放性依赖这两个版本号，而它们与产品版本不是同一根时间轴。
 
+## contract_version 1.4 + corpus_version 1.5（2026-12-18，#518 第二片：count/exists 谓词空扫描域一致性）
+
+- **TS + Rust 双引擎同步收紧（契约 1.4）**：
+  1. `CONTRACT_VERSION` 升至 `"1.4"`，`KNOWN_CONTRACT_VERSIONS` 扩为 `["1.1", "1.2", "1.3", "1.4"]`；1.4 继承 1.3 全部形态（`glob`/`not-glob`、pragma、derived、views）与安全守卫（`isolationRefusal`、`snapshot_views`、`input_errors`），1.1/1.2/1.3 旧契约行为零变化。
+  2. 在 `contract_version: "1.4"` 下，`count`（含 `count.against`）与 `exists` 的谓词形态复用 `renderScan` / `render_scan` 的 `scan` 条件计算扫描域行数作为 `witness.rows_scanned`（`where` 不进 scope），`rows_matched` 记实际命中数。
+  3. 明确错误优先级：`ERROR`（构造错误、查询失败、`count.against` 右值为 NULL 或非有限数、非有限目标值）优先于空扫描域；其后 `rows_scanned === 0` 一律在检查器内直接判 `NEEDS-MATERIAL`（无论 `op` 或 `expect=true/false` 原本会判 `PASS` 还是 `FAIL`），非空扫描域正常按声明比较。
+- **语料差异（只增不改，47 例 → 53 例）**：
+  - 新增 6 例：`count-scan-empty`、`count-scan-nonempty`、`count-against-empty-scan-null-priority`、`exists-scan-empty`、`exists-scan-nonempty`、`count-exists-legacy-1_3-compat`（全部 47 例历史语料字节零变更）。
+  - digest `5647e288b0e8c142…`（185 文件）→ `1c8323b7ceb951b4…`（209 文件）。
+
 ## contract_version 1.3 + corpus_version 1.4（2026-12-10，#460 评审追补：as_of 字符串形态规范化）
 
 - **Rust 侧对齐 JS（TS 侧零改动）**：`contract.rs` 给 `AsOfRef` 加自定义 Deserialize——

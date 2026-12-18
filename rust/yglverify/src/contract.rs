@@ -6,14 +6,22 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const CONTRACT_VERSION: &str = "1.3";
+pub const CONTRACT_VERSION: &str = "1.4";
 
 /// Every contract version this engine runs. Older specs stay runnable (newer
 /// shapes are gated by the version-shape check); anything else is rejected.
-pub const KNOWN_CONTRACT_VERSIONS: [&str; 3] = ["1.1", "1.2", "1.3"];
+pub const KNOWN_CONTRACT_VERSIONS: [&str; 4] = ["1.1", "1.2", "1.3", "1.4"];
 
 pub fn is_known_contract(version: &str) -> bool {
     KNOWN_CONTRACT_VERSIONS.contains(&version)
+}
+
+pub fn is_contract_at_least_13(version: &str) -> bool {
+    version == "1.3" || version == "1.4"
+}
+
+pub fn is_contract_at_least_14(version: &str) -> bool {
+    version == "1.4"
 }
 
 /// 1.3: identifiers SQLite refuses unquoted that the pragma sources return. Same list as contract.ts.

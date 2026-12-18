@@ -13,7 +13,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
 import { canonicalStringify } from "./canonical";
-import { COLLECT_ERROR_TABLES, KNOWN_CONTRACT_VERSIONS, MAX_DERIVED_DEPTH, PRAGMA_SOURCES, QUOTED_IDENTS, VIEW_NAME, VIEW_RESERVED_PREFIXES } from "./contract";
+import { COLLECT_ERROR_TABLES, isContractAtLeast13, isContractAtLeast14, KNOWN_CONTRACT_VERSIONS, MAX_DERIVED_DEPTH, PRAGMA_SOURCES, QUOTED_IDENTS, VIEW_NAME, VIEW_RESERVED_PREFIXES } from "./contract";
 import { compareValues, ISO_DATETIME_TZ, validateCompareSpec, withOffsetMinutes } from "./compare";
 import type {
   AgentChecker,
@@ -113,6 +113,24 @@ function rowsScannedFromSql(runner: QueryRunner, sql: string): { scanned: number
   return { scanned, sources };
 }
 
+/** 1.4 (#518 S2): count/exists predicate scan domain row count — same scope semantics as sql predicate (`pred.scan` only; `pred.where` never enters scope). */
+function queryScopeCount(runner: QueryRunner, from: string, scanSql: string): { ok: true; count: number } | { ok: false; reason: string } {
+  let scopeRows: Row[];
+  try {
+    scopeRows = runner.query(`SELECT count(*) AS n FROM ${from}${scanSql}`);
+  } catch (e) {
+    return { ok: false, reason: `rendered scope query failed: ${(e as Error).message}` };
+  }
+  if (scopeRows.length !== 1 || Object.values(scopeRows[0] ?? {}).length !== 1) {
+    return { ok: false, reason: "rendered scope query must return one row and one column" };
+  }
+  const n = Number(Object.values(scopeRows[0])[0]);
+  if (!Number.isInteger(n) || n < 0) {
+    return { ok: false, reason: `rendered scope count is not a non-negative integer (got ${JSON.stringify(Object.values(scopeRows[0])[0])})` };
+  }
+  return { ok: true, count: n };
+}
+
 /** 粗提取 SQL 源表（FROM/JOIN）——witness 用；解析失败不阻断执行。 */
 /** 剥掉 SQL 注释——守卫要判断"代码里到底有没有"，不能把注释里的字样当真。 */
 /** 取这个 sql 型 checker 的"实际查询文本"：谓词形态返回渲染后的 find 查询 */
@@ -168,6 +186,8 @@ function witness(scanned: number, matched: number, sources: Array<{ table: strin
 /** 引擎内部：把 spec 级的冻结哈希带给检查器（不暴露给调用方） */
 interface FactContext extends VerifyOptions {
   expectedMaterialsSha?: string;
+  /** 1.4 (#518 S2): enforce predicate scan-domain scope on count/exists (empty scan domain -> NEEDS-MATERIAL). */
+  strictScanScope?: boolean;
 }
 
 async function runFactChecker(
@@ -481,6 +501,7 @@ async function runFactChecker(
       // validity must be decidable from the schema alone.
       let target: number;
       let compared: { left: number; right: number | null } | undefined;
+      const isPredicateCount = hasAgainst || Boolean(cc.predicate);
       if (hasAgainst) {
         const a = cc.against as { from?: string; col?: string; agg?: string };
         if (!a || typeof a.from !== "string" || typeof a.col !== "string") {
@@ -492,7 +513,10 @@ async function runFactChecker(
         if (!cc.predicate) {
           return { verdict: "ERROR", evidence: { reason: "count.against requires the predicate form (count is the left side)" } };
         }
-        const { from, whereSql } = renderScan(cc.predicate);
+        if ((cc.predicate.agg ?? []).length > 0) {
+          return { verdict: "ERROR", evidence: { reason: "count predicate must not carry agg — the count itself is the aggregate (r9 E2)" } };
+        }
+        const { from, whereSql, scanSql } = renderScan(cc.predicate);
         const rhsSql = `${a.agg.toUpperCase()}(${ident(a.col, "against column")})`;
         const rows = runner.query(
           `SELECT (SELECT count(*) FROM ${from}${whereSql}) AS left_count, (SELECT ${rhsSql} FROM ${ident(a.from, "against table")}) AS right_value`
@@ -500,8 +524,14 @@ async function runFactChecker(
         const leftN = Number(rows[0]?.left_count ?? 0);
         const rawRight = rows[0]?.right_value;
         const scope = rowsScannedFromSql(runner, `SELECT count(*) AS n FROM ${from}${whereSql}`);
-        scanned = scope.scanned;
         sources = scope.sources;
+        if (opts.strictScanScope) {
+          const domain = queryScopeCount(runner, from, scanSql);
+          if (!domain.ok) return { verdict: "ERROR", evidence: { reason: domain.reason } };
+          scanned = domain.count;
+        } else {
+          scanned = scope.scanned;
+        }
         n = leftN;
         if (rawRight === null || rawRight === undefined) {
           return {
@@ -530,12 +560,18 @@ async function runFactChecker(
         if ((cc.predicate.agg ?? []).length > 0) {
           return { verdict: "ERROR", evidence: { reason: "count predicate must not carry agg — the count itself is the aggregate (r9 E2)" } };
         }
-        const { from, whereSql } = renderScan(cc.predicate);
+        const { from, whereSql, scanSql } = renderScan(cc.predicate);
         const rows = runner.query(`SELECT count(*) AS n FROM ${from}${whereSql}`);
         n = rows.length > 0 ? Number(Object.values(rows[0])[0]) : 0;
         const scope = rowsScannedFromSql(runner, `SELECT count(*) AS n FROM ${from}${whereSql}`);
-        scanned = scope.scanned;
         sources = scope.sources;
+        if (opts.strictScanScope) {
+          const domain = queryScopeCount(runner, from, scanSql);
+          if (!domain.ok) return { verdict: "ERROR", evidence: { reason: domain.reason } };
+          scanned = domain.count;
+        } else {
+          scanned = scope.scanned;
+        }
         target = Number(cc.value);
       } else if (cc.sql !== undefined) {
         const rows = runner.query(cc.sql);
@@ -552,26 +588,49 @@ async function runFactChecker(
       }
       if (!Number.isFinite(n)) return { verdict: "ERROR", evidence: { reason: "count query did not return a number" } };
       if (!Number.isFinite(target)) return { verdict: "ERROR", evidence: { reason: "count target is not a number" } };
-      const pass =
-        cc.op === ">=" ? n >= target : cc.op === "<=" ? n <= target : cc.op === "==" ? n === target : cc.op === "!=" ? n !== target : cc.op === ">" ? n > target : n < target;
       const evidence: Record<string, unknown> = { count: n, op: cc.op, expected: target };
       if (compared) evidence.compared = compared;
+      if (opts.strictScanScope && isPredicateCount && scanned === 0) {
+        return {
+          verdict: "NEEDS-MATERIAL",
+          witness: witness(0, n, sources, fingerprint),
+          evidence: { reason: "zero rows scanned — wrong table or empty data", ...evidence },
+        };
+      }
+      const pass =
+        cc.op === ">=" ? n >= target : cc.op === "<=" ? n <= target : cc.op === "==" ? n === target : cc.op === "!=" ? n !== target : cc.op === ">" ? n > target : n < target;
       return { verdict: pass ? "PASS" : "FAIL", witness: witness(scanned, n, sources, fingerprint), evidence };
     }
     case "exists": {
       let sql: string;
+      let predicateScope: { from: string; scanSql: string } | undefined;
       if ("predicate" in c && c.predicate) {
         if ((c.predicate.agg ?? []).length > 0) {
           return { verdict: "ERROR", evidence: { reason: "exists predicate must not carry agg (r9 E2)" } };
         }
-        const { from, whereSql } = renderScan(c.predicate);
+        const { from, whereSql, scanSql } = renderScan(c.predicate);
         sql = `SELECT 1 FROM ${from}${whereSql}`;
+        predicateScope = { from, scanSql };
       } else {
         sql = c.sql;
       }
       const rows = runner.query(sql);
       const present = rows.length > 0;
-      const { scanned, sources } = rowsScannedFromSql(runner, sql);
+      const scope = rowsScannedFromSql(runner, sql);
+      let scanned = scope.scanned;
+      const sources = scope.sources;
+      if (opts.strictScanScope && predicateScope) {
+        const domain = queryScopeCount(runner, predicateScope.from, predicateScope.scanSql);
+        if (!domain.ok) return { verdict: "ERROR", evidence: { reason: domain.reason } };
+        scanned = domain.count;
+        if (scanned === 0) {
+          return {
+            verdict: "NEEDS-MATERIAL",
+            witness: witness(0, rows.length, sources, fingerprint),
+            evidence: { reason: "zero rows scanned — wrong table or empty data", present, expect: c.expect },
+          };
+        }
+      }
       return { verdict: present === c.expect ? "PASS" : "FAIL", witness: witness(scanned, rows.length, sources, fingerprint), evidence: { present, expect: c.expect } };
     }
     case "file": {
@@ -1276,10 +1335,10 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
       "version_shape: this spec declares contract_version 1.1 but uses 1.2-only shapes ({col} right-hand side / count.against) — bump the spec to 1.2"
     );
   }
-  if (spec.contract_version !== "1.3" && uses13Shapes(spec)) {
+  if (!isContractAtLeast13(spec.contract_version) && uses13Shapes(spec)) {
     throw new Error(`version_shape: this spec declares contract_version ${spec.contract_version} but uses 1.3-only shapes (glob / not-glob / pragma source / derived table / views) — bump the spec to 1.3`);
   }
-  const fopts: FactContext = { ...opts, expectedMaterialsSha: spec.materials_sha256 };
+  const fopts: FactContext = { ...opts, expectedMaterialsSha: spec.materials_sha256, strictScanScope: isContractAtLeast14(spec.contract_version) };
   const now = opts.nowIso ?? (() => new Date().toISOString());
   const started = now();
   const runId = opts.runId ?? `run_${randomBytes(8).toString("hex")}`;
@@ -1326,8 +1385,8 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
   if (!spec.vu.some((v) => v.role === "assert")) {
     throw new Error("spec has no assert units — a spec that asserts nothing must not report PASS");
   }
-  // 1.3 (#80): red-team assertion on supplied SQL text, then the in-memory isolation for derived tables / views.
-  if (spec.contract_version === "1.3") {
+  // 1.3+ (#80): red-team assertion on supplied SQL text, then the in-memory isolation for derived tables / views.
+  if (isContractAtLeast13(spec.contract_version)) {
     for (const vu of spec.vu) {
       const c = vu.checker as { sql?: string; scope_sql?: string };
       const refusal = isolationRefusal(`${c.sql ?? ""} ${c.scope_sql ?? ""}`);
@@ -1440,8 +1499,8 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
       }
     }
   }
-  // 1.3 (#80 item 7): a snapshot whose collector recorded failed reads never yields PASS — the data is incomplete.
-  if (spec.contract_version === "1.3") {
+  // 1.3+ (#80 item 7): a snapshot whose collector recorded failed reads never yields PASS — the data is incomplete.
+  if (isContractAtLeast13(spec.contract_version)) {
     const inputErrors = (runnerOf(opts).collectErrors?.() ?? []).filter((e) => e.rows > 0);
     if (inputErrors.length) {
       const reason = `input_errors: ${inputErrors.map((e) => `${e.rows} row(s) in ${e.table}`).join(", ")} — the collected input is incomplete, so this unit cannot PASS`;
