@@ -2,8 +2,8 @@
 
 面向 AI Agent 的命令行工作台：**研究 → 产出 → 知识应用**，外加一套完整的**科技树节点数据模型**。
 
-- 单一 SQLite 文件就是全部状态，没有 sidecar JSON，没有"用 git 当数据库"
-- 依赖面（0.8.0 起引入 TypeORM 查询层）：`node-sqlite3-wasm`（纯 WASM 免编译）+ `typeorm` / `better-sqlite3` / `reflect-metadata`（TypeORM 栈，better-sqlite3 走 prebuild 免编译）+ 可选 `pg`（仅用 PostgreSQL 镜像/迁移时）
+- 默认单一 SQLite 文件就是全部状态，没有 sidecar JSON，没有"用 git 当数据库"；可选把 PostgreSQL 12+ 作为唯一写后端（每工作区二选一，永不双写），见 [PG 业务面（B8）](#pg-业务面b8)
+- 依赖面（0.8.0 起引入 TypeORM 查询层）：`node-sqlite3-wasm`（纯 WASM 免编译）+ `typeorm` / `better-sqlite3` / `reflect-metadata`（TypeORM 栈，better-sqlite3 走 prebuild 免编译）+ 可选 `pg`（用 PostgreSQL 镜像/迁移或作为业务后端时）
 - 框架层 **vendored**（`vendor/`，与 DSH 同版本同源）：`@deepseek-ai/cordis` 4.0.5-α + `cosmokit` + `schemastery` + 六件 cordis-plugin（timer 已启用）
 - 全部命令支持 `--json`，方便 Agent 直接解析
 
@@ -499,7 +499,7 @@ node -e 'const fs=require("fs"),p=require("path");fs.mkdirSync(".agents/skills",
 | [docs/spec.md](docs/spec.md) | 需求规格与验收标准（R1–R14） |
 | [docs/plan.md](docs/plan.md) | 开发计划与逐版本执行记录 |
 | [docs/conventions.md](docs/conventions.md) | 数据模型应用规范（加表九触点、幂等决策树、FTS 纪律、TypeORM 边界、tmp/ 规范） |
-| [docs/pg-compat.md](docs/pg-compat.md) | PostgreSQL 兼容方案（镜像/迁移；L2 双后端已取消） |
+| [docs/pg-compat.md](docs/pg-compat.md) | PostgreSQL：镜像/迁移 + B8 单一 PG 业务后端（永不双写）、W1 永久边界、检索与验证口径（L2 双写已取消） |
 | [docs/layout.md](docs/layout.md) | 项目目录层级规划与设计 |
 | [packages/AGENTS.md](packages/AGENTS.md) | **包级开发纪律**（插件导出契约、写路径铁律、测试/README 纪律） |
 | [benchmarks/AGENTS.md](benchmarks/AGENTS.md) | 性能基准纪律（按用户路径组织、合成输入、测量纪律） |
