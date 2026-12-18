@@ -1,0 +1,26 @@
+{
+  "rule_id": "FD-05",
+  "polarity": "negative",
+  "checker": "count",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#539",
+    "comment": "ygl-trees#539#issuecomment-7833739799",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "612d91ad",
+    "failure_class": "union-branch-leakage-and-sensitive-field-disclosure"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-05",
+    "ygl#539",
+    "non-disclosure",
+    "negative"
+  ],
+  "expects": "FAIL：publishSuccess/immutableResult 接受查询判别字段，受限查询与错误视图放行原生敏感字段",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "FAIL"
+  }
+}

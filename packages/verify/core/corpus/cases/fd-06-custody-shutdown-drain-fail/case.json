@@ -1,0 +1,28 @@
+{
+  "rule_id": "FD-06",
+  "polarity": "negative",
+  "checker": "sql-pair",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#540",
+    "comment": "ygl-trees#540#issuecomment-7833414656",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "custody-read-isolation-and-managed-shutdown-drain"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-06",
+    "ygl#540",
+    "custody",
+    "shutdown",
+    "negative"
+  ],
+  "expects": "FAIL：删项目默认读被放行、保管读改动收据计数、关闭期事务结局未知且放行关闭后借用",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "FAIL",
+    "V3": "FAIL"
+  }
+}

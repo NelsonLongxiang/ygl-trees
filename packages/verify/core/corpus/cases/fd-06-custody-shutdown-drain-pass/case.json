@@ -1,0 +1,28 @@
+{
+  "rule_id": "FD-06",
+  "polarity": "positive",
+  "checker": "sql-pair",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#540",
+    "comment": "ygl-trees#540#issuecomment-7833414656",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "custody-read-isolation-and-managed-shutdown-drain"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-06",
+    "ygl#540",
+    "custody",
+    "shutdown",
+    "positive"
+  ],
+  "expects": "PASS：删项目后默认拒读、保管角色读写隔离且零业务写入、关闭期在途事务确定结局并拒新借用",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS",
+    "V3": "PASS"
+  }
+}

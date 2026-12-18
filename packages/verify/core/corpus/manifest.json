@@ -1,6 +1,6 @@
 {
-  "corpus_version": "1.5",
-  "digest": "1c8323b7ceb951b4fa46e8ca68675135c28efe0ee93014ee7a7ab9747fc7559d",
+  "corpus_version": "1.6",
+  "digest": "8944fc3b247983c5683625daae0570bc36bf590a57d501f3d8b2161326cec974",
   "attributes_sha256": "cf737a163075b95d8f54fc26523f72f4c69960d91e84c74af61c7c9a3c3ee6bb",
   "entries": [
     {
@@ -536,6 +536,230 @@
       "sha256": "b95f0cd94ce91bd259a1a6de7b46aa9d46db22fc7ebbd7c5494d42dea835d8e0"
     },
     {
+      "path": "cases/fd-01-sdk-contract-alignment-fail/case.json",
+      "sha256": "ce93e81357c7e2a842ae686a68c8a7ec32aca7e41b703cbfb49b6a7a8102bae9"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-fail/db.sql",
+      "sha256": "6d201406bce8227ef53eec07a8c900f3e4901f351e73b1e125920e457f8ca444"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-fail/expected-report.json",
+      "sha256": "fe4b3a20453a28ef12329e67ea67a1a5e862e3bc91de1524e49d3f7f16bb37ad"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-fail/spec.json",
+      "sha256": "9194a854571690a7005057e7b2db3765c8f018a254923dc2ff15aff0b9e45bab"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-pass/case.json",
+      "sha256": "dfbbd8cd806887cff3efe3e51460969a4a1e3a72323d7c6fbd2e6f701966c332"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-pass/db.sql",
+      "sha256": "e6989e71f08f1d82a8cd0221c8452c719fc123820dfe6716be377894a667954c"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-pass/expected-report.json",
+      "sha256": "d2ac2e4a94a45511cd8d6ce01a67c85b2b9b828c6eee5448d302d953cf9cc114"
+    },
+    {
+      "path": "cases/fd-01-sdk-contract-alignment-pass/spec.json",
+      "sha256": "7e9f555a90dd5cab55625afdda4ddcacc56d0c638e3b0b50b97f1f5e35b8ee35"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-fail/case.json",
+      "sha256": "a9209201853d26ced3236110d084fc7e7342748fc73869f2f07ba96832f23e46"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-fail/db.sql",
+      "sha256": "c1372b50743413784ff27d3c8b74af02741f99324cebcd1505437c81fb7f1b5a"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-fail/expected-report.json",
+      "sha256": "3a3997f48980602e9787afc4d6c28431183d9e8b84a9ecd917fc7ffd8253793c"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-fail/spec.json",
+      "sha256": "dae1416da8e6ec32fd412d30382ae0dfffe332bb1475f53a62daa4126cf4b31c"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-pass/case.json",
+      "sha256": "49ec96f49e1fe926fa85dbdab6a46865667a582a00c41a674ead2f89bdc12c5b"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-pass/db.sql",
+      "sha256": "e935d07b01ddaf786b5b34c1c759248dcae0f7ad7d47c31f81eb62a24fe97ce1"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-pass/expected-report.json",
+      "sha256": "58a07f611373d4331c41d77bfd5414fd0642007f59a323afbc05f50226c87102"
+    },
+    {
+      "path": "cases/fd-02-integration-artifact-sync-pass/spec.json",
+      "sha256": "e6190cb86f1dda4f63b61f86bfeed9067f6860c1afead3c1d711a1afa035659f"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-fail/case.json",
+      "sha256": "6120e445722e39eed2d5094cf7cc563ac5b40f5521d40a046b72bf702579ba7a"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-fail/db.sql",
+      "sha256": "1d3e411e50346d4026b68afa771291629baa5cace44b5d4cbc7fdb1ae8636b5c"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-fail/expected-report.json",
+      "sha256": "dcc381f8f3815d7bbb79ef30d6d3105112c1d3842e559f518d29e0d41d81df68"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-fail/spec.json",
+      "sha256": "9efc27075872fb855a0b4da81d502860426141fe262553cab3d3b2d3ff301ba8"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-pass/case.json",
+      "sha256": "9ddafeb1f1c1fb3490f4dcd83d46512b882e950671d89a439fec54b1a2e0078b"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-pass/db.sql",
+      "sha256": "50041f6df8d1fbaa2536fa06ed14e09b9eb42796b564ac5b92c17fe4fdcedf61"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-pass/expected-report.json",
+      "sha256": "95b245a8ec45f1f598eb6466e4036c63801c67edd7b1da78abe55a35ea5b92e0"
+    },
+    {
+      "path": "cases/fd-03-schema-ssot-head-conflict-pass/spec.json",
+      "sha256": "859075013eaddd005b3d957a61d464f91c8e56e914fa1d55835b8cc03f41844a"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-fail/case.json",
+      "sha256": "6f3e38ac1cdf4084375ae7b0e3b0a6c3b7f57a836ea0f21773e79ac0d12b8897"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-fail/db.sql",
+      "sha256": "d7b999ea83238611c6929343f1c3c3a4931ca6f4f10487052df78184bb23d8ee"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-fail/expected-report.json",
+      "sha256": "824ef119c7ed1d454fdbb9fc473f091957184d66a0eb5241a7f1de67d338766f"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-fail/spec.json",
+      "sha256": "ac319af0a38ff2726bdea0d8dcee00bb6a50e6a80a142a409e14fed26ba507ef"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-pass/case.json",
+      "sha256": "8f8c859362e37feb092339b1ba8adf18cb224eb423fc446c2eba4ee9d120265d"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-pass/db.sql",
+      "sha256": "4a5f4ff38439a95fec49d877c600144006bc091f89f551ab763253f6ad134ccb"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-pass/expected-report.json",
+      "sha256": "58a07f611373d4331c41d77bfd5414fd0642007f59a323afbc05f50226c87102"
+    },
+    {
+      "path": "cases/fd-04-commit-knowledge-precheck-pass/spec.json",
+      "sha256": "ac0288f2f6b61fbc37d34a9f77b4127964742f570339a96aa3652fdaab090044"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-fail/case.json",
+      "sha256": "bc77989296e38cf85be42edd5e9728ba0bf23064181e5c07f55c9e397cd90c04"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-fail/db.sql",
+      "sha256": "8c2c833ff07e525d23b5545935da23daeacb270b1b5c98f4d050d54cf14248d5"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-fail/expected-report.json",
+      "sha256": "ec59b3e9c17890d3faf6203279ca1ef157adc62a3b07f86ed01e93f601daea36"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-fail/spec.json",
+      "sha256": "6ad29021f95187c3bc7dba6200844de201ada06cee896b3162b175b7557c0ada"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-pass/case.json",
+      "sha256": "1fc474736a29298990878d3c54a424a38cab5781a947391a3fd6d4d7a1403eee"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-pass/db.sql",
+      "sha256": "e00fee0112dcd301748e9f3c573bf2ca071aae5f6a958bedf2de97c333e5a428"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-pass/expected-report.json",
+      "sha256": "26355ff63119c727009c66b47ecf21cb47bd72de7cb3a18fbfe039a1273589f7"
+    },
+    {
+      "path": "cases/fd-05-union-nondisclosure-pass/spec.json",
+      "sha256": "c250b0a8cc2903d3cd429f728a59d644a29af8736b63ff726f6ff1849fcb9bf1"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-fail/case.json",
+      "sha256": "66de87938c4a22317d7cbd72753ef008780e67e2cc02bcb8f30d6297cbf06000"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-fail/db.sql",
+      "sha256": "cd64a8dfa14a5491e10d620e0d5ed235e5d40e0dde2f50033fbb0dfc07f85a04"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-fail/expected-report.json",
+      "sha256": "fd65cfbcd90eedc2e04305a20d65d99c377a8134c8a4df1e3c00d4f37c5d3cd3"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-fail/spec.json",
+      "sha256": "a7c3663879483fd6edb6030d63d8a555781aa4e1a0ad34b36ce81737d80b0178"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-pass/case.json",
+      "sha256": "a11ad5f8327ccad2b210c317713ec6c8ba83252ebb682c325d63e7b8079c6838"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-pass/db.sql",
+      "sha256": "8b4ea01ab2035d36c5936f51305e918e57c5a8281bb741f5c7dd712d5d0fe973"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-pass/expected-report.json",
+      "sha256": "a32dce097f3c3e222ff0d9e26b7f0d8ab5dbf2106d1978fdb75d045fd4942fb7"
+    },
+    {
+      "path": "cases/fd-06-custody-shutdown-drain-pass/spec.json",
+      "sha256": "5f6299f059e5ebfd879724d19e6339adfd5ed1223b3751c46445ce7bccff5edf"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-fail/case.json",
+      "sha256": "15472d3f1818f301ef0bf6ce99f25e3e6c70319b8ee7fa623084865ddb5dd556"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-fail/db.sql",
+      "sha256": "97bda0aff5a8833133ac9a1bfda6ceae6b7d96420138e0074f9059cdf331e7ce"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-fail/expected-report.json",
+      "sha256": "4617c43e0ba4a548484e4403c6b01ab46217910ff358308cd5918f90594a271e"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-fail/spec.json",
+      "sha256": "4cd97ce39b84ff2e9795302d77216835a1ceb84a7e2aa39d841c59582b90f530"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-pass/case.json",
+      "sha256": "b3b286f7f63541920a2b60cd32394e1edd3fb89e6067571f2f1135c14b79fca7"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-pass/db.sql",
+      "sha256": "2d3bba7f62ff68dba24a82d2cb2d1b255539022d7968e0e809ff966453e0d677"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-pass/expected-report.json",
+      "sha256": "570f0ab6f50b7a1db824aea5d159e78cf518dd8207e181daba038bfc8b00cdc5"
+    },
+    {
+      "path": "cases/fd-07-refactor-fault-seam-pass/spec.json",
+      "sha256": "098e37cc5f7a8eb746fca8f542e67cbae6207878f4b01fa68b4cdc164d127848"
+    },
+    {
       "path": "cases/file-attachment-glob/attachments/invoice-2026-10.pdf",
       "sha256": "f1278820f868ee179bc99287639c8bac71171cff73613d47778810f7619675c7"
     },
@@ -838,6 +1062,18 @@
     {
       "path": "cases/type-mixed/spec.json",
       "sha256": "cfed901febc841357ead5cd35eb9d8c750b4734d8249832da7473e8d293f1d4e"
+    },
+    {
+      "path": "policies/pg-01-integration-gate-seq.json",
+      "sha256": "08d00ebd3267ca5bd980d63a30a2053cd625077a5656a7b962972636e213cafc"
+    },
+    {
+      "path": "policies/pg-02-snapshot-retention-fallback.json",
+      "sha256": "a3c02a68fa24bfb865d551ee5ae85913fcd6bb20a188acedd92839dc81cce0e8"
+    },
+    {
+      "path": "policies/pg-03-contract-security-suite.json",
+      "sha256": "72130c5ee9a91445973d03d90f99ba9f47fce231c0620c8415c3282c77953507"
     }
   ]
 }

@@ -75,7 +75,7 @@
     },
     {
       "path": "packages/verify/core/corpus/freeze.mjs",
-      "sha256": "057fc10809e4b2f8300f609af24c730fd5b818244304151f67ac9a3639d7c79e",
+      "sha256": "900a7c24d38074c8887f17c6927af1d4dae8812c6fc8bfe0c537b39749d4947f",
       "role": "gate"
     },
     {
@@ -2384,6 +2384,14 @@
       "reason": "#289 slice B: derive and check typed request and response declarations with JSON Schema generation",
       "actor": "612d91ad",
       "at": "2026-12-18T20:43:56.079Z"
+    },
+    {
+      "path": "packages/verify/core/corpus/freeze.mjs",
+      "old_sha256": "057fc10809e4b2f8300f609af24c730fd5b818244304151f67ac9a3639d7c79e",
+      "new_sha256": "900a7c24d38074c8887f17c6927af1d4dae8812c6fc8bfe0c537b39749d4947f",
+      "reason": "#545 S8 policy files join the frozen corpus; re-register against master 65877160 after #554",
+      "actor": "8ef12279",
+      "at": "2026-12-18T21:36:40.609Z"
     }
   ],
   "kind": "engine",
