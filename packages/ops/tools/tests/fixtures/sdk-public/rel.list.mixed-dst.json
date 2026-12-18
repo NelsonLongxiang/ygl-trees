@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "src": "skill:my skill",
+    "dst": "claim:cdf6be6ae9",
+    "rel": "related",
+    "src_display": "my skill",
+    "dst_display": "claim two"
+  }
+]

@@ -31,16 +31,19 @@ function validate(schema: any, value: unknown, root: any = schema, path = "$", e
     return validate(root.$defs[name], value, root, path, errors);
   }
   if (schema.anyOf) {
-    // Satisfied when at least one branch reports no error at all (2020-12 anyOf).
+    // anyOf and its sibling keywords are independent assertions (2020-12).
     const ok = (schema.anyOf as any[]).some((branch) => validate(branch, value, root, path, []).length === 0);
     if (!ok) errors.push(`${path}: does not match any allowed variant`);
-    return errors;
   }
   if (schema.enum && !schema.enum.some((e: unknown) => JSON.stringify(e) === JSON.stringify(value))) {
     errors.push(`${path}: expected one of ${JSON.stringify(schema.enum)}, got ${JSON.stringify(value)}`);
   }
-  if (schema.type === "object") {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) { errors.push(`${path}: expected object`); return errors; }
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  if (schema.type === "object" && !isObject) {
+    errors.push(`${path}: expected object`);
+    return errors;
+  }
+  if (isObject && (schema.type === "object" || schema.required || schema.properties || schema.additionalProperties === false)) {
     const rec = value as Record<string, unknown>;
     for (const key of schema.required || []) if (!(key in rec)) errors.push(`${path}: missing required "${key}"`);
     for (const [key, sub] of Object.entries(schema.properties || {}) as Array<[string, any]>) {
@@ -182,10 +185,14 @@ describe("ygl-public/1.0 schemas accept the real CLI output", () => {
     expect(validate(rel, { rel: "supports" })).not.toEqual([]);
     expect(validate(rel, { src: "node:tree/key" })).not.toEqual([]);
     expect(validate(rel, { src: "project:alpha" })).not.toEqual([]);
+    expect(validate(rel, { src: "claim:" })).not.toEqual([]);
+    expect(validate(rel, { src: "claim:abc", extra: true })).not.toEqual([]);
+    expect(validate(rel, { src: "claim:abc", dst: "node:n1" })).not.toEqual([]);
+    expect(validate(rel, { dst: "claim:abc", rel: null })).not.toEqual([]);
     expect(validate(rel, { project: "alpha" })).not.toEqual([]);
     // A row's other endpoint is whatever the workspace records; the response does not narrow it.
     const res = schemaFor("rel.list", "response");
-    for (const endpoint of ["task:t1", "node:n1", "kb:k1", "query:q1", "skill:s1", "claim:c1"])
+    for (const endpoint of ["task:t1", "node:n1", "kb:k1", "query:q1", "skill:s1", "skill:my skill", "claim:c1"])
       expect(validate(res, [{ src: "claim:c1", dst: endpoint, rel: "r", src_display: "c", dst_display: "d" }])).toEqual([]);
     expect(validate(res, [{ src: "claim:c1", dst: "no-type-here", rel: "r", src_display: "c", dst_display: "d" }])).not.toEqual([]);
     expect(validate(res, [{ src: "claim:c1", dst: "task:t1", rel: "r", src_display: "c" }])).not.toEqual([]);

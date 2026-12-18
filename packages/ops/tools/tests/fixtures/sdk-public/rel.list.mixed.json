@@ -1,16 +1,16 @@
 [
   {
-    "src": "claim:6722d788a0",
-    "dst": "task:1d9ce20a27",
+    "src": "claim:cdf6be6ae9",
+    "dst": "node:6046728cc6",
+    "rel": "decided-by",
+    "src_display": "claim two",
+    "dst_display": "root node"
+  },
+  {
+    "src": "claim:cdf6be6ae9",
+    "dst": "task:41662f9701",
     "rel": "tracked-by",
     "src_display": "claim two",
     "dst_display": "task one"
-  },
-  {
-    "src": "claim:6722d788a0",
-    "dst": "node:f20229fce5",
-    "rel": "decided-by",
-    "src_display": "claim two",
-    "dst_display": "根"
   }
 ]

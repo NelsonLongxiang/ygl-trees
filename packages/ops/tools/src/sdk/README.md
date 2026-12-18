@@ -33,8 +33,9 @@ All three are produced from one manifest
 (`packages/ops/tools/src/sdk/contract.ts`). The CLI mapping of each action
 documents what a later typed client would spawn; it does not change the CLI,
 and the CLI does not validate its own output against these schemas.
-In this release every action's `entries` is `["cli"]`. The typed client is
-planned (slice B) and is listed as an entry only once it exists.
+In this release the seven reads and `sdk.describe` advertise `entries: ["cli"]`.
+The typed client is planned separately (slice B) and is listed as an available
+entry only once it exists. Reserved actions carry `not_supported` status.
 
 ## TypeScript consumers
 
@@ -61,8 +62,8 @@ For `rel.list` the request and the response are narrowed differently, on
 purpose. A filter (`src`, `dst`) accepts only the four precise references
 `source`, `evidence`, `claim` and `artifact`. A returned row is an existing
 relation, so its other endpoint can be of any type the workspace records
-(`task`, `node`, `kb`, `query`, `skill`, …); the client neither narrows nor
-rewrites it.
+(`task`, `node`, `kb`, `query`, `skill`, …). The response preserves the CLI's
+colon-separated strings, including names with spaces.
 
 `request.receipt.show` and `artifact.publish` are listed with
 `stability: "not_supported"`. Their slots are reserved; nothing is wired, and

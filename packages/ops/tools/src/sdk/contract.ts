@@ -41,12 +41,13 @@ const NATIVE_REF = str({ pattern: "^(source|evidence|claim|artifact):.+$" });
 /**
  * An endpoint as the relation table stores it. The four first-slice types are
  * the only ones a REQUEST may name; a RELATION ROW may carry any type the
- * native writers record (task, node, kb, query, skill …), so the response
- * constrains the `<type>:<id>` shape and does not enumerate the types. A
+ * native writers record (task, node, kb, query, skill …), including skill
+ * names containing spaces. The CLI joins stored fields with a colon; it
+ * does not validate their spelling when listing relations. A
  * filter on one endpoint returns whatever the other endpoint is (review of
  * #535, blocking finding 2).
  */
-const RELATION_ENDPOINT = str({ pattern: "^[a-z][a-z0-9_]*:[^\\s]+$" });
+const RELATION_ENDPOINT = str({ pattern: ":" });
 const TASK_STATUS = { enum: ["todo", "doing", "done", "cancelled"] };
 
 /** Row shapes, frozen from the CLI handlers at master a36a2d26 and their golden JSON. */
@@ -174,7 +175,6 @@ export const READ_ACTIONS: readonly ReadAction[] = [
       anyOf: [
         { required: ["src"] },
         { required: ["dst"] },
-        { required: ["src", "dst"] },
       ],
     },
     response: arr(ref("Relation")),

@@ -3,7 +3,10 @@
 Real `--json` output of the seven first-slice read commands, captured from the
 shipped bundle built at master `a36a2d26573cff659749446ef36e46b98cb970d3`
 (package 0.132.0), on Linux / Node 24.24.0, against an isolated throwaway
-workspace. Nothing here is hand-written: each file is what the CLI printed.
+workspace. The two `rel.list.mixed*` files were recaptured for the #535 review
+using the revised slice A bundle (same package version), Windows / Node 24.12.0,
+with a separate throwaway SQLite workspace. Nothing here is hand-written:
+each file is what the CLI printed.
 
 `../sdk-public-contract.spec.ts` validates every file against the response
 schema of its action. Add a variant when a shape is not yet covered (a new
@@ -25,7 +28,7 @@ optional member, a different default); never edit a file to make a schema pass.
 | `rel.list.empty.json` | `[]` when the source has no relation |
 | `rel.list.all.json` | unfiltered workspace scope |
 | `rel.list.mixed.json` | a `claim:` filter whose rows carry `task:` and `node:` endpoints (the other endpoint is not narrowed) |
-| `rel.list.mixed-dst.json` | `[]` for a `--dst` filter that matches nothing |
+| `rel.list.mixed-dst.json` | a `--dst claim:…` filter returning a `skill:my skill` source, including the space in the name |
 
 Id values are stable per capture; schemas do not constrain them beyond
 non-empty strings.
