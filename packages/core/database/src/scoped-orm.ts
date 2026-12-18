@@ -17,6 +17,22 @@ export interface ScopedOrmOptions {
   readonly loadSelected: () => Promise<readonly EntityRegistration[]>;
 }
 
+/** Internal assembly seam. Only genuine scoped owners have a connection lease. */
+export interface ScopedSqliteConnection {
+  readonly dataSource: DataSource;
+  readonly file: string;
+  readonly epoch: symbol;
+  assertCurrent(): void;
+}
+type BorrowSqlite = <T>(work: (connection: ScopedSqliteConnection) => Promise<T>) => Promise<T>;
+const sqliteOwners = new WeakMap<ScopedOrm, BorrowSqlite>();
+
+export function borrowScopedSqlite<T>(owner: ScopedOrm, work: (connection: ScopedSqliteConnection) => Promise<T>): Promise<T> {
+  const borrow = sqliteOwners.get(owner);
+  if (!borrow) return Promise.reject(new Error("managed SQLite owner is unavailable"));
+  return borrow(work);
+}
+
 /** Does not load TypeORM, entities, drivers, or open a database until the first matching get. */
 export function createScopedOrm(options: ScopedOrmOptions): ScopedOrm {
   if (!options || typeof options.loadSelected !== "function") throw new Error("ORM entity loader is required");
@@ -32,6 +48,9 @@ export function createScopedOrm(options: ScopedOrmOptions): ScopedOrm {
   let closePromise: Promise<void> | undefined;
   let connection: OrmConnection | undefined;
   let cleanupFailure: Error | undefined;
+  let activeBorrows = 0;
+  let drained: (() => void) | undefined;
+  const epoch = Symbol("scoped ORM connection");
 
   const closedError = () => new Error("ORM owner was closed during opening");
   const cleanupError = (errors: readonly unknown[]) => new AggregateError(errors, "ORM cleanup failed; owner is poisoned");
@@ -74,7 +93,7 @@ export function createScopedOrm(options: ScopedOrmOptions): ScopedOrm {
     return opening;
   };
   const get = (mode: OrmTarget["dialect"], value: string) => mode === dialect && value === address ? open() : Promise.reject(new Error("ORM target does not match this owner"));
-  return Object.freeze({
+  const owner: ScopedOrm = Object.freeze({
     getOrm: (file: string) => get("sqlite", file),
     getPgOrm: (url: string) => get("postgres", url),
     close() {
@@ -84,6 +103,7 @@ export function createScopedOrm(options: ScopedOrmOptions): ScopedOrm {
       closePromise = Promise.resolve().then(async () => {
         // An attempt owns any cleanup while it is starting; it never awaits this close promise itself.
         if (attempt) { try { await attempt; } catch { /* original get retains its primary error */ } }
+        if (activeBorrows) await new Promise<void>(resolve => { drained = resolve; });
         if (cleanupFailure) throw cleanupFailure;
         await release();
       });
@@ -91,4 +111,21 @@ export function createScopedOrm(options: ScopedOrmOptions): ScopedOrm {
       return closePromise;
     },
   });
+  if (target.dialect === "sqlite") sqliteOwners.set(owner, async work => {
+    if (closing || cleanupFailure) throw closedError();
+    activeBorrows++;
+    let live = true;
+    try {
+      const ds = await open();
+      const assertCurrent = () => {
+        if (!live || closing || cleanupFailure || connection?.dataSource !== ds || !ds.isInitialized) throw closedError();
+      };
+      assertCurrent();
+      return await work(Object.freeze({ dataSource: ds, file: target.file, epoch, assertCurrent }));
+    } finally {
+      live = false;
+      if (--activeBorrows === 0) { drained?.(); drained = undefined; }
+    }
+  });
+  return owner;
 }

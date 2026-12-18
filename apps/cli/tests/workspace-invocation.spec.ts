@@ -13,11 +13,22 @@ describe("workspace invocation result and cleanup boundary", () => {
   it("publishes normal output only after accepted work and strict release complete", async () => {
     const ch = channels(), events: string[] = [];
     const rc = await runWorkspaceInvocation(ctx, { dialect: "sqlite", file: "unused.db" }, async scope => {
+      expect(scope.receipts).toBeUndefined();
       scope.invocation.own({ name: "db", phase: "database", close: () => { events.push("closed"); expect(ch.stdout).toEqual([]); } });
       emitJson(scope.ctx, { id: "one", duplicate: true }, 2); events.push("business"); return 0;
     }, ch.options);
     expect(rc).toBe(0); expect(events).toEqual(["business", "closed"]); expect(ch.stdout).toEqual([JSON.stringify({ id: "one", duplicate: true }, null, 2)]);
     expect(ch.signals.listenerCount("SIGINT")).toBe(0); expect(ch.signals.listenerCount("SIGTERM")).toBe(0);
+  });
+  it("#289 C3 does not open a PG connection or call the maintenance provider for receipt operations", async () => {
+    const ch = channels(), current = vi.fn(async () => undefined);
+    const rc = await runWorkspaceInvocation(ctx, { dialect: "postgres", url: "postgres://unused" }, async scope => {
+      expect(scope.receipts).toBeDefined();
+      await expect(scope.receipts!.appendDerived({})).rejects.toMatchObject({ code: "unsupported" });
+      expect(current).not.toHaveBeenCalled();
+      return 0;
+    }, { ...ch.options, receiptMaintenance: { current } });
+    expect(rc).toBe(0);
   });
   it("PG preflight success followed by usage return still releases registered resources and keeps rc2", async () => {
     const ch = channels(), close = vi.fn(async () => {});
