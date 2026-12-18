@@ -480,7 +480,7 @@
     {
       "id": "T13-1",
       "assertion": "1.3 版本门：1.2 拒绝 1.3 特性；1.3 接受五个算子并拒绝畸形输入",
-      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」",
+      "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
           "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
@@ -493,7 +493,7 @@
     {
       "id": "T13-2",
       "assertion": "quorum(N) 可判定性：1.3 下基础设施阻塞不计为业务 FAIL（1.2 保持原语义）",
-      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ①",
+      "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
           "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
@@ -510,7 +510,7 @@
     {
       "id": "T13-3",
       "assertion": "count_fail(k)：至多容忍 k 个业务 FAIL，不削弱 infra/STALE/NEUTRALIZED",
-      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ②",
+      "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
           "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
@@ -527,7 +527,7 @@
     {
       "id": "T13-4",
       "assertion": "seq 按声明顺序执行，遇第一个非 PASS 即停，其余记 skipped",
-      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ③",
+      "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
           "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
@@ -544,7 +544,7 @@
     {
       "id": "T13-5",
       "assertion": "first_decisive 按序尝试，取第一个 PASS/FAIL；遇 INFRA_BLOCKED 切换；strategy_trace 留痕",
-      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ④",
+      "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
           "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
@@ -561,7 +561,7 @@
     {
       "id": "T13-6",
       "assertion": "组严重度 block|warn 只进阻断投影，不改五值结论",
-      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ⑤",
+      "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
           "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
