@@ -93,14 +93,14 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 | 生成列 STORED 在旧 PG（<12）不可用 | 低 | 运行时探测 server_version_num，旧版自动降级为 ngram-only（LIKE 仍可查） |
 | tsvector 与 ngram 的召回差异（simple 词典停用词） | 中 | simple 词典基本不停用 CJK bigram；实测中英文 token 命中一致；如现差异可改手工 tsvector 拼接 |
 | 全量同步/迁移在数据增长后变慢 | 低 | 已预留增量方案（updated 游标）；量级触发再实施 |
-| 手写 MIGRATE_DDL 与源 schema 漂移 | 中 | 两道防线：① 迁移期列集守卫强制中止（已实测拦截路径存在）；② CI 结构门禁 `scripts/schema-parity.mjs`（contract-audit 每次跑，#176 W5a）逐表比对列集、类型类、NOT NULL、DEFAULT、主键、外键（含 ON DELETE）、唯一约束与普通索引，方言上不可能一致的差异须登记在 `DIALECT_EXCEPTIONS` 并写理由（当前 1 条：`events.seq` 的序列默认值）。W5a 上线时抓到并补上了 PG 缺失的 `idx_events_kind_entity`。注意：已迁移的 PG 库没有升级轨，补的索引只对新迁移生效，升级轨见 #176 W5b |
+| 手写 MIGRATE_DDL 与源 schema 漂移 | 中 | 两道防线：① 迁移期列集守卫强制中止（已实测拦截路径存在）；② CI 结构门禁 `scripts/schema-parity.mjs`（contract-audit 每次跑，#176 W5a）逐表比对列集、类型类、NOT NULL、DEFAULT、主键、外键（含 ON DELETE）、唯一约束与普通索引，方言上不可能一致的差异须登记在 `DIALECT_EXCEPTIONS` 并写理由（当前 1 条：`events.seq` 的序列默认值）。W5a 上线时抓到并补上了 PG 缺失的 `idx_events_kind_entity`。已迁移的 PG 库通过 `ygl-trees db upgrade`（目标取自 `YGL_DB_URL`，见本节「PG 升级轨（#176 W5b）」）取得补的索引；W5b 已交付，回放验收见 [b8-pg-upgrade](../packages/ops/tools/tests/b8-pg-upgrade.spec.ts)。基线 v12 之前的旧库不在升级轨上，需重新 `db migrate pg` 到新库 |
 | optionalDependencies 在 pnpm install 默认装上 pg | 低 | 接受（体积小、无传递依赖） |
 
 ## 7. 建议与下一步
 
 1. ~~批准 L1~~（已交付）——sync（可刷新镜像）与 migrate（一次性毕业）覆盖单向导出全部场景
 2. SQLite 工作区可用 `job` 定时镜像。PG 业务工作区的定时任务由外部调度，见 [W1 永久边界](#w1-永久边界)。
-3. L2 已取消（§5）；若未来需要"PG 为唯一事实源"，作为独立工具重新立项
+3. ~~L2 已取消（§5）；若未来需要"PG 为唯一事实源"，作为独立工具重新立项~~——2026-10-25 属主重新立项后，PG 作为唯一写后端已按 [B8 单一 PG 业务后端](#b8-单一-pg-业务后端) 交付（永不双写；逐命令可用面与永久拒绝口见 [W1 永久边界](#w1-永久边界)），不再需要另立工具
 
 ## B8 单一 PG 业务后端
 
