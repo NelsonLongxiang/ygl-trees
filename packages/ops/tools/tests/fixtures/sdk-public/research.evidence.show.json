@@ -1,0 +1,23 @@
+{
+  "id": "bd9d283aac",
+  "project": "alpha",
+  "quote": "verbatim quote",
+  "note": "why it matters",
+  "locator": "§2",
+  "created": "2026-12-18T02:58:55.468Z",
+  "source": {
+    "id": "8e7849020f",
+    "title": "Source One",
+    "url": "https://example.invalid/s1",
+    "relevance": 4,
+    "confidence": "A"
+  },
+  "claims": [
+    {
+      "claim_id": "6024b6c638",
+      "stance": "supports",
+      "status": "supported",
+      "text": "Primary claim"
+    }
+  ]
+}

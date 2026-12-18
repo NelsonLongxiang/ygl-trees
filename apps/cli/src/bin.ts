@@ -256,6 +256,10 @@ ${paint(C.bold, "library", color)}     market experience feed
                             ${LIBRARY_PROJECT_HELP}
   show <kind> <id|title>
 
+${paint(C.bold, "sdk", color)}          public action contract ygl-public/1.0 (#289 slice A)
+  describe [--json]           static contract: actions, versioned schemas + sha256, capability matrix
+                              opens no workspace and writes nothing; write/receipt actions are listed as not_supported
+
 ${paint(C.bold, "job", color)}         batch + schedule (drive with cron: job tick)
   add <title> [--every <min> [--allow-frequent]|--at "YYYY-MM-DD HH:MM"|--manual] [--replaces <id|title>|--force] [--owner <who>] [--project <name>] -- <command>   options before --
                              a schedule (or --manual) is required; --every below job.min_every_minutes (60) needs --allow-frequent;
@@ -484,6 +488,35 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     out(ctx, generateLlmsManifest());
+    return 0;
+  }
+
+  // #289 slice A / #296: `sdk describe` is the static public-contract view
+  // (ygl-public/1.0). It answers before any workspace is opened, so it never
+  // boots a database, reads a selection or writes an event. `sdk` has exactly
+  // one verb in this release; anything else is a usage error, also pre-boot.
+  if (group === "sdk") {
+    if (action !== "describe") {
+      bad(ctx, action
+        ? `sdk has no '${action}' action in this release — only: sdk describe [--json]`
+        : "usage: sdk describe [--json]   (static public contract; no workspace is opened)");
+      return 2;
+    }
+    if (args._.length > 2) {
+      bad(ctx, "sdk describe takes no positional arguments");
+      return 2;
+    }
+    // A static contract entry must not silently accept a mistyped option:
+    // the generic parser keeps unknown flags, so refuse anything but the
+    // output/colour switches every group shares.
+    const allowed = new Set(["json", "no-color", "no-colour", "quiet", "debug", "help", "version"]);
+    const stray = Object.keys(args.flags).filter((k) => !allowed.has(k));
+    if (stray.length) {
+      bad(ctx, `sdk describe: unknown option --${stray[0]} (accepted: --json)`);
+      return 2;
+    }
+    const { describe } = await import("../../../packages/ops/tools/src/sdk/index");
+    emitJson(ctx, describe(appVersion()), 2);
     return 0;
   }
 
@@ -1161,7 +1194,7 @@ export async function main(argv: string[]): Promise<number> {
     const mod = DOMAIN_MODULES[group];
     if (!mod) {
       // Help guidance: suggest closest match for unknown commands
-      const known = ["agent","research","produce","kb","skill","tree","node","task","rel","plugin","webui","db","doctor","config","job","patrol","verify","project","mcp","llms","version","help"];
+      const known = ["agent","research","produce","kb","skill","tree","node","task","rel","plugin","webui","db","doctor","config","job","patrol","verify","project","mcp","llms","sdk","version","help"];
       const aliases: Record<string, string> = {
         database: "db", data: "db", sqlite: "db",
         knowledge: "kb", notes: "kb", notebook: "kb",
@@ -1298,6 +1331,9 @@ export function generateLlmsManifest(): string {
     ["library", "Market experience library (read-only feed)", [
       [LIBRARY_LIST_USAGE, "paged feed, contract ygl-library/1; " + LIBRARY_PROJECT_HELP],
       ["library show <kind> <id>", "one row + body; claim adds evidence[]"],
+    ]],
+    ["sdk", "Public action contract ygl-public/1.0 (#289 slice A; static, opens no workspace)", [
+      ["sdk describe [--json]", "contract id/version, versioned request+response schemas with sha256, action/entry/backend matrix; write and receipt actions are not_supported until wired"],
     ]],
     ["skill", "Skill registry (L1/L2/L3)", [
       ["skill list", "all skills with hits"],

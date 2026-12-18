@@ -68,6 +68,42 @@ echo "── 5. --json purity (parse the whole stdout, node invocation)"
 JSONOK=$(Y --json db stats 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{JSON.parse(s);console.log('OK')}catch(e){console.log('BAD')}})")
 [ "$JSONOK" = "OK" ] && pass "--json stdout is parseable as a whole" || fail "--json output polluted"
 
+# #289 slice A / #296: the public contract must be identical in the dev tree,
+# the bundle and the published package. Load `ygl-trees/sdk` from the real
+# tarball and compare every schema id, digest and byte with the build tree.
+echo "── 5a. public contract subpath (ygl-trees/sdk)"
+SDKVER=$(node -p "require(process.argv[1]).version" "$REPO/package.json")
+SDKOUT="$WORK/sdk-subpath.out"
+SDKJS="$WORK/sdk-subpath.js"
+cat > "$SDKJS" <<'SDKPROBE'
+// Runs from the isolated consumer dir: resolves the subpaths through the
+// installed package's `exports` map, the way a real consumer does.
+const fs = require("fs"), path = require("path");
+const sdk = require("ygl-trees/sdk");
+const d = sdk.describe(process.argv[2]);
+if (d.contract_id !== "ygl-public/1.0" || d.schemas.length !== 14 || d.actions.length !== 10) {
+  console.log("describe drifted"); process.exit(1);
+}
+for (const s of sdk.SCHEMAS) {
+  const name = s.id.slice(s.id.lastIndexOf("/") + 1);
+  const file = require.resolve("ygl-trees/sdk/schemas/" + name);
+  const bytes = fs.readFileSync(file, "utf8");
+  if (bytes !== JSON.stringify(s.document, null, 2) + "\n") { console.log("schema bytes differ: " + name); process.exit(1); }
+}
+const ref = require(path.join(process.argv[3], "dist/packages/ops/tools/src/sdk/index.js"));
+if (JSON.stringify(sdk.SCHEMAS.map((s) => [s.id, s.sha256])) !== JSON.stringify(ref.SCHEMAS.map((s) => [s.id, s.sha256]))) {
+  console.log("package manifest differs from the build tree"); process.exit(1);
+}
+console.log("OK");
+SDKPROBE
+( cd "$WORK/consumer" && node "$SDKJS" "$SDKVER" "$REPO" ) > "$SDKOUT" 2>&1
+rm -f "$SDKJS"
+if [ "$(cat "$SDKOUT" | tail -1)" = "OK" ]; then
+  pass "ygl-trees/sdk loads from the tarball; 14 schemas match the build tree; describe agrees"
+else
+  fail "ygl-trees/sdk subpath: $(head -2 "$SDKOUT" | tr '\n' ' ')"
+fi
+
 # #76: R3 完整入发布门禁——分两层：
 #  ①已登记项漂移（meta-tooling --check）
 #  ②**未登记可执行**（verify meta R3）——meta-tooling --check 抓不到后者（监督席复现：

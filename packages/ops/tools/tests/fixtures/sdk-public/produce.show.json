@@ -1,0 +1,12 @@
+{
+  "id": "4685d37e5f",
+  "project_id": "e56ff88ee1",
+  "kind": "task",
+  "title": "A task",
+  "format": "markdown",
+  "content": "",
+  "version": 1,
+  "created": "2026-12-18T02:59:04.675Z",
+  "updated": "",
+  "meta": "{\"status\":\"todo\",\"status_at\":\"2026-12-18T02:59:04.674Z\",\"owner\":\"alice\"}"
+}

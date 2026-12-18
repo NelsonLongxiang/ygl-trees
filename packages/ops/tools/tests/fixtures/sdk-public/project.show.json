@@ -1,0 +1,49 @@
+{
+  "project": {
+    "id": "e56ff88ee1",
+    "name": "alpha",
+    "question": "contract golden",
+    "inclusion": "",
+    "exclusion": "",
+    "status": "active",
+    "created": "2026-12-18T02:58:48.615Z",
+    "updated": "2026-12-18T02:58:48.615Z"
+  },
+  "queries": [
+    {
+      "id": "50f763b10a",
+      "text": "a query",
+      "engine": "manual",
+      "status": "pending",
+      "created": "2026-12-18T02:59:05.832Z",
+      "sources": 1
+    }
+  ],
+  "claims": [
+    {
+      "id": "6024b6c638",
+      "text": "Primary claim",
+      "status": "supported",
+      "confidence": "A",
+      "sup": 1,
+      "ref": 0
+    },
+    {
+      "id": "733750daca",
+      "text": "Old claim",
+      "status": "unverified",
+      "confidence": "B",
+      "sup": 0,
+      "ref": 0
+    },
+    {
+      "id": "f3d675ae83",
+      "text": "New claim",
+      "status": "unverified",
+      "confidence": "B",
+      "sup": 0,
+      "ref": 0
+    }
+  ],
+  "selection_source": "flag"
+}

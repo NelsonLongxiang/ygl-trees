@@ -7,6 +7,7 @@
   },
   "include": [
     "packages/ops/tools/src/dsh-llm-ambient.d.ts",
-    "packages/ops/tools/src/dsh-context.ts"
+    "packages/ops/tools/src/dsh-context.ts",
+    "packages/ops/tools/src/sdk/index.ts"
   ]
 }

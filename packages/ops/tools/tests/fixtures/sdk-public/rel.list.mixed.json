@@ -1,0 +1,16 @@
+[
+  {
+    "src": "claim:cdf6be6ae9",
+    "dst": "node:6046728cc6",
+    "rel": "decided-by",
+    "src_display": "claim two",
+    "dst_display": "root node"
+  },
+  {
+    "src": "claim:cdf6be6ae9",
+    "dst": "task:41662f9701",
+    "rel": "tracked-by",
+    "src_display": "claim two",
+    "dst_display": "task one"
+  }
+]
