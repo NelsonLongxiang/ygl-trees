@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { runWorkspaceInvocation } from "../src/workspace-invocation";
 import { emitJson, bad } from "../../../packages/core/text/src/fmt";
+import { createManagedReceiptService } from "../../../packages/research/pipeline/src/transaction-receipt";
 
 const ctx = { json: true, quiet: false, color: false };
 function channels() {
@@ -27,7 +28,7 @@ describe("workspace invocation result and cleanup boundary", () => {
       await expect(scope.receipts!.appendDerived({})).rejects.toMatchObject({ code: "unsupported" });
       expect(current).not.toHaveBeenCalled();
       return 0;
-    }, { ...ch.options, receiptMaintenance: { current } });
+    }, { ...ch.options, createReceipts: (orm, invocation) => createManagedReceiptService(orm, invocation, { current }) });
     expect(rc).toBe(0);
   });
   it("PG preflight success followed by usage return still releases registered resources and keeps rc2", async () => {
