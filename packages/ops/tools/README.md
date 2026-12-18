@@ -110,6 +110,14 @@ CLI prepare accepts `--candidates-author <id>` and `--reviews-author <id>`; a fl
 
 Reports and archives retain the normalized `data_source.producer` and a `data_source.provenance` comparison. The first integrity-valid measured report for the same frozen spec version is the stable baseline; subsequent changes, including omission after a measured baseline, remain `changed` until the original producer is restored or a new spec version is prepared. Tree leaves project changed provenance to `STALE`, which propagates to ancestors; intrinsic VU verdicts are retained. Existing histories without any producer keep their legacy shape. No historical report bytes are rewritten.
 
+## Single verdict execution core
+
+CLI `verify run` (plain and `--instance` leased hand-back), `verify tree run` non-pinned leaves, and HTTP `runViaHttp` execute through one shared `executeSpecJudgment` pipeline in `src/verify-judge.ts`: snapshot working-copy lifecycle and retention, `SqliteRunner` + `runVerify`, `data_source`/provenance attachment, `payload_sha256` hashing, atomic report and `submission-scans` sidecar persistence, and optional archiving. Caller-owned reusable snapshots (tree rounds) stay intact until the caller cleans them up; owned single-run copies are always closed and unlinked on success and failure paths alike.
+
+Intentional alignments with the unified core:
+- **`verify tree run` best-effort snapshot retention**: the shared working snapshot is registered for round-end cleanup before best-effort `retainSnapshot`, matching CLI `verify run` and HTTP `runViaHttp` so an unwritable `verify/snapshots` directory neither aborts the tree verdict nor leaks the working copy.
+- **SQLite open failure wrapping**: failures opening a copied working snapshot wrap into `JudgeExecutionError` (CLI emits `run failed: …` with rc 1; HTTP returns `422 run rejected: …`), always cleaning up owned working copies.
+
 ## Further Exploration
 
 - [docs/plan.md](../../../docs/plan.md) — architecture decisions and version history

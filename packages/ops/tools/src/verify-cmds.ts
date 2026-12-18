@@ -12,9 +12,8 @@ import { sqliteOrm } from "../../../core/database/src/orm-access";
  * 运行契约：rc 只表达过程——0=跑完出报告（PASS/FAIL 都是有效结论），1=运行错误，2=用法错误。
  */
 import { jcsCanonical } from "./jcs";
-import { updateListIndex } from "./verify-list-index";
-import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { openDatabaseSync } from "../../../verify/core/src/sqlite-bindings";
@@ -36,16 +35,16 @@ import { metaGate, metaRepoRootOf, refuseMeta } from "./meta-gate";
 const lastDbFlag = lastFlagOf;
 import { runMeta } from "../../../verify/core/src/meta";
 import { runProbeMatrix } from "../../../verify/core/src/probe";
-import type { FileScanRecord } from "../../../verify/core/src/engine";
 import { CHECKER_EXAMPLES, EXAMPLES_DERIVED_FROM, NULL_OPS_NOTE } from "../../../verify/core/src/examples.generated";
 import { selfCheck } from "../../../verify/core/src/selfcheck";
 import { SqliteRunner } from "../../../verify/core/src/sqlite-runner";
 import { collectArchive, DEFAULT_ARCHIVE_LIMITS } from "../../../verify/core/src/collect-archive";
-import type { ArchiveWith } from "./archive";
-import { appendRegistry, ARCHIVE_WITH, buildArchive, foldOverall, foldSummary, readArchiveReport, retainSnapshot, unarchivedRuns, verifyArchiveBytes, verifyArchiveFile } from "./archive";
+import { appendRegistry, buildArchive, foldOverall, foldSummary, readArchiveReport, retainSnapshot, unarchivedRuns, verifyArchiveBytes, verifyArchiveFile } from "./archive";
 import { BLOB_LIMIT, blobPath, mimeFor, putBlob, putBlobFromFile } from "./blob-store";
 import { buildPortable, importPortable, portableToText } from "./verify-portable";
-import { attachProducer, loadProducerFile, producerBaseline } from "./verify-provenance";
+import { loadProducerFile } from "./verify-provenance";
+import { archiveRun, archiveWithOf, executeSpecJudgment, snapshotCopy, SnapshotFailure, writeJson, type JudgeSpecResult } from "./verify-judge";
+export { archiveRun, snapshotCopy, writeJson };
 import { binaryKey, readSealedBinary, verifySealSignature } from "./sealed-binary";
 import { attachJobTarget, checkEligibility, GraduationError, graduationPath, jobCommand, patrolEligibility, shellSafePath, writeGraduation } from "./graduate";
 import type { SigningKeyTable } from "../../../verify/core/src/signature";
@@ -178,8 +177,12 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   const getSnapshot = (file: string) => {
     if (!snapshots.has(file)) {
       const snap = snapshotCopy(file);
-      retainSnapshot(p.root, snap);
       snapshots.set(file, snap);
+      try {
+        retainSnapshot(p.root, snap);
+      } catch {
+        // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
+      }
     }
     return snapshots.get(file)!;
   };
@@ -416,18 +419,6 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     const dbFile = byNode[n.id] || n.db || defaultDb;
     if (!dbFile) throw new Error("leaf " + n.id + ": no --db binding (pass --db <path> or --db " + n.id + "=<path>)");
     const snap = getSnapshot(dbFile);
-    const runner = new SqliteRunner(snap.path);
-    let report: VerifyReport;
-    try {
-      report = await runVerify(leafSpec, { runner, mode: "open", engineVersion: env.version });
-    } finally {
-      // #228: release the SQLite handle before any unlink attempt (Windows).
-      try {
-        runner.close();
-      } catch {
-        /* already closed */
-      }
-    }
     // Q8：叶 data_source 投影（kind+id 恒比；声明 sha256 时才比 sha）。
     // 缺陷②（总工席 direct-085b7275）：id = 被验快照身份（snap.source），不是树内
     // 节点坐标——node.id 与 target.id（快照身份）必 mismatch 导致全叶 STALE 沿父链。
@@ -436,14 +427,18 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       id: snap.source || String(n.id),
       sha256: snap.sha256,
     };
-    const withSource = { ...report, data_source: { ...dsProjection, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
-    attachProducer(withSource, producer, producerBaseline(p.reports, String(leafSpec.spec_id), report.verifier.spec_version));
-    withSource.payload_sha256 = payloadHash(withSource);
-    writeJson(join(p.reports, report.run_id + ".json"), withSource);
-    let archived: { archive_sha256: string; path: string } | null = null;
-    if (args.flags["no-archive"] !== true) {
-      archived = archiveRun(p.root, report.run_id, { id: String(leafSpec.spec_id), version: report.verifier.spec_version }, args);
-    }
+    const judged = await executeSpecJudgment({
+      verifyRoot: p.root,
+      reportsDir: p.reports,
+      spec: leafSpec,
+      snapshot: snap,
+      engineVersion: env.version,
+      producer,
+      dataSourceId: dsProjection.id,
+      archive: args.flags["no-archive"] === true ? false : { flags: {}, throwOnError: true },
+    });
+    const { report, persisted: withSource } = judged;
+    const archived: { archive_sha256: string; path: string } | null = judged.archived ?? null;
     // G1/G2 + Q9：引用失配判定（沿父链传播，阻 PASS）——
     // ① target 投影失配（Q8）；② 子 spec_version 相对 tree 冻结版本漂移（Q9 选项 D）。
     // 无 data_source 的叶（file/command）不参与 target 比较（Q8 (b) 仍适用）。
@@ -556,17 +551,6 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
 
 export function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, "utf8")) as T;
-}
-
-export function writeJson(path: string, value: unknown): void {
-  // Atomic write: temp file in the same directory + rename. A killed process
-  // must never leave a half-written frozen record behind — --schedule rewrites
-  // graduations/*.json in place, and a truncated JSON there is unauditable
-  // (issue #3). rename(2) is atomic on the same filesystem on POSIX and Windows.
-  const tmp = `${path}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  renameSync(tmp, path);
-  updateListIndex(path, value);
 }
 
 /** 以文件形态注入 prepare 的候选（agent 的提取/翻译产物）。 */
@@ -706,30 +690,6 @@ export function schemaOf(dbPath: string): { ddl: string[]; fingerprint: string }
   }
 }
 
-/** run 只碰副本（裁定 A）：把快照复制到临时文件，报告记来源 + sha256。 */
-const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-/** 清理过期快照副本（r11 R7）：只删自己目录里超过 7 天的文件。 */
-function pruneSnapshots(dir: string): number {
-  let removed = 0;
-  const now = Date.now();
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    try {
-      if (now - statSync(p).mtimeMs > SNAPSHOT_TTL_MS) {
-        unlinkSync(p);
-        removed++;
-      }
-    } catch {
-      /* 并发删除/占用不影响本次 run */
-    }
-  }
-  // #228 review: the second sweep that used to live here was dead code — the
-  // loop above already removes every TTL-aged entry by its own mtime, sidecars
-  // included; and its existsSync used a relative path (cwd-dependent).
-  return removed;
-}
-
 /**
  * 语义边界行（#27 Q3 / 方案 T6）：人类可读输出首屏必须透出「这份 PASS 在哪一层成立」。
  * 契约 ≤1.2 的报告没有 `semantic_scope` 字段 → 按最保守的 structural 读并标明缺省——
@@ -775,42 +735,6 @@ export async function draftRun(spec: VerifySpec, dbPath: string, submissionDir: 
     try { runner.close(); } catch { /* already closed */ }
     snap.cleanup();
   }
-}
-
-export function snapshotCopy(dbPath: string): { path: string; sha256: string; source: string; cleanup: () => void } {
-  const stat = statSync(dbPath);
-  if (!stat.isFile()) throw new Error(`--db must point to a SQLite file (snapshot copy), not a directory: ${dbPath}`);
-  const dir = join(process.env.TEMP || process.env.TMPDIR || ".", "ygl-verify-snapshots");
-  mkdirSync(dir, { recursive: true });
-  pruneSnapshots(dir);
-  // #228 review: the old `${basename}.${Date.now()}.sqlite` name collides when two
-  // processes copy the same db within one millisecond — harmless before cleanup
-  // existed (identical bytes), but with cleanup a colliding run deletes the copy
-  // another run is still using. pid + random suffix makes names unique.
-  const target = join(dir, `${basename(dbPath)}.${Date.now()}.${process.pid}.${randomBytes(4).toString("hex")}.sqlite`);
-  copyFileSync(dbPath, target);
-  // #228: the working copy is single-run scratch. Callers remove it when the
-  // run is over (PASS/FAIL/ERROR/throw); the 7-day pruneSnapshots above stays
-  // as the backstop for runs that crash or are killed. The content-addressed
-  // retainSnapshot copy under $YGL_HOME/verify/snapshots/ is NOT touched.
-  // A WAL-mode source (journal_mode is a persistent file-header property and
-  // travels with the copy) makes every connection — including SqliteRunner's
-  // readOnly one — create -shm/-wal sidecars next to the copy, and a readonly
-  // closer never checkpoints them away. Remove the trio, not just the file.
-  const cleanup = (): void => {
-    for (const p of [target, `${target}-shm`, `${target}-wal`, `${target}-journal`]) {
-      try {
-        unlinkSync(p);
-      } catch {
-        /* absent or locked: a crashed run leaves it to the 7-day backstop */
-      }
-    }
-    // #228 review: the directory intentionally stays. A concurrent snapshotCopy
-    // may sit between its mkdirSync and copyFileSync; rmdir-ing the empty dir
-    // there ENOENTs its copy (8-proc x 400 measured: 554/3200 errors). The
-    // tmpdir guard tolerates the empty dir; files are the leftover contract.
-  };
-  return { path: target, sha256: `sha256:${sha256(readFileSync(target))}`, source: basename(dbPath), cleanup };
 }
 
 export function specDir(env: Env, specId: string): string {
@@ -959,8 +883,6 @@ async function selfCheckCase(env: Env, root: string, args: any): Promise<number>
 
 /** 每个动作认识的旗标。--json/--no-color 等全局旗标在 GLOBAL_FLAGS 里（bin 层解析）。 */
 const GLOBAL_FLAGS = new Set(["json", "color", "no-color", "quiet", "home", "db", "project", "p", "verbose", "global", "force"]);
-/** `verify run` target could not be snapshotted — reported as rc 1, not a crash. */
-class SnapshotFailure extends Error {}
 
 const ACTION_FLAGS: Record<string, string[]> = {
   submit: ["title", "text", "attach", "meta-repo", "require-meta", "no-meta", "clause-pattern"],
@@ -1727,67 +1649,12 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const specBytes = readFileSync(specFile);
       const spec = JSON.parse(specBytes.toString("utf8")) as VerifySpec;
       const submission = args.flags.submission ? String(args.flags.submission) : undefined;
-      const openTarget = () => {
-        let snap: { path: string; sha256: string; source: string; cleanup: () => void };
-        try {
-          snap = snapshotCopy(dbPath);
-        } catch (e: any) {
-          throw new SnapshotFailure(`cannot snapshot --db: ${e?.message || e}`);
-        }
-        try {
-          retainSnapshot(p.root, snap);
-        } catch {
-          // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
-        }
-        // #327: opening the working copy can itself throw (e.g. a path SQLite cannot
-        // open). Clean the copy up on that path too — a throw here used to skip
-        // finishRun entirely and leave the copy for the tmpdir guard to report.
-        let runner: SqliteRunner;
-        try {
-          runner = new SqliteRunner(snap.path);
-        } catch (e) {
-          snap.cleanup();
-          throw e;
-        }
-        // #228: close the handle first (Windows), then drop the working copy — on
-        // every outcome including the throw path.
-        const finishRun = (): void => {
-          try {
-            runner.close();
-          } catch {
-            /* already closed */
-          }
-          snap.cleanup();
-        };
-        return { snap, runner, finishRun };
-      };
-      const fileScans: FileScanRecord[] = [];
-      /** Run the checks and write the report into `reportDir`. */
-      const judge = async ({ snap, runner }: ReturnType<typeof openTarget>, reportDir: string, betweenChecks?: () => Promise<void>) => {
-        const report = await runVerify(spec, { runner, submissionDir: submission, mode: "open", engineVersion: env.version, onFileScan: (r) => fileScans.push(r), betweenChecks });
-        const withSource = { ...report, data_source: { kind: "sqlite-snapshot", sha256: snap.sha256, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
-        attachProducer(withSource, producer, producerBaseline(p.reports, String(spec.spec_id), report.verifier.spec_version));
-        withSource.payload_sha256 = payloadHash(withSource);
-        mkdirSync(reportDir, { recursive: true });
-        const file = join(reportDir, `${report.run_id}.json`);
-        writeJson(file, withSource);
-        // #28: file-scan provenance (paths + per-file sha256). This is not
-        // report evidence (contract 1.2 frozen); it rides as a workspace
-        // sidecar and enters the archive as an item.
-        let scanFile: string | undefined;
-        if (fileScans.length) {
-          mkdirSync(join(p.root, "submission-scans"), { recursive: true });
-          scanFile = join(p.root, "submission-scans", `${report.run_id}.json`);
-          writeJson(scanFile, { run_id: report.run_id, spec_id: report.spec_id, dir: submission, scans: fileScans });
-        }
-        const extra = {
-          ...(withSource.data_source?.provenance ? { data_source: withSource.data_source } : {}),
-          submission_scan: scanFile
-            ? { path: scanFile, files: fileScans.reduce((n, x) => n + x.matched.length, 0), dir: submission }
-            : undefined,
-        };
-        return { report, withSource, file, scanFile, extra };
-      };
+      const runExtraOf = (judged: JudgeSpecResult) => ({
+        ...(judged.persisted.data_source?.provenance ? { data_source: judged.persisted.data_source } : {}),
+        submission_scan: judged.scanFile
+          ? { path: judged.scanFile, files: judged.fileScans.reduce((n, x) => n + x.matched.length, 0), dir: submission }
+          : undefined,
+      });
       const printVerdicts = (report: VerifyReport, provenance?: NonNullable<VerifyReport["data_source"]>["provenance"]): void => {
         out(ctx, `  ${report.overall === "PASS" ? paint(C.green, "PASS", ctx.color) : report.overall === "FAIL" ? paint(C.red, "FAIL", ctx.color) : paint(C.yellow, report.overall, ctx.color)}  ${report.run_id}`);
         out(ctx, paint(C.dim, `  ${scopeLine(report)}`, ctx.color));
@@ -1809,39 +1676,38 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           verifyRoot: p.root,
           specSha: sha256(specBytes),
           execute: async (dir, keepAlive) => {
-            const target = openTarget();
-            try {
-              const { withSource, file, extra } = await judge(target, dir, keepAlive);
-              return { report: withSource, file, extra };
-            } finally {
-              target.finishRun();
-            }
+            const judged = await executeSpecJudgment({
+              verifyRoot: p.root,
+              reportsDir: p.reports,
+              reportDir: dir,
+              spec,
+              dbPath,
+              engineVersion: env.version,
+              submissionDir: submission,
+              betweenChecks: keepAlive,
+              producer,
+              archive: false,
+            });
+            return { report: judged.persisted, file: judged.reportPath, extra: runExtraOf(judged) };
           },
           archive: args.flags["no-archive"] === true ? null : archiveOf,
           printVerdicts: (report) => printVerdicts(report, report.data_source?.provenance),
         });
       }
 
-      let target: ReturnType<typeof openTarget>;
-      try {
-        target = openTarget();
-      } catch (e) {
-        if (!(e instanceof SnapshotFailure)) throw e;
-        bad(ctx, e.message);
-        return 1;
-      }
-      const { finishRun } = target;
-      return judge(target, p.reports)
-        .then(({ report, withSource, file, scanFile, extra }): number => {
-          let archived: ReturnType<typeof archiveRun> | undefined;
-          let archiveError = "";
-          if (args.flags["no-archive"] !== true) {
-            try {
-              archived = archiveOf(report);
-            } catch (e: any) {
-              archiveError = e?.message || String(e);
-            }
-          }
+      return executeSpecJudgment({
+        verifyRoot: p.root,
+        reportsDir: p.reports,
+        spec,
+        dbPath,
+        engineVersion: env.version,
+        submissionDir: submission,
+        producer,
+        archive: args.flags["no-archive"] === true ? false : { flags: args.flags, throwOnError: false },
+      })
+        .then((judged): number => {
+          const { report, persisted: withSource, reportPath: file, scanFile, fileScans, archived, archiveError } = judged;
+          const extra = runExtraOf(judged);
           if (ctx.json) {
             emitJson(ctx, {
               run_id: report.run_id,
@@ -1865,11 +1731,13 @@ export function run(env: Env, action: string, rest: string[], args: any): number
             else if (archiveError) out(ctx, paint(C.red, `  ✗ archive failed: ${archiveError}`, ctx.color));
             else out(ctx, paint(C.dim, "  archive: skipped (--no-archive)", ctx.color));
           }
-          finishRun(); // #228: closed + removed on the success path too
           return archiveError ? 1 : 0; // rc 只表达过程：FAIL 是有效结论；归档失败是过程错误
         })
         .catch((e: any): number => {
-          finishRun(); // #228: and on the error/throw path
+          if (e instanceof SnapshotFailure) {
+            bad(ctx, e.message);
+            return 1;
+          }
           bad(ctx, `run failed: ${e?.message || e}`);
           return 1;
         });
@@ -2786,45 +2654,6 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       return 0;
     }
   }
-}
-
-function archiveWithOf(raw: unknown): ArchiveWith[] {
-  if (raw === undefined || raw === null || raw === true) return ["materials"];
-  const parts = String(raw)
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-  const out: ArchiveWith[] = [];
-  for (const part of parts) {
-    if (part === "all") {
-      out.push(...ARCHIVE_WITH);
-      continue;
-    }
-    if (!ARCHIVE_WITH.includes(part as ArchiveWith)) throw new Error(`unknown --with kind: ${part} (allowed: ${ARCHIVE_WITH.join("|")}|all)`);
-    out.push(part as ArchiveWith);
-  }
-  return out.length ? out : ["materials"];
-}
-
-/** 默认归档；`--no-archive` 关闭。归档失败不回滚报告，只把 rc 置 1（过程错误）。 */
-export function archiveRun(
-  root: string,
-  reportRunId: string,
-  spec: { id: string; version: number },
-  flags: Record<string, unknown>,
-): { path: string; filename: string; archive_id: string; archive_sha256: string; zip_sha256: string } {
-  const withKinds = archiveWithOf(flags.with);
-  const built = buildArchive({ verifyRoot: root, runId: reportRunId, with: withKinds, out: flags.out ? String(flags.out) : undefined });
-  appendRegistry(root, reportRunId, spec, {
-    archive_id: built.manifest.archive_id,
-    archive_sha256: built.manifest.archive_sha256,
-    zip_sha256: built.zip_sha256,
-    filename: built.filename,
-    path: built.path,
-    created: built.manifest.created,
-    with: built.manifest.with,
-  });
-  return { path: built.path, filename: built.filename, archive_id: built.manifest.archive_id, archive_sha256: built.manifest.archive_sha256, zip_sha256: built.zip_sha256 };
 }
 
 function mimeOf(path: string): string {
