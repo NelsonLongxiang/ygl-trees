@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
 import { neutralCwd } from "../../../../tests/support/verification-fixtures";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -344,5 +344,207 @@ describe("A1 tree run (runtime first cut)", () => {
     });
     expect(conflict.rc).toBe(2);
     expect(conflict.raw + conflict.out).toMatch(/both aggregate and op given/);
+  });
+});
+
+// #518 第 0 步「树运行预检」：缺 spec / 缺绑定是冻结/用法面（契约 v1.2 §4 rc2），
+// 必须在任何叶执行前查完；此前缺绑定的叶要到轮到它才抛错（rc1），前面的叶
+// 已执行、写报告并归档——半截写入。
+//
+// 自带夹具的独立组：HOME 在 beforeAll 里赋值，所有路径都在用例体内求值——
+// describe 回调体先于 beforeAll 运行，在那里 join(HOME, …) 会解析到 "" 并把
+// 文件写进仓库根目录。单独 `-t` 过滤运行本组也自洽，变异验证才有意义。
+describe.skipIf(!HAS_BIN)("verify tree run precheck (#518 S2)", () => {
+  /** A leaf spec that runs: exists id=1 → PASS, exists id=2 → FAIL. */
+  const writeRunnableSpec = (sid: string, sql: string, created: string, asOf: string) => {
+    mkdirSync(join(HOME, "verify", "materials", "mat_" + sid), { recursive: true });
+    writeFileSync(join(HOME, "verify", "materials", "mat_" + sid, "material.txt"), "fixture " + sid);
+    writeFileSync(
+      join(HOME, "verify", "materials", "mat_" + sid, "material.json"),
+      JSON.stringify({ material_id: "mat_" + sid, title: sid, created, text_sha256: "", text_path: "material.txt", files: [] })
+    );
+    mkdirSync(join(HOME, "verify", "specs", sid), { recursive: true });
+    writeFileSync(join(HOME, "verify", "specs", sid, "prepare.json"), JSON.stringify({ material_id: "mat_" + sid }));
+    writeFileSync(
+      join(HOME, "verify", "specs", sid, "spec.json"),
+      JSON.stringify({
+        contract_version: "1.2", spec_id: sid, spec_version: 1, title: sid, domain: "general",
+        created, runtime_min: "", verifier: { engine_version: "0.114.18", corpus_version: "1.2" },
+        as_of: { kind: "snapshot", value: asOf }, attachments: [], sealed: { review: false },
+        vu: [{ id: "V1", role: "assert", title: sid, severity: "S3", source_clause: "x",
+          expected_from: { quote: "x", locator: "m:1" },
+          checker: { type: "exists", sql, expect: true } }],
+      })
+    );
+  };
+  /** A leaf spec that only needs to exist (so prepare accepts the reference). */
+  const writeStubSpec = (sid: string) => {
+    mkdirSync(join(HOME, "verify", "specs", sid), { recursive: true });
+    writeFileSync(join(HOME, "verify", "specs", sid, "spec.json"), JSON.stringify({ spec_id: sid, verifier: { spec_version: 1 } }));
+  };
+
+  beforeAll(() => {
+    HOME = mkdtempSync(join(tmpdir(), "ygl-tree-precheck-"));
+    WORK = mkdtempSync(join(tmpdir(), "ygl-tree-precheck-files-"));
+    expect(run(["db", "init"]).rc).toBe(0);
+    expect(run(["project", "new", "p"]).rc).toBe(0);
+    writeRunnableSpec("spec_a", "select 1 from t where id=1", "2026-10-22T00:00:00.000Z", "2026-10-19T00:00:00.000Z");
+    writeRunnableSpec("spec_b", "select 1 from t where id=2", "2026-10-22T00:00:00.000Z", "2026-10-19T00:00:00.000Z");
+    writeStubSpec("spec_gone");
+    const db = new DatabaseSync(join(HOME, "precheck.db"));
+    db.exec("CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(1);");
+    db.close();
+  });
+  afterAll(() => {
+    rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  /** Everything a tree run may leave behind, counted. */
+  const footprint = () => {
+    const count = (dir: string) => (existsSync(dir) ? readdirSync(dir).length : 0);
+    const ev = new DatabaseSync(join(HOME, "ygl-trees.db"));
+    let treeEvents: number;
+    try {
+      treeEvents = Number((ev.prepare("SELECT COUNT(*) c FROM events WHERE kind='verify.tree.run'").get() as any).c);
+    } finally { ev.close(); }
+    return {
+      reports: count(join(HOME, "verify", "reports")),
+      archives: count(join(HOME, "verify", "archives")),
+      specs: count(join(HOME, "verify", "specs")),
+      snapshots: count(join(HOME, "verify", "snapshots")),
+      treeReports: count(join(HOME, "verify", "tree-reports")),
+      treeEvents,
+    };
+  };
+  const snap = () => join(HOME, "precheck.db");
+  const twoLeaf = { tree_spec_version: 1, root: "root", nodes: [group("root", ["a", "b"]), leaf("a", "spec_a"), leaf("b", "spec_b")] };
+
+  it("positive: a fully bound tree still runs and writes its report", () => {
+    const prep = submitTree(twoLeaf);
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", snap()]);
+    expect(r.rc, r.out + r.err).toBe(0);
+    // spec_b (id=2 absent) fails on this snapshot: both leaves really ran.
+    expect(r.j.verdict).toBe("FAIL");
+    expect(r.j.nodes.filter((n: any) => n.kind === "leaf").map((n: any) => n.node_id).sort()).toEqual(["a", "b"]);
+    expect(r.j.nodes.filter((n: any) => n.kind === "leaf").every((n: any) => n.report_id)).toBe(true);
+    expect(existsSync(r.j.report_path)).toBe(true);
+  });
+
+  it("negative: no binding at all → rc2 before any leaf ran, nothing written", () => {
+    const prep = submitTree(twoLeaf);
+    const afterPrepare = footprint(); // prepare writes its own material/tree files; the run must add nothing
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id]);
+    expect(r.rc, r.out + r.err).toBe(2);
+    expect(String(r.j.error)).toMatch(/precheck failed, nothing was run or written/);
+    expect(String(r.j.error)).toMatch(/no --db binding for leaf a, b/);
+    expect(footprint()).toEqual(afterPrepare);
+  });
+
+  it("negative: one leaf unbound → rc2, the bound sibling did not run (no half-written run)", () => {
+    const prep = submitTree(twoLeaf);
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    const before = footprint();
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", "a=" + snap()]);
+    expect(r.rc, r.out + r.err).toBe(2);
+    expect(String(r.j.error)).toMatch(/no --db binding for leaf b/);
+    expect(String(r.j.error)).not.toMatch(/no --db binding for leaf a\b/);
+    expect(footprint()).toEqual(before);
+    // Rollback is structural: nothing to undo because nothing started. Binding the
+    // remaining leaf afterwards runs both, proving nothing was consumed or reserved.
+    const ok = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", snap()]);
+    expect(ok.rc, ok.out + ok.err).toBe(0);
+    expect(ok.j.nodes.filter((n: any) => n.kind === "leaf").map((n: any) => n.node_id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("negative: leaf spec removed after prepare → rc2, nothing written", () => {
+    const prep = submitTree({ ...twoLeaf, nodes: [group("root", ["a", "gone"]), leaf("a", "spec_a"), leaf("gone", "spec_gone")] });
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0); // spec_gone exists at prepare time
+    rmSync(join(HOME, "verify", "specs", "spec_gone"), { recursive: true, force: true });
+    const before = footprint(); // taken after the removal, so it measures what the run writes
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", snap()]);
+    expect(r.rc, r.out + r.err).toBe(2);
+    expect(String(r.j.error)).toMatch(/spec not found for leaf gone \(spec_gone\)/);
+    expect(String(r.j.error)).not.toMatch(/no --db binding/);
+    expect(footprint()).toEqual(before);
+  });
+
+  it.each(["missing", "directory"] as const)("negative: second leaf bound to a %s path → rc2, nothing written", (kind) => {
+    const prep = submitTree(twoLeaf);
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    const invalid = kind === "missing" ? join(WORK, "no-such.sqlite") : WORK;
+    expect(existsSync(invalid)).toBe(kind === "directory");
+    const before = footprint();
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", "a=" + snap(), "--db", "b=" + invalid]);
+    expect(r.rc, r.out + r.err).toBe(2);
+    expect(String(r.j.error)).toContain("db binding must point to an existing file for leaf b");
+    expect(String(r.j.error)).toContain(invalid);
+    expect(footprint()).toEqual(before);
+  });
+
+  it("negative: reports both missing spec files", () => {
+    const ids = ["spec_missing_a", "spec_missing_b"];
+    for (const sid of ids) writeStubSpec(sid);
+    const prep = submitTree({ ...twoLeaf, nodes: [group("root", ["a", "b"]), leaf("a", ids[0]), leaf("b", ids[1])] });
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    for (const sid of ids) rmSync(join(HOME, "verify", "specs", sid, "spec.json"));
+    const before = footprint();
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", snap()]);
+    expect(r.rc, r.out + r.err).toBe(2);
+    expect(String(r.j.error)).toContain("a (spec_missing_a)");
+    expect(String(r.j.error)).toContain("b (spec_missing_b)");
+    expect(footprint()).toEqual(before);
+  });
+
+  it("negative: one message names every missing leaf", () => {
+    const sid = "spec_gone2";
+    writeStubSpec(sid);
+    const prep = submitTree({
+      ...twoLeaf,
+      nodes: [group("root", ["a", "b", "gone"]), leaf("a", "spec_a"), leaf("b", "spec_b"), leaf("gone", sid)],
+    });
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    rmSync(join(HOME, "verify", "specs", sid), { recursive: true, force: true });
+    const r = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", "a=" + snap()]);
+    expect(r.rc, r.out + r.err).toBe(2);
+    expect(String(r.j.error)).toMatch(new RegExp("spec not found for leaf gone \\(" + sid + "\\)"));
+    expect(String(r.j.error)).toMatch(/no --db binding for leaf b/);
+    expect(String(r.j.error)).not.toMatch(/no --db binding for leaf a\b/);
+  });
+
+  it("a leaf's frozen db binding satisfies the precheck, and a pinned leaf needs none", () => {
+    // db bound in the tree spec (contract v1.1 V21): no --db flag is needed for b.
+    const prep = submitTree({
+      ...twoLeaf,
+      nodes: [group("root", ["a", "b"]), leaf("a", "spec_a"), { ...leaf("b", "spec_b"), db: snap() }],
+    });
+    expect(prep.rc, JSON.stringify(prep.j) + prep.err).toBe(0);
+    const first = run(["verify", "tree", "run", prep.j.tree_spec_id, "--db", "a=" + snap()]);
+    expect(first.rc, first.out + first.err).toBe(0);
+    // pinned: leaf a reads its archive from the run above, so only b needs a db
+    // and a needs neither a spec file nor a binding.
+    const leafA = first.j.nodes.find((x: any) => x.node_id === "a");
+    // Q12-B: a pinned archive must predate the next round's start. Stamps have
+    // millisecond resolution; audit.generated_at is written after every archive
+    // of this round, so waiting past it makes the ordering deterministic instead
+    // of relying on process start-up being slow enough.
+    const generatedMs = Date.parse(first.j.audit.generated_at);
+    if (Number.isFinite(generatedMs)) {
+      const wait = generatedMs + 2 - Date.now();
+      if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+    const pinnedTree = { ...twoLeaf, pinned: { a: leafA.archive_sha256 } };
+    const pinnedPrep = submitTree(pinnedTree);
+    expect(pinnedPrep.rc, JSON.stringify(pinnedPrep.j) + pinnedPrep.err).toBe(0);
+    // No spec file for a: it is pinned, so the precheck must not demand it.
+    rmSync(join(HOME, "verify", "specs", "spec_a"), { recursive: true, force: true });
+    const pinnedRun = run(["verify", "tree", "run", pinnedPrep.j.tree_spec_id, "--db", "b=" + snap()]);
+    expect(pinnedRun.rc, pinnedRun.out + pinnedRun.err).toBe(0);
+    expect(pinnedRun.j.nodes.find((x: any) => x.node_id === "a").pinned).toBe(true);
+    expect(pinnedRun.j.nodes.find((x: any) => x.node_id === "b").verdict).toBe("FAIL");
+    // Restore the runnable spec so the home is whole for any later inspection.
+    writeRunnableSpec("spec_a", "select 1 from t where id=1", "2026-10-22T00:00:00.000Z", "2026-10-19T00:00:00.000Z");
   });
 });
