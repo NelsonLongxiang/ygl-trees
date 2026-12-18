@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describeContract, READ_ACTIONS, SCHEMAS, schemaFor } from "../src/sdk/contract";
+import { describeContract, READ_ACTIONS, READ_ENTRIES, SCHEMAS, schemaFor } from "../src/sdk/contract";
 
 const ROOT = resolve(__dirname, "../../../..");
 const BIN = join(ROOT, "dist/bundle/bin.cjs");
@@ -29,6 +29,12 @@ function validate(schema: any, value: unknown, root: any = schema, path = "$", e
   if (schema.$ref) {
     const name = schema.$ref.replace("#/$defs/", "");
     return validate(root.$defs[name], value, root, path, errors);
+  }
+  if (schema.anyOf) {
+    // Satisfied when at least one branch reports no error at all (2020-12 anyOf).
+    const ok = (schema.anyOf as any[]).some((branch) => validate(branch, value, root, path, []).length === 0);
+    if (!ok) errors.push(`${path}: does not match any allowed variant`);
+    return errors;
   }
   if (schema.enum && !schema.enum.some((e: unknown) => JSON.stringify(e) === JSON.stringify(value))) {
     errors.push(`${path}: expected one of ${JSON.stringify(schema.enum)}, got ${JSON.stringify(value)}`);
@@ -72,6 +78,8 @@ const GOLDEN: Array<[string, string]> = [
   ["rel.list", "rel.list"],
   ["rel.list", "rel.list.empty"],
   ["rel.list", "rel.list.all"],
+  ["rel.list", "rel.list.mixed"],
+  ["rel.list", "rel.list.mixed-dst"],
 ];
 
 describe("ygl-public/1.0 contract manifest", () => {
@@ -115,11 +123,13 @@ describe("ygl-public/1.0 contract manifest", () => {
     }
   });
 
-  it("scopes rel.list to the four precise native reference types and no project", () => {
+  it("scopes rel.list requests to the four precise native reference types and no project", () => {
     const req: any = schemaFor("rel.list", "request");
     expect(Object.keys(req.properties).sort()).toEqual(["dst", "rel", "src"]);
-    expect(req.required).toEqual([]);
+    // Neither endpoint is individually required, but one of them always is (ADR D2).
     expect(req.properties.src.pattern).toBe("^(source|evidence|claim|artifact):.+$");
+    expect(req.properties.dst.pattern).toBe("^(source|evidence|claim|artifact):.+$");
+    expect(req.additionalProperties).toBe(false);
   });
 
   it("reports write and receipt slots as not_supported, never as available", () => {
@@ -130,6 +140,16 @@ describe("ygl-public/1.0 contract manifest", () => {
     expect(byId["artifact.publish"].cli).toBeUndefined();
     for (const a of d.actions.filter((x: any) => x.stability === "experimental")) expect(a.entries).toContain("cli");
     expect(d.contract_id).toBe("ygl-public/1.0");
+  });
+
+  it("advertises only entries that exist in this package", () => {
+    // The typed client arrives in slice B; until then `client` is a plan, not an entry.
+    const d = describeContract("0.0.0-test") as any;
+    for (const a of d.actions) {
+      expect(Array.isArray(a.entries)).toBe(true);
+      for (const e of a.entries) expect(["cli", "client", "managed-plugin"]).toContain(e);
+    }
+    for (const a of d.actions.filter((x: any) => x.stability === "experimental")) expect(a.entries).toEqual(["cli"]);
   });
 });
 
@@ -153,10 +173,22 @@ describe("ygl-public/1.0 schemas accept the real CLI output", () => {
 
   it("rejects unknown request members and a rel ref outside the four native types", () => {
     const rel = schemaFor("rel.list", "request");
+    // One endpoint is enough; both are fine.
     expect(validate(rel, { src: "claim:abc" })).toEqual([]);
+    expect(validate(rel, { dst: "artifact:a1" })).toEqual([]);
+    expect(validate(rel, { src: "claim:abc", dst: "evidence:e1", rel: "supports" })).toEqual([]);
+    // An empty request, and one that carries only the relation type, narrow nothing (ADR D2).
+    expect(validate(rel, {})).not.toEqual([]);
+    expect(validate(rel, { rel: "supports" })).not.toEqual([]);
     expect(validate(rel, { src: "node:tree/key" })).not.toEqual([]);
     expect(validate(rel, { src: "project:alpha" })).not.toEqual([]);
     expect(validate(rel, { project: "alpha" })).not.toEqual([]);
+    // A row's other endpoint is whatever the workspace records; the response does not narrow it.
+    const res = schemaFor("rel.list", "response");
+    for (const endpoint of ["task:t1", "node:n1", "kb:k1", "query:q1", "skill:s1", "claim:c1"])
+      expect(validate(res, [{ src: "claim:c1", dst: endpoint, rel: "r", src_display: "c", dst_display: "d" }])).toEqual([]);
+    expect(validate(res, [{ src: "claim:c1", dst: "no-type-here", rel: "r", src_display: "c", dst_display: "d" }])).not.toEqual([]);
+    expect(validate(res, [{ src: "claim:c1", dst: "task:t1", rel: "r", src_display: "c" }])).not.toEqual([]);
     const show = schemaFor("produce.show", "request");
     expect(validate(show, { project: "alpha", artifact_id: "a1" })).toEqual([]);
     expect(validate(show, { project: "alpha" })).not.toEqual([]);
@@ -227,7 +259,7 @@ describe.skipIf(!HAS_BIN)("sdk describe (shipped bundle)", () => {
     expect(d.actions.map((a: any) => a.id)).toEqual([...READ_ACTIONS.map((a) => a.id), "request.receipt.show", "artifact.publish", "sdk.describe"]);
     for (const a of READ_ACTIONS) {
       const row = d.actions.find((x: any) => x.id === a.id);
-      expect(row).toMatchObject({ stability: "experimental", entries: ["cli", "client"], backends: [...a.backends], cli: [...a.cli], exit_codes: a.exitCodes });
+      expect(row).toMatchObject({ stability: "experimental", entries: [...READ_ENTRIES], backends: [...a.backends], cli: [...a.cli], exit_codes: a.exitCodes });
     }
   });
 

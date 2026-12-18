@@ -33,6 +33,8 @@ All three are produced from one manifest
 (`packages/ops/tools/src/sdk/contract.ts`). The CLI mapping of each action
 documents what a later typed client would spawn; it does not change the CLI,
 and the CLI does not validate its own output against these schemas.
+In this release every action's `entries` is `["cli"]`. The typed client is
+planned (slice B) and is listed as an entry only once it exists.
 
 ## TypeScript consumers
 
@@ -53,7 +55,14 @@ compiles without loading the module at runtime.
 | `research.claim.show` | `research claim show` | `project`, `claim_id` | claim + `evidence[]`, optional `superseded_by` |
 | `produce.show` | `produce show` | `project`, `artifact_id` | artifact with native version and content |
 | `task.list` | `task list` | `project`, optional `status`, `owner` | `TaskView[]` |
-| `rel.list` | `rel list` | optional `src`, `dst`, `rel` | `RelationView[]` |
+| `rel.list` | `rel list` | `src` or `dst` (at least one), optional `rel` | `RelationView[]` |
+
+For `rel.list` the request and the response are narrowed differently, on
+purpose. A filter (`src`, `dst`) accepts only the four precise references
+`source`, `evidence`, `claim` and `artifact`. A returned row is an existing
+relation, so its other endpoint can be of any type the workspace records
+(`task`, `node`, `kb`, `query`, `skill`, …); the client neither narrows nor
+rewrites it.
 
 `request.receipt.show` and `artifact.publish` are listed with
 `stability: "not_supported"`. Their slots are reserved; nothing is wired, and
@@ -78,7 +87,8 @@ this package must not be read as offering them (slices C and D of #289).
 - `project` names a scope. It is not an authorization check.
 - `rel.list` queries the whole workspace relation table, not one project, and
   returns at most the 200 newest rows. An empty result does not prove that no
-  further match exists.
+  further match exists. The contract rejects a request with neither `src` nor
+  `dst`; the bare CLI `rel list` without filters still lists the whole window.
 - `sdk.describe` states what the package contains. It says nothing about a
   workspace's state, backend availability, migrations or permissions.
 - These are `experimental`. The typed client, the write/receipt actions and

@@ -24,6 +24,8 @@ optional member, a different default); never edit a file to make a schema pass.
 | `rel.list.json` | two relations from one `claim:` source, newest first |
 | `rel.list.empty.json` | `[]` when the source has no relation |
 | `rel.list.all.json` | unfiltered workspace scope |
+| `rel.list.mixed.json` | a `claim:` filter whose rows carry `task:` and `node:` endpoints (the other endpoint is not narrowed) |
+| `rel.list.mixed-dst.json` | `[]` for a `--dst` filter that matches nothing |
 
 Id values are stable per capture; schemas do not constrain them beyond
 non-empty strings.

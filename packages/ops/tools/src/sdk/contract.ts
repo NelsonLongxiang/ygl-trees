@@ -38,6 +38,15 @@ const ID = nonEmpty();
 const SCOPE_NAME = nonEmpty();
 /** First-slice relation endpoints: precise native ids only, never a tree node or a project. */
 const NATIVE_REF = str({ pattern: "^(source|evidence|claim|artifact):.+$" });
+/**
+ * An endpoint as the relation table stores it. The four first-slice types are
+ * the only ones a REQUEST may name; a RELATION ROW may carry any type the
+ * native writers record (task, node, kb, query, skill …), so the response
+ * constrains the `<type>:<id>` shape and does not enumerate the types. A
+ * filter on one endpoint returns whatever the other endpoint is (review of
+ * #535, blocking finding 2).
+ */
+const RELATION_ENDPOINT = str({ pattern: "^[a-z][a-z0-9_]*:[^\\s]+$" });
 const TASK_STATUS = { enum: ["todo", "doing", "done", "cancelled"] };
 
 /** Row shapes, frozen from the CLI handlers at master a36a2d26 and their golden JSON. */
@@ -70,7 +79,7 @@ const DEFS = {
     status_at_source: { enum: ["status_at", "created"] }, done_at: str(), cancel_reason: str(), created: str(),
   }, ["id", "title", "status", "owner", "status_at", "status_at_source", "done_at", "cancel_reason", "created"]),
   Relation: obj({
-    src: NATIVE_REF, dst: NATIVE_REF, rel: str(), src_display: str(), dst_display: str(),
+    src: RELATION_ENDPOINT, dst: RELATION_ENDPOINT, rel: str(), src_display: str(), dst_display: str(),
   }, ["src", "dst", "rel", "src_display", "dst_display"]),
 };
 
@@ -160,14 +169,31 @@ export const READ_ACTIONS: readonly ReadAction[] = [
   {
     id: "rel.list", version: "1.0", summary: "Relations as typed native references, newest first.",
     cli: ["rel", "list"],
-    request: obj({ src: NATIVE_REF, dst: NATIVE_REF, rel: str() }, [], true),
+    request: {
+      ...obj({ src: NATIVE_REF, dst: NATIVE_REF, rel: str() }, [], true),
+      anyOf: [
+        { required: ["src"] },
+        { required: ["dst"] },
+        { required: ["src", "dst"] },
+      ],
+    },
     response: arr(ref("Relation")),
-    scope: "src and dst accept only source, evidence, claim and artifact native references. The query covers the whole workspace relation table, not one project; this action has no project argument and grants none.",
+    scope: "At least one of src and dst must be present; rel alone is not a request. As a filter, src and dst accept only source, evidence, claim and artifact native references. Returned rows are existing relations, so their other endpoint may be of any type the workspace records (task, node, kb, query, skill …); the response does not narrow or rewrite them. The query covers the whole workspace relation table, not one project; this action has no project argument and grants none.",
     backends: ["sqlite", "postgres"],
     exitCodes: { "0": "listed, possibly empty", "1": "a referenced native object was not found", "2": "usage error (malformed or unsupported reference type)" },
-    notes: ["At most the 200 newest relations are returned. An empty list never proves that no further matching relation exists."],
+    notes: [
+      "At most the 200 newest relations are returned. An empty list never proves that no further matching relation exists.",
+      "An empty object and a request carrying only rel are rejected by this contract (schema), while the bare CLI `rel list` without filters keeps listing the whole window.",
+    ],
   },
 ];
+
+/**
+ * Entries a caller can reach today. `client` (the typed read client) joins in
+ * slice B, with its own tests; listing it here before it exists would tell a
+ * consumer that an entry is available when it is not (review of #535).
+ */
+export const READ_ENTRIES: readonly Entry[] = ["cli"];
 
 /** Actions whose public slot is reserved but not wired in this release. */
 export const RESERVED_ACTIONS: readonly { readonly id: string; readonly version: string; readonly summary: string; readonly stability: "not_supported"; readonly entries: readonly Entry[]; readonly backends: readonly Backend[]; readonly reason: string }[] = [
@@ -223,11 +249,11 @@ export function describeContract(packageVersion: string): Record<string, unknown
     actions: [
       ...READ_ACTIONS.map((a) => ({
         id: a.id, version: a.version, summary: a.summary, stability: "experimental",
-        entries: ["cli", "client"], backends: a.backends, cli: a.cli, exit_codes: a.exitCodes, scope: a.scope, notes: a.notes,
+        entries: READ_ENTRIES, backends: a.backends, cli: a.cli, exit_codes: a.exitCodes, scope: a.scope, notes: a.notes,
         schemas: { request: schemaId(a.id, "request"), response: schemaId(a.id, "response") },
       })),
       ...RESERVED_ACTIONS,
-      { id: "sdk.describe", version: "1.0", summary: "This static contract description.", stability: "experimental", entries: ["cli", "client"], backends: ["sqlite", "postgres"], cli: ["sdk", "describe"] },
+      { id: "sdk.describe", version: "1.0", summary: "This static contract description.", stability: "experimental", entries: READ_ENTRIES, backends: ["sqlite", "postgres"], cli: ["sdk", "describe"] },
     ],
     capability: "Static description of this package. It does not report workspace state, backend availability, schema migrations or authorization; the service checks those at call time.",
     error_categories: ["usage", "not_found", "unsupported", "version_conflict", "intent_conflict", "runtime_error", "protocol_invalid"],
