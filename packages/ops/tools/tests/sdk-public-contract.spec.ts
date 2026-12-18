@@ -13,7 +13,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describeContract, READ_ACTIONS, READ_ENTRIES, SCHEMAS, schemaFor } from "../src/sdk/contract";
 
@@ -145,14 +145,15 @@ describe("ygl-public/1.0 contract manifest", () => {
     expect(d.contract_id).toBe("ygl-public/1.0");
   });
 
-  it("advertises only entries that exist in this package", () => {
-    // The typed client arrives in slice B; until then `client` is a plan, not an entry.
+  it("advertises exactly the entries that exist in this package", () => {
+    // The typed client exists as of slice B (this change) and is exported from ygl-trees/sdk.
     const d = describeContract("0.0.0-test") as any;
     for (const a of d.actions) {
       expect(Array.isArray(a.entries)).toBe(true);
       for (const e of a.entries) expect(["cli", "client", "managed-plugin"]).toContain(e);
     }
-    for (const a of d.actions.filter((x: any) => x.stability === "experimental")) expect(a.entries).toEqual(["cli"]);
+    for (const a of d.actions.filter((x: any) => x.stability === "experimental")) expect(a.entries).toEqual([...READ_ENTRIES]);
+    expect(READ_ENTRIES).toEqual(["cli", "client"]); // slice B ships the client in this change
   });
 });
 
@@ -301,14 +302,25 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk as a TypeScript consumer sees it", () =
     mkdirSync(join(ROOT, "tmp"), { recursive: true });
     dir = mkdtempSync(join(ROOT, "tmp/sdk-types-"));
     // A consumer that resolves `ygl-trees/sdk` through the package `exports`
-    // map. Only package.json and the built sdk/ files are copied; nothing is
-    // installed from the network.
+    // map. Only package.json and the built sdk/ directory are copied; nothing
+    // is installed from the network.
     const pkg = join(dir, "node_modules", "ygl-trees");
     const target = join(pkg, "dist", "packages", "ops", "tools", "src", "sdk");
     mkdirSync(target, { recursive: true });
     const built = join(ROOT, "dist", "packages", "ops", "tools", "src", "sdk");
-    for (const name of ["index.js", "index.d.ts", "contract.js", "contract.d.ts"]) {
-      copyFileSync(join(built, name), join(target, name));
+    const copyTree = (from: string, to: string) => {
+      mkdirSync(to, { recursive: true });
+      for (const name of readdirSync(from)) {
+        const source = join(from, name);
+        const stat = statSync(source);
+        if (stat.isDirectory()) copyTree(source, join(to, name));
+        else copyFileSync(source, join(to, name));
+      }
+    };
+    for (const name of readdirSync(built)) {
+      const source = join(built, name);
+      if (name === "schemas") copyTree(source, join(target, "schemas"));
+      else if (name.endsWith(".js") || name.endsWith(".d.ts")) copyFileSync(source, join(target, name));
     }
     const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as any;
     writeFileSync(
@@ -338,12 +350,25 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk as a TypeScript consumer sees it", () =
     'export const req = schemaFor("rel.list", "request");',
     "export const count: number = SCHEMAS.length;",
     'export const typesOnly: Pick<ReadAction, "id"> | null = null;',
-    "",
+    'import { createReadClient, snapshotInstallation, type ReadActionId, type ReadRequests } from "ygl-trees/sdk";',
+    "const installation = { reference: 'r', packageVersion: '0.0.0', executable: '/bin/node', entry: '/e.cjs', files: [], loadingConfigSha256: '0'.repeat(64) };",
+    "// Creating a client opens nothing; it only records the explicit call scope.",
+    "export const client = createReadClient({ installation, cwd: '/', workspace: '/w', backend: 'sqlite', session_id: 's' });",
+    "const request: ReadRequests['task.list'] = { project: 'p', status: 'doing' };",
+    "export const pending = client.read('task.list' satisfies ReadActionId, request);",
+    "export const status: 'available' | 'closed' | 'binding_lost' = client.status();",
+    "void snapshotInstallation;",
+   "",
   ].join("\n");
   const bad = [
     'import { READ_ACTIONS } from "ygl-trees/sdk";',
     "export const broken: number = READ_ACTIONS;",
-    "",
+    'import type { ReadRequests, ReadActionId } from "ygl-trees/sdk";',
+    "// The request is closed: a status outside the enum is a compile error.",
+    "export const wrong: ReadRequests['task.list'] = { project: 'p', status: 'paused' };",
+    "export const wrongRel: ReadRequests['rel.list'] = {};",
+    "export const wrongId: ReadActionId = 'project.delete';",
+   "",
   ].join("\n");
 
   it.skipIf(!HAS_TSC)("compiles for node16, nodenext and bundler consumers, declarations included", () => {
@@ -357,5 +382,11 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk as a TypeScript consumer sees it", () =
     const r = compile("Node16", "node16", bad);
     expect(r.rc).not.toBe(0);
     expect(r.out).toMatch(/is not assignable to type 'number'/);
+    expect(r.out).toMatch(/paused/);
+    expect(r.out).toMatch(/project\.delete/);
+    // Compile the empty relation request alone so other bad declarations cannot hide its acceptance.
+    const rel = compile("Node16", "node16", 'import type { ReadRequests } from "ygl-trees/sdk";\nexport const wrongRel: ReadRequests["rel.list"] = {};');
+    expect(rel.rc, rel.out).not.toBe(0);
+    expect(rel.out).toMatch(/is not assignable to type/);
   });
 });
