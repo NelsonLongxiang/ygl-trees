@@ -62,21 +62,35 @@ const immutableProperties = {
   relation: object({ src_type: literal("artifact"), src_id: nonEmpty, dst_type: literal("artifact"),
     dst_id: nonEmpty, rel: literal("derived-from") }, false),
 };
+// Each response shape is an open object (additive members stay allowed) that
+// explicitly forbids the members of every other shape, so one payload can never
+// carry two actions' or two observations' semantics at once (#539 review).
+const invocationKeys = ["replayed", "current_preconditions", "txn_attempts", "callback_invocations"];
+// Query discriminators belong to request.receipt.show only.
+const queryKeys = ["mode", "status", "intent_match"];
+// Identifiers that only the key_only/found observation carries. receipt_id is
+// also a result member, so it is forbidden per branch, never as a group.
+const keyFoundOnly = ["intent_schema_id"];
+const resultKeys = ["intent_sha256", "artifact", "relation"];
+const errorKeys = ["error", "category"];
+// Native command_receipts columns that never belong in a public payload.
+const storedKeys = ["canonical_intent", "result_json", "committed_at", "contract_id"];
 const immutableResult = object(immutableProperties, false,
-  ["replayed", "current_preconditions", "txn_attempts", "callback_invocations", "error", "category"]);
+  [...invocationKeys, ...queryKeys, ...keyFoundOnly, ...errorKeys, ...storedKeys]);
 const publishSuccess = object({ ...immutableProperties, replayed: { type: "boolean" },
   current_preconditions: literal("not_evaluated"), txn_attempts: count, callback_invocations: count }, false,
-  ["error", "category"]);
+  [...queryKeys, ...keyFoundOnly, "result", ...errorKeys, ...storedKeys]);
 // Structured classification is the A/D2 seam. Cleanup/transport observations
 // remain outside this action payload. An error category never proves rollback.
 export const actionErrorCategories = ["usage", "not_found", "unsupported", "version_conflict", "intent_conflict", "runtime_error", "protocol_invalid"] as const;
 const actionError = object({ error: nonEmpty, category: { enum: actionErrorCategories } }, false,
-  ["receipt_id", "intent_sha256", "artifact", "relation", "replayed", "mode", "status", "result", "intent_match", "current_preconditions", "txn_attempts", "callback_invocations"]);
+  ["result", "receipt_id", ...invocationKeys, ...queryKeys, ...keyFoundOnly, ...resultKeys, ...storedKeys]);
 const receiptRequest = union(
   object({ mode: literal("match"), expected_request: publishRequest }),
   object({ mode: literal("key_only"), request: object(keyProperties) }),
 );
-const queryForbidden = ["replayed", "txn_attempts", "callback_invocations", "error", "category", "intent_sha256", "artifact", "relation"];
+// No query observation reports invocation facts (no `replayed` on queries).
+const queryForbidden = ["replayed", "txn_attempts", "callback_invocations", "error", "category", ...resultKeys, ...storedKeys];
 const noResult = ["result", "current_preconditions", "receipt_id", "intent_schema_id", ...queryForbidden];
 const receiptResponse = union(
   object({ mode: literal("match"), status: literal("matched"), intent_match: literal("matched"),
