@@ -62,7 +62,12 @@ function walk(dir, out = []) {
 
 /** 相对 corpus/ 的 POSIX 路径 + sha256，按键升序（跨平台稳定）。 */
 export function corpusDigest() {
-  const files = [...walk(join(root, "cases")), join(root, "canonical", "vectors.json")].sort();
+  const policiesDir = join(root, "policies");
+  const files = [
+    ...walk(join(root, "cases")),
+    ...(existsSync(policiesDir) ? walk(policiesDir) : []),
+    join(root, "canonical", "vectors.json"),
+  ].sort();
   const entries = files.map((full) => {
     const rel = relative(root, full).split("\\").join("/");
     const sha256 = blobSha256(full);

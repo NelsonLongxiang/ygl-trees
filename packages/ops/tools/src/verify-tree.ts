@@ -2,6 +2,8 @@
  * 树验证契约 v1.2 / v1.3 纯 TS 实现（#518 S6，按 #94 第 3 项裁定，只改 TS）。
  */
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { jcsCanonical } from "./jcs";
 
 export const TREE_CONTRACT_VERSIONS = ["1.2", "1.3"] as const;
@@ -365,4 +367,49 @@ export function computeBlockingProjection(
     blocking_nodes: blockingNodes,
     warning_nodes: warningNodes,
   };
+}
+
+export function verifyPolicyCorpus(policiesDir: string): { ok: boolean; detail: string } {
+  const files = readdirSync(policiesDir).filter((f) => f.endsWith(".json")).sort();
+  const bad: string[] = [];
+  let nSc = 0;
+  const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  for (const f of files) {
+    const doc = JSON.parse(readFileSync(join(policiesDir, f), "utf8"));
+    const v = validateTreeSpec(doc.tree_spec, doc.policy_id ?? f, doc.title ?? f, () => true);
+    if (!v.spec) { bad.push(`${f}: ${v.error}`); continue; }
+    const spec = v.spec, byId = new Map(spec.nodes.map((n) => [n.id, n])), ver = treeContractVersionOf(spec);
+    for (const sc of doc.scenarios ?? []) {
+      nSc++;
+      const rows: any[] = [], selMap: Record<string, string> = {};
+      const skip = (id: string) => { const n = byId.get(id); if (!n) return; rows.push({ node_id: id, kind: n.kind, verdict: "SKIPPED", skipped: true }); for (const c of n.children ?? []) skip(c); };
+      const run = (id: string): string => {
+        const n = byId.get(id)!;
+        if (n.kind === "leaf") { const lv = String(sc.leaf_verdicts?.[id] ?? "INFRA_BLOCKED"); rows.push({ node_id: id, kind: "leaf", verdict: lv }); return lv; }
+        const op = n.aggregate ?? "all_pass", kids = n.children ?? [], kvs: string[] = [];
+        let sel: string | undefined;
+        for (let i = 0; i < kids.length; i++) {
+          const kv = run(kids[i]!); kvs.push(kv);
+          if ((op === "seq" && kv !== "PASS") || (op === "first_decisive" && kv !== "INFRA_BLOCKED")) {
+            if (op === "first_decisive") sel = kids[i]!;
+            for (let j = i + 1; j < kids.length; j++) skip(kids[j]!);
+            break;
+          }
+        }
+        const gv = aggregateTreeVerdict(op, kvs, ver);
+        if (sel) selMap[id] = sel;
+        rows.push({ node_id: id, kind: "group", verdict: gv, ...(sel ? { selected_child: sel } : {}) });
+        return gv;
+      };
+      const rv = run(spec.root), proj = computeBlockingProjection(spec, rows), exp = sc.expect ?? {};
+      const skipped = rows.filter((r) => r.skipped).map((r) => r.node_id).sort(), tag = `${doc.policy_id}/${sc.name}`;
+      if (rv !== exp.verdict) bad.push(`${tag}: verdict ${rv}!=${exp.verdict}`);
+      if (proj.blocked !== exp.blocked) bad.push(`${tag}: blocked ${proj.blocked}!=${exp.blocked}`);
+      if (exp.skipped && !eq(skipped, [...exp.skipped].sort())) bad.push(`${tag}: skipped mismatch`);
+      if (exp.selected && !eq(selMap, exp.selected)) bad.push(`${tag}: selected mismatch`);
+      if (exp.blocking_nodes && !eq(proj.blocking_nodes, [...exp.blocking_nodes].sort())) bad.push(`${tag}: blocking mismatch`);
+      if (exp.warning_nodes && !eq(proj.warning_nodes, [...exp.warning_nodes].sort())) bad.push(`${tag}: warning mismatch`);
+    }
+  }
+  return bad.length ? { ok: false, detail: bad.join(" | ") } : { ok: true, detail: `${files.length} policy group(s), ${nSc} scenario(s)` };
 }

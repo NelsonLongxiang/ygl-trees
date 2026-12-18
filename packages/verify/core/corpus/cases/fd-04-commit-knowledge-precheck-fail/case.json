@@ -1,0 +1,26 @@
+{
+  "rule_id": "FD-04",
+  "polarity": "negative",
+  "checker": "exists",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#538",
+    "comment": "ygl-trees#538#issuecomment-7833034517",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "commit-knowledge-false-negative-and-lookup-order-size-leak"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-04",
+    "ygl#538",
+    "commit-knowledge",
+    "negative"
+  ],
+  "expects": "FAIL：已提交意图后续被拒误报 not_committed；未登记键的超限 match 漏检返回 rc=0",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "FAIL"
+  }
+}

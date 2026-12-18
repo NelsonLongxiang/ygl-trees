@@ -1,0 +1,27 @@
+{
+  "rule_id": "FD-01",
+  "polarity": "negative",
+  "checker": "count",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#535",
+    "comment": "ygl-trees#535#issuecomment-7830367675",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "sdk-public-contract-narrow-request-and-cli-response-drift"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-01",
+    "ygl#535",
+    "sdk-contract",
+    "negative"
+  ],
+  "expects": "FAIL：rel.list 缺端点约束、task:* 混合端点被响应 schema 拒绝、未实现 client 入口被提前宣告",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "FAIL",
+    "V3": "FAIL"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "rule_id": "FD-07",
+  "polarity": "positive",
+  "checker": "count",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#541",
+    "comment": "ygl-trees#541#issuecomment-7835400025",
+    "issue": "ygl-trees#518",
+    "date": "2026-12-18",
+    "reviewer": "node-a",
+    "failure_class": "refactor-behavior-drift-and-uncovered-fault-security-seam"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-07",
+    "ygl#541",
+    "snapshot-cleanup",
+    "allowlist",
+    "positive"
+  ],
+  "expects": "PASS：cli/tree/http 三路故障注入零副本泄漏且均有测试钉住，HTTP 转发服务端 commandAllowlist 并保持 422",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS"
+  }
+}

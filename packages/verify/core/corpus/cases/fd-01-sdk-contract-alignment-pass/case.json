@@ -1,0 +1,27 @@
+{
+  "rule_id": "FD-01",
+  "polarity": "positive",
+  "checker": "count",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#535",
+    "comment": "ygl-trees#535#issuecomment-7830367675",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "sdk-public-contract-narrow-request-and-cli-response-drift"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-01",
+    "ygl#535",
+    "sdk-contract",
+    "positive"
+  ],
+  "expects": "PASS：窄请求均具端点约束、CLI 混合端点响应全被 schema 接受、已宣告入口均已实现",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS",
+    "V3": "PASS"
+  }
+}

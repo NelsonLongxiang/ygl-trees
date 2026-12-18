@@ -1,0 +1,26 @@
+{
+  "rule_id": "FD-03",
+  "polarity": "negative",
+  "checker": "sql-pair",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#538",
+    "comment": "ygl-trees#538#issuecomment-7833034517",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "duplicate-schema-divergence-and-ambiguous-output-head"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-03",
+    "ygl#538",
+    "schema-ssot",
+    "negative"
+  ],
+  "expects": "FAIL：D2 另建同名 schema 导致哈希分叉，且最高版本并列被 LIMIT 1 误判为 present",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "FAIL"
+  }
+}

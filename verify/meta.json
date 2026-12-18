@@ -75,7 +75,7 @@
     },
     {
       "path": "packages/verify/core/corpus/freeze.mjs",
-      "sha256": "057fc10809e4b2f8300f609af24c730fd5b818244304151f67ac9a3639d7c79e",
+      "sha256": "900a7c24d38074c8887f17c6927af1d4dae8812c6fc8bfe0c537b39749d4947f",
       "role": "gate"
     },
     {
@@ -2280,6 +2280,14 @@
       "reason": "initial registration (--add; #37 item 1 anchor)",
       "actor": "612d91ad",
       "at": "2026-12-18T03:10:27.871Z"
+    },
+    {
+      "path": "packages/verify/core/corpus/freeze.mjs",
+      "old_sha256": "057fc10809e4b2f8300f609af24c730fd5b818244304151f67ac9a3639d7c79e",
+      "new_sha256": "900a7c24d38074c8887f17c6927af1d4dae8812c6fc8bfe0c537b39749d4947f",
+      "reason": "#518 S8: freeze corpus/policies/** alongside corpus/cases/** into manifest.json",
+      "actor": "agy-neon",
+      "at": "2026-12-18T09:20:35.034Z"
     }
   ],
   "kind": "engine",
