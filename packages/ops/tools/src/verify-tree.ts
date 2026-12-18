@@ -381,11 +381,29 @@ export function verifyPolicyCorpus(policiesDir: string): { ok: boolean; detail: 
     const spec = v.spec, byId = new Map(spec.nodes.map((n) => [n.id, n])), ver = treeContractVersionOf(spec);
     for (const sc of doc.scenarios ?? []) {
       nSc++;
+      const tag = `${doc.policy_id}/${sc.name}`;
+      const leaves = spec.nodes.filter((node) => node.kind === "leaf");
+      const input = sc.leaf_verdicts ?? {};
+      const missing = leaves.filter((node) => !Object.hasOwn(input, node.id) || !FIVE_VALUES.has(input[node.id]));
+      const extra = Object.keys(input).filter((id) => byId.get(id)?.kind !== "leaf");
+      if (missing.length || extra.length) {
+        bad.push(`${tag}: missing or invalid leaf verdicts [${missing.map((node) => node.id).join(", ")}]; unknown leaves [${extra.join(", ")}]`);
+        continue;
+      }
+      // A negative scenario records its intended failure class independently of the aggregation expectation.
+      if (sc.polarity === "negative") {
+        const witness = sc.negative_witness;
+        if (!witness || byId.get(witness.leaf)?.kind !== "leaf" ||
+            !["FAIL", "INFRA_BLOCKED"].includes(witness.verdict) || input[witness.leaf] !== witness.verdict) {
+          bad.push(`${tag}: negative witness mismatch (${witness?.leaf ?? "missing"})`);
+          continue;
+        }
+      }
       const rows: any[] = [], selMap: Record<string, string> = {};
       const skip = (id: string) => { const n = byId.get(id); if (!n) return; rows.push({ node_id: id, kind: n.kind, verdict: "SKIPPED", skipped: true }); for (const c of n.children ?? []) skip(c); };
       const run = (id: string): string => {
         const n = byId.get(id)!;
-        if (n.kind === "leaf") { const lv = String(sc.leaf_verdicts?.[id] ?? "INFRA_BLOCKED"); rows.push({ node_id: id, kind: "leaf", verdict: lv }); return lv; }
+        if (n.kind === "leaf") { const lv = String(input[id]); rows.push({ node_id: id, kind: "leaf", verdict: lv }); return lv; }
         const op = n.aggregate ?? "all_pass", kids = n.children ?? [], kvs: string[] = [];
         let sel: string | undefined;
         for (let i = 0; i < kids.length; i++) {
@@ -402,7 +420,10 @@ export function verifyPolicyCorpus(policiesDir: string): { ok: boolean; detail: 
         return gv;
       };
       const rv = run(spec.root), proj = computeBlockingProjection(spec, rows), exp = sc.expect ?? {};
-      const skipped = rows.filter((r) => r.skipped).map((r) => r.node_id).sort(), tag = `${doc.policy_id}/${sc.name}`;
+      const skipped = rows.filter((r) => r.skipped).map((r) => r.node_id).sort();
+      if (sc.polarity === "negative" && !rows.some((r) => r.node_id === sc.negative_witness.leaf && r.verdict === sc.negative_witness.verdict)) {
+        bad.push(`${tag}: negative witness was not evaluated`);
+      }
       if (rv !== exp.verdict) bad.push(`${tag}: verdict ${rv}!=${exp.verdict}`);
       if (proj.blocked !== exp.blocked) bad.push(`${tag}: blocked ${proj.blocked}!=${exp.blocked}`);
       if (exp.skipped && !eq(skipped, [...exp.skipped].sort())) bad.push(`${tag}: skipped mismatch`);

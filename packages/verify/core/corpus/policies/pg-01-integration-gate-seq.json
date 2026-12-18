@@ -121,6 +121,10 @@
           "merge_clean"
         ],
         "warning_nodes": []
+      },
+      "negative_witness": {
+        "leaf": "merge_clean",
+        "verdict": "FAIL"
       }
     }
   ]

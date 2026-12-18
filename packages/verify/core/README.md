@@ -38,7 +38,7 @@ console.log(report.overall, report.summary);        // 判定在报告里，不�
 
 `corpus/cases/<case>/` 每例含 `case.json`（元数据/标签/失败沉淀 `rule_id` 与 `origin`）、`db.sql`（SQLite 种子，文本可 review）、
 `spec.json`、`expected-report.json`（**期望投影**：overall/summary/verdict/witness 口径）。
-`corpus/policies/<policy>.json` 存放 Tree Contract 1.3 策略组语料（`policy_id`、`rule_ids`、`provenance`、`tree_spec` 与正反 `scenarios`），随 `corpus/cases/**` 一并冻结进 `corpus/manifest.json`。
+`corpus/policies/<policy>.json` 存放 Tree Contract 1.3 策略组语料（`policy_id`、`rule_ids`、`provenance`、`tree_spec` 与正反 `scenarios`），随 `corpus/cases/**` 一并冻结进 `corpus/manifest.json`。每个场景显式提供全部叶子的五值判定，负例以 `negative_witness`（`leaf`、`verdict`）钉住实际执行的失败或基础设施阻塞叶子。
 `corpus/run.ts` 逐例物化数据库、跑引擎、与期望投影比对——七型各有至少一例，
 `tests/corpus.spec.ts` 把这条门禁钉住。
 

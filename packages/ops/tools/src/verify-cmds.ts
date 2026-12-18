@@ -1,4 +1,4 @@
-import { sqliteOrm } from "../../../core/database/src/orm-access";
+import { sqliteOrm, workspaceOrm } from "../../../core/database/src/orm-access";
 /** verify group — spec-validator 命令面（M13-1）.
  *
  * 构造面（submit / prepare / trace）在 ygl 工作区里完成，执行面（run）只碰**库快照副本**，
@@ -12,9 +12,8 @@ import { sqliteOrm } from "../../../core/database/src/orm-access";
  * 运行契约：rc 只表达过程——0=跑完出报告（PASS/FAIL 都是有效结论），1=运行错误，2=用法错误。
  */
 import { jcsCanonical } from "./jcs";
-import { updateListIndex } from "./verify-list-index";
-import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { openDatabaseSync } from "../../../verify/core/src/sqlite-bindings";
@@ -36,16 +35,16 @@ import { metaGate, metaRepoRootOf, refuseMeta } from "./meta-gate";
 const lastDbFlag = lastFlagOf;
 import { runMeta } from "../../../verify/core/src/meta";
 import { runProbeMatrix } from "../../../verify/core/src/probe";
-import type { FileScanRecord } from "../../../verify/core/src/engine";
 import { CHECKER_EXAMPLES, EXAMPLES_DERIVED_FROM, NULL_OPS_NOTE } from "../../../verify/core/src/examples.generated";
 import { selfCheck } from "../../../verify/core/src/selfcheck";
 import { SqliteRunner } from "../../../verify/core/src/sqlite-runner";
 import { collectArchive, DEFAULT_ARCHIVE_LIMITS } from "../../../verify/core/src/collect-archive";
-import type { ArchiveWith } from "./archive";
-import { appendRegistry, ARCHIVE_WITH, buildArchive, foldOverall, foldSummary, readArchiveReport, retainSnapshot, unarchivedRuns, verifyArchiveBytes, verifyArchiveFile } from "./archive";
+import { appendRegistry, buildArchive, foldOverall, foldSummary, readArchiveReport, retainSnapshot, unarchivedRuns, verifyArchiveBytes, verifyArchiveFile } from "./archive";
 import { BLOB_LIMIT, blobPath, mimeFor, putBlob, putBlobFromFile } from "./blob-store";
 import { buildPortable, importPortable, portableToText } from "./verify-portable";
-import { attachProducer, loadProducerFile, producerBaseline } from "./verify-provenance";
+import { loadProducerFile } from "./verify-provenance";
+import { archiveRun, archiveWithOf, executeSpecJudgment, snapshotCopy, SnapshotFailure, writeJson, type JudgeSpecResult } from "./verify-judge";
+export { archiveRun, snapshotCopy, writeJson };
 import { binaryKey, readSealedBinary, verifySealSignature } from "./sealed-binary";
 import { attachJobTarget, checkEligibility, GraduationError, graduationPath, jobCommand, patrolEligibility, shellSafePath, writeGraduation } from "./graduate";
 import type { SigningKeyTable } from "../../../verify/core/src/signature";
@@ -69,6 +68,7 @@ import {
   type TreeSpec,
   type TreeSpecNode,
 } from "./verify-tree";
+import { CHAIN_FLAGS, chainPreflight, recordRunAndMaybeDegrade, runVerifyChain, writeGraduatedWorkflowPlan } from "./verify-chain";
 export { aggregateTreeVerdict, toTreeVerdict };
 export type { TreeSpec, TreeSpecNode };
 
@@ -167,7 +167,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   }
   const dbFlag = args.flags.db;
   const dbArgs: string[] = Array.isArray(dbFlag) ? dbFlag.map(String) : dbFlag ? [String(dbFlag)] : [];
-  const byNode: Record<string, string> = {};
+  const byNode: Record<string, string> = Object.create(null);
   let defaultDb = "";
   for (const d of dbArgs) {
     const i = d.indexOf("=");
@@ -179,8 +179,12 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   const getSnapshot = (file: string) => {
     if (!snapshots.has(file)) {
       const snap = snapshotCopy(file);
-      retainSnapshot(p.root, snap);
       snapshots.set(file, snap);
+      try {
+        retainSnapshot(p.root, snap);
+      } catch {
+        // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
+      }
     }
     return snapshots.get(file)!;
   };
@@ -203,6 +207,38 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       markSkippedSubtree(cid, reason);
     }
   };
+  // #518 step 0：运行准备阶段检查所有活叶（包括可能被 1.3 算子短路的叶），
+  // 在任何求值、快照留存或报告写入之前拒绝缺 spec 或无效绑定（rc2）。
+  // pinned 叶从归档获得结果，无需活 spec 或 db。
+  {
+    const missingSpec: string[] = [];
+    const missingDb: string[] = [];
+    const invalidDb: string[] = [];
+    for (const n of spec.nodes) {
+      if (n.kind !== "leaf" || (Object.hasOwn(pinnedShas, n.id) && pinnedShas[n.id])) continue;
+      if (!existsSync(join(p.specs, String(n.spec_id), "spec.json"))) missingSpec.push(n.id + " (" + n.spec_id + ")");
+      const dbFile = byNode[n.id] || n.db || defaultDb;
+      if (!dbFile) {
+        missingDb.push(n.id);
+      } else {
+        try {
+          if (!statSync(dbFile).isFile()) invalidDb.push(`${n.id} (${dbFile})`);
+        } catch {
+          invalidDb.push(`${n.id} (${dbFile})`);
+        }
+      }
+    }
+    if (missingSpec.length || missingDb.length || invalidDb.length) {
+      const problems = [
+        ...(missingSpec.length ? ["spec not found for leaf " + missingSpec.join(", ") + " (prepare it first)"] : []),
+        ...(missingDb.length ? ["no --db binding for leaf " + missingDb.join(", ")
+          + " (pass --db <path> or --db <node>=<path>, or bind the leaf's db in the tree spec)"] : []),
+        ...(invalidDb.length ? ["db binding must point to an existing file for leaf " + invalidDb.join(", ")] : []),
+      ];
+      bad(ctx, "tree run precheck failed, nothing was run or written: " + problems.join("; "));
+      return 2;
+    }
+  }
   const evalNode = async (id: string): Promise<string> => {
     const n = nodeById.get(id);
     if (!n) throw new Error("tree node missing: " + id);
@@ -325,7 +361,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       });
       return verdict;
     }
-    const pinnedShaRaw = pinnedShas[n.id];
+    const pinnedShaRaw = Object.hasOwn(pinnedShas, n.id) ? pinnedShas[n.id] : undefined;
     const pinnedSha = pinnedShaRaw ? (pinnedShaRaw.startsWith("sha256:") ? pinnedShaRaw : "sha256:" + pinnedShaRaw) : "";
     if (pinnedSha) {
       const arcDir = join(p.root, "archives");
@@ -415,20 +451,8 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     if (!existsSync(specFile)) throw new Error("leaf " + n.id + ": spec not found: " + n.spec_id);
     const leafSpec = readJson<VerifySpec>(specFile);
     const dbFile = byNode[n.id] || n.db || defaultDb;
-    if (!dbFile) throw new Error("leaf " + n.id + ": no --db binding (pass --db <path> or --db " + n.id + "=<path>)");
+    if (!dbFile) throw new Error("leaf " + n.id + ": no --db binding (pass --db <path> or --db " + n.id + "=<path>)"); // unreachable: checked above
     const snap = getSnapshot(dbFile);
-    const runner = new SqliteRunner(snap.path);
-    let report: VerifyReport;
-    try {
-      report = await runVerify(leafSpec, { runner, mode: "open", engineVersion: env.version });
-    } finally {
-      // #228: release the SQLite handle before any unlink attempt (Windows).
-      try {
-        runner.close();
-      } catch {
-        /* already closed */
-      }
-    }
     // Q8：叶 data_source 投影（kind+id 恒比；声明 sha256 时才比 sha）。
     // 缺陷②（总工席 direct-085b7275）：id = 被验快照身份（snap.source），不是树内
     // 节点坐标——node.id 与 target.id（快照身份）必 mismatch 导致全叶 STALE 沿父链。
@@ -437,14 +461,18 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       id: snap.source || String(n.id),
       sha256: snap.sha256,
     };
-    const withSource = { ...report, data_source: { ...dsProjection, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
-    attachProducer(withSource, producer, producerBaseline(p.reports, String(leafSpec.spec_id), report.verifier.spec_version));
-    withSource.payload_sha256 = payloadHash(withSource);
-    writeJson(join(p.reports, report.run_id + ".json"), withSource);
-    let archived: { archive_sha256: string; path: string } | null = null;
-    if (args.flags["no-archive"] !== true) {
-      archived = archiveRun(p.root, report.run_id, { id: String(leafSpec.spec_id), version: report.verifier.spec_version }, args);
-    }
+    const judged = await executeSpecJudgment({
+      verifyRoot: p.root,
+      reportsDir: p.reports,
+      spec: leafSpec,
+      snapshot: snap,
+      engineVersion: env.version,
+      producer,
+      dataSourceId: dsProjection.id,
+      archive: args.flags["no-archive"] === true ? false : { flags: {}, throwOnError: true },
+    });
+    const { report, persisted: withSource } = judged;
+    const archived: { archive_sha256: string; path: string } | null = judged.archived ?? null;
     // G1/G2 + Q9：引用失配判定（沿父链传播，阻 PASS）——
     // ① target 投影失配（Q8）；② 子 spec_version 相对 tree 冻结版本漂移（Q9 选项 D）。
     // 无 data_source 的叶（file/command）不参与 target 比较（Q8 (b) 仍适用）。
@@ -508,6 +536,23 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     // Q11（v1.2 裁定）：删除 run 幂等声明——tree_run_id 每次运行新生成，
     // 不再从 verdict_digest 派生（同输入双跑 digest 仍相等，但 run id 必须不同）。
     const treeRunId = "tr_" + short(sha256(verdictDigest + "|" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)));
+    let instanceRun: Record<string, unknown> | undefined;
+    const instFlag = typeof args.flags.instance === "string" ? args.flags.instance.trim() : "";
+    if (instFlag) {
+      const ds = await workspaceOrm(env);
+      const rootEntry = nodes.find((x) => x.node_id === spec.root);
+      instanceRun = await recordRunAndMaybeDegrade(ds, {
+        instanceId: instFlag,
+        runId: treeRunId,
+        specId: spec.tree_spec_id,
+        specVersion: spec.tree_spec_version,
+        verdict,
+        payloadSha256: verdictDigest,
+        archiveSha256: String(rootEntry?.archive_sha256 ?? ""),
+        engineVersion: String(env.version ?? "unknown"),
+        ...(verdict === "FAIL" ? { degradeOnFail: { to: "stale", reason: `tree run ${treeRunId} reported FAIL` } } : {}),
+      });
+    }
     const treeReport = {
       tree_contract_version: treeContract,
       tree_run_id: treeRunId,
@@ -517,6 +562,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       verdict,
       ...(blockingProjection ? { blocking_projection: blockingProjection } : {}),
       verdict_digest: verdictDigest,
+      ...(instanceRun ? { instance_run: instanceRun } : {}),
       audit: { generated_at: new Date().toISOString(), host: process.platform, duration_ms: 0 },
       nodes,
       pinned: pinnedShas,
@@ -557,17 +603,6 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
 
 export function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, "utf8")) as T;
-}
-
-export function writeJson(path: string, value: unknown): void {
-  // Atomic write: temp file in the same directory + rename. A killed process
-  // must never leave a half-written frozen record behind — --schedule rewrites
-  // graduations/*.json in place, and a truncated JSON there is unauditable
-  // (issue #3). rename(2) is atomic on the same filesystem on POSIX and Windows.
-  const tmp = `${path}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  renameSync(tmp, path);
-  updateListIndex(path, value);
 }
 
 /** 以文件形态注入 prepare 的候选（agent 的提取/翻译产物）。 */
@@ -707,30 +742,6 @@ export function schemaOf(dbPath: string): { ddl: string[]; fingerprint: string }
   }
 }
 
-/** run 只碰副本（裁定 A）：把快照复制到临时文件，报告记来源 + sha256。 */
-const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-/** 清理过期快照副本（r11 R7）：只删自己目录里超过 7 天的文件。 */
-function pruneSnapshots(dir: string): number {
-  let removed = 0;
-  const now = Date.now();
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    try {
-      if (now - statSync(p).mtimeMs > SNAPSHOT_TTL_MS) {
-        unlinkSync(p);
-        removed++;
-      }
-    } catch {
-      /* 并发删除/占用不影响本次 run */
-    }
-  }
-  // #228 review: the second sweep that used to live here was dead code — the
-  // loop above already removes every TTL-aged entry by its own mtime, sidecars
-  // included; and its existsSync used a relative path (cwd-dependent).
-  return removed;
-}
-
 /**
  * 语义边界行（#27 Q3 / 方案 T6）：人类可读输出首屏必须透出「这份 PASS 在哪一层成立」。
  * 契约 ≤1.2 的报告没有 `semantic_scope` 字段 → 按最保守的 structural 读并标明缺省——
@@ -776,42 +787,6 @@ export async function draftRun(spec: VerifySpec, dbPath: string, submissionDir: 
     try { runner.close(); } catch { /* already closed */ }
     snap.cleanup();
   }
-}
-
-export function snapshotCopy(dbPath: string): { path: string; sha256: string; source: string; cleanup: () => void } {
-  const stat = statSync(dbPath);
-  if (!stat.isFile()) throw new Error(`--db must point to a SQLite file (snapshot copy), not a directory: ${dbPath}`);
-  const dir = join(process.env.TEMP || process.env.TMPDIR || ".", "ygl-verify-snapshots");
-  mkdirSync(dir, { recursive: true });
-  pruneSnapshots(dir);
-  // #228 review: the old `${basename}.${Date.now()}.sqlite` name collides when two
-  // processes copy the same db within one millisecond — harmless before cleanup
-  // existed (identical bytes), but with cleanup a colliding run deletes the copy
-  // another run is still using. pid + random suffix makes names unique.
-  const target = join(dir, `${basename(dbPath)}.${Date.now()}.${process.pid}.${randomBytes(4).toString("hex")}.sqlite`);
-  copyFileSync(dbPath, target);
-  // #228: the working copy is single-run scratch. Callers remove it when the
-  // run is over (PASS/FAIL/ERROR/throw); the 7-day pruneSnapshots above stays
-  // as the backstop for runs that crash or are killed. The content-addressed
-  // retainSnapshot copy under $YGL_HOME/verify/snapshots/ is NOT touched.
-  // A WAL-mode source (journal_mode is a persistent file-header property and
-  // travels with the copy) makes every connection — including SqliteRunner's
-  // readOnly one — create -shm/-wal sidecars next to the copy, and a readonly
-  // closer never checkpoints them away. Remove the trio, not just the file.
-  const cleanup = (): void => {
-    for (const p of [target, `${target}-shm`, `${target}-wal`, `${target}-journal`]) {
-      try {
-        unlinkSync(p);
-      } catch {
-        /* absent or locked: a crashed run leaves it to the 7-day backstop */
-      }
-    }
-    // #228 review: the directory intentionally stays. A concurrent snapshotCopy
-    // may sit between its mkdirSync and copyFileSync; rmdir-ing the empty dir
-    // there ENOENTs its copy (8-proc x 400 measured: 554/3200 errors). The
-    // tmpdir guard tolerates the empty dir; files are the leftover contract.
-  };
-  return { path: target, sha256: `sha256:${sha256(readFileSync(target))}`, source: basename(dbPath), cleanup };
 }
 
 export function specDir(env: Env, specId: string): string {
@@ -961,15 +936,14 @@ async function selfCheckCase(env: Env, root: string, args: any): Promise<number>
 
 /** 每个动作认识的旗标。--json/--no-color 等全局旗标在 GLOBAL_FLAGS 里（bin 层解析）。 */
 const GLOBAL_FLAGS = new Set(["json", "color", "no-color", "quiet", "home", "db", "project", "p", "verbose", "global", "force"]);
-/** `verify run` target could not be snapshotted — reported as rc 1, not a crash. */
-class SnapshotFailure extends Error {}
 
 const ACTION_FLAGS: Record<string, string[]> = {
   submit: ["title", "text", "attach", "meta-repo", "require-meta", "no-meta", "clause-pattern"],
   prepare: ["candidates", "reviews", "db", "as-of", "title", "domain", "draft", "run", "submission", "spec-version", "meta-repo", "require-meta", "no-meta", "coverage-exempt", "candidates-author", "reviews-author"],
   run: ["db", "submission", "no-archive", "provenance", "spec-version", ...RUN_INSTANCE_FLAGS], // #242: --spec-version <N> runs a kept old version
-  tree: ["pinned", "no-archive", "target", "provenance"],
-  graduate: ["min-runs", "min-span-days", "every", "schedule", "patrol", "db"],
+  tree: ["pinned", "no-archive", "target", "provenance", "instance"],
+  graduate: ["min-runs", "min-span-days", "every", "schedule", "patrol", "db", "chain", "instance"],
+  chain: CHAIN_FLAGS,
   list: ["unarchived"],
   report: ["out", "keys", "expect-key"],
   trace: ["spec-version"], // #242: read a kept old trace
@@ -1050,6 +1024,11 @@ export function preflightUsage(action: string, rest: string[], args: any): strin
     const unknown = Object.keys(args.flags ?? {}).filter((k) => !PACK_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
     if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify pack: ${unknown.map((k) => `--${k}`).join(" ")}`;
     return packPreflight(rest, args.flags ?? {});
+  }
+  if (action === "chain") {
+    const unknown = Object.keys(args.flags ?? {}).filter((k) => !CHAIN_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
+    if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify chain: ${unknown.map((k) => `--${k}`).join(" ")}`;
+    return chainPreflight(rest, args.flags ?? {});
   }
   if ((action === "run" || (action === "tree" && rest[0] === "run")) && args.flags.provenance !== undefined && (typeof args.flags.provenance !== "string" || !args.flags.provenance.trim())) return "--provenance needs a JSON file path";
   if (action === "run") return runInstanceUsage(rest, args.flags ?? {}); // #438
@@ -1137,6 +1116,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
   if (action === "instance") return runInstance(env, rest, args);
   if (action === "lease") return runLease(env, rest, args);
   if (action === "pack") return runPackRegistry(env, rest, args.flags ?? {});
+  if (action === "chain") return runVerifyChain(env, rest, args, run);
   if (action === "run") {
     // #438: lease usage and D1 are decided before anything is created on disk
     const usage = runInstanceUsage(rest, args.flags ?? {});
@@ -1729,67 +1709,12 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       const specBytes = readFileSync(specFile);
       const spec = JSON.parse(specBytes.toString("utf8")) as VerifySpec;
       const submission = args.flags.submission ? String(args.flags.submission) : undefined;
-      const openTarget = () => {
-        let snap: { path: string; sha256: string; source: string; cleanup: () => void };
-        try {
-          snap = snapshotCopy(dbPath);
-        } catch (e: any) {
-          throw new SnapshotFailure(`cannot snapshot --db: ${e?.message || e}`);
-        }
-        try {
-          retainSnapshot(p.root, snap);
-        } catch {
-          // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
-        }
-        // #327: opening the working copy can itself throw (e.g. a path SQLite cannot
-        // open). Clean the copy up on that path too — a throw here used to skip
-        // finishRun entirely and leave the copy for the tmpdir guard to report.
-        let runner: SqliteRunner;
-        try {
-          runner = new SqliteRunner(snap.path);
-        } catch (e) {
-          snap.cleanup();
-          throw e;
-        }
-        // #228: close the handle first (Windows), then drop the working copy — on
-        // every outcome including the throw path.
-        const finishRun = (): void => {
-          try {
-            runner.close();
-          } catch {
-            /* already closed */
-          }
-          snap.cleanup();
-        };
-        return { snap, runner, finishRun };
-      };
-      const fileScans: FileScanRecord[] = [];
-      /** Run the checks and write the report into `reportDir`. */
-      const judge = async ({ snap, runner }: ReturnType<typeof openTarget>, reportDir: string, betweenChecks?: () => Promise<void>) => {
-        const report = await runVerify(spec, { runner, submissionDir: submission, mode: "open", engineVersion: env.version, onFileScan: (r) => fileScans.push(r), betweenChecks });
-        const withSource = { ...report, data_source: { kind: "sqlite-snapshot", sha256: snap.sha256, source: snap.source, captured_at: new Date().toISOString() } } as VerifyReport;
-        attachProducer(withSource, producer, producerBaseline(p.reports, String(spec.spec_id), report.verifier.spec_version));
-        withSource.payload_sha256 = payloadHash(withSource);
-        mkdirSync(reportDir, { recursive: true });
-        const file = join(reportDir, `${report.run_id}.json`);
-        writeJson(file, withSource);
-        // #28: file-scan provenance (paths + per-file sha256). This is not
-        // report evidence (contract 1.2 frozen); it rides as a workspace
-        // sidecar and enters the archive as an item.
-        let scanFile: string | undefined;
-        if (fileScans.length) {
-          mkdirSync(join(p.root, "submission-scans"), { recursive: true });
-          scanFile = join(p.root, "submission-scans", `${report.run_id}.json`);
-          writeJson(scanFile, { run_id: report.run_id, spec_id: report.spec_id, dir: submission, scans: fileScans });
-        }
-        const extra = {
-          ...(withSource.data_source?.provenance ? { data_source: withSource.data_source } : {}),
-          submission_scan: scanFile
-            ? { path: scanFile, files: fileScans.reduce((n, x) => n + x.matched.length, 0), dir: submission }
-            : undefined,
-        };
-        return { report, withSource, file, scanFile, extra };
-      };
+      const runExtraOf = (judged: JudgeSpecResult) => ({
+        ...(judged.persisted.data_source?.provenance ? { data_source: judged.persisted.data_source } : {}),
+        submission_scan: judged.scanFile
+          ? { path: judged.scanFile, files: judged.fileScans.reduce((n, x) => n + x.matched.length, 0), dir: submission }
+          : undefined,
+      });
       const printVerdicts = (report: VerifyReport, provenance?: NonNullable<VerifyReport["data_source"]>["provenance"]): void => {
         out(ctx, `  ${report.overall === "PASS" ? paint(C.green, "PASS", ctx.color) : report.overall === "FAIL" ? paint(C.red, "FAIL", ctx.color) : paint(C.yellow, report.overall, ctx.color)}  ${report.run_id}`);
         out(ctx, paint(C.dim, `  ${scopeLine(report)}`, ctx.color));
@@ -1811,39 +1736,38 @@ export function run(env: Env, action: string, rest: string[], args: any): number
           verifyRoot: p.root,
           specSha: sha256(specBytes),
           execute: async (dir, keepAlive) => {
-            const target = openTarget();
-            try {
-              const { withSource, file, extra } = await judge(target, dir, keepAlive);
-              return { report: withSource, file, extra };
-            } finally {
-              target.finishRun();
-            }
+            const judged = await executeSpecJudgment({
+              verifyRoot: p.root,
+              reportsDir: p.reports,
+              reportDir: dir,
+              spec,
+              dbPath,
+              engineVersion: env.version,
+              submissionDir: submission,
+              betweenChecks: keepAlive,
+              producer,
+              archive: false,
+            });
+            return { report: judged.persisted, file: judged.reportPath, extra: runExtraOf(judged) };
           },
           archive: args.flags["no-archive"] === true ? null : archiveOf,
           printVerdicts: (report) => printVerdicts(report, report.data_source?.provenance),
         });
       }
 
-      let target: ReturnType<typeof openTarget>;
-      try {
-        target = openTarget();
-      } catch (e) {
-        if (!(e instanceof SnapshotFailure)) throw e;
-        bad(ctx, e.message);
-        return 1;
-      }
-      const { finishRun } = target;
-      return judge(target, p.reports)
-        .then(({ report, withSource, file, scanFile, extra }): number => {
-          let archived: ReturnType<typeof archiveRun> | undefined;
-          let archiveError = "";
-          if (args.flags["no-archive"] !== true) {
-            try {
-              archived = archiveOf(report);
-            } catch (e: any) {
-              archiveError = e?.message || String(e);
-            }
-          }
+      return executeSpecJudgment({
+        verifyRoot: p.root,
+        reportsDir: p.reports,
+        spec,
+        dbPath,
+        engineVersion: env.version,
+        submissionDir: submission,
+        producer,
+        archive: args.flags["no-archive"] === true ? false : { flags: args.flags, throwOnError: false },
+      })
+        .then((judged): number => {
+          const { report, persisted: withSource, reportPath: file, scanFile, fileScans, archived, archiveError } = judged;
+          const extra = runExtraOf(judged);
           if (ctx.json) {
             emitJson(ctx, {
               run_id: report.run_id,
@@ -1867,11 +1791,13 @@ export function run(env: Env, action: string, rest: string[], args: any): number
             else if (archiveError) out(ctx, paint(C.red, `  ✗ archive failed: ${archiveError}`, ctx.color));
             else out(ctx, paint(C.dim, "  archive: skipped (--no-archive)", ctx.color));
           }
-          finishRun(); // #228: closed + removed on the success path too
           return archiveError ? 1 : 0; // rc 只表达过程：FAIL 是有效结论；归档失败是过程错误
         })
         .catch((e: any): number => {
-          finishRun(); // #228: and on the error/throw path
+          if (e instanceof SnapshotFailure) {
+            bad(ctx, e.message);
+            return 1;
+          }
           bad(ctx, `run failed: ${e?.message || e}`);
           return 1;
         });
@@ -1928,7 +1854,24 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       // whitespace is the same as absent.
       const dbOverrideRaw = args.flags.db ? lastDbFlag(args.flags.db).trim() : "";
       const dbOverride = dbOverrideRaw || null;
-      const cmd = jobCommand(specId, el.data_source?.source ?? null, dbOverride);
+      let cmd = jobCommand(specId, el.data_source?.source ?? null, dbOverride);
+      const chainFlag = typeof args.flags.chain === "string" ? args.flags.chain.trim() : "";
+      const gradInstance = typeof args.flags.instance === "string" ? args.flags.instance.trim() : "";
+      let workflowPlan: string | undefined;
+      if (chainFlag) {
+        if (!shellSafePath(chainFlag)) {
+          bad(ctx, "cannot schedule: --chain path contains shell-unsafe characters");
+          return 2;
+        }
+        workflowPlan = chainFlag;
+        cmd = { ...cmd, command: `ygl-trees verify chain "${chainFlag}"`, usable: true, unsafe: false, rejected: null };
+      } else if (gradInstance && cmd.usable) {
+        const planOut = join(p.root, "graduations", `${specId}.workflow.json`);
+        if (shellSafePath(planOut)) {
+          workflowPlan = writeGraduatedWorkflowPlan(planOut, { specId, dbPath: cmd.db, instanceId: gradInstance });
+          cmd = { ...cmd, command: `ygl-trees verify chain "${workflowPlan}"` };
+        }
+      }
       // 来源不可直接执行时不能登记作业——否则作业每分钟 ENOENT 失败（blob 引用），
       // 或者更糟：报告数据经 shell 执行（r26 P1 注入面）。两种都拒绝，且不回显原串。
       if (wantSchedule && !cmd.usable) {
@@ -1962,6 +1905,8 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         job_command_rejected: cmd.rejected,
         // Q2 (r26): --db 只换常驻目标，不改变资格、冻结记录与 patrol 判定。
         db_override: dbOverride ?? null,
+        ...(workflowPlan ? { workflow_plan: workflowPlan } : {}),
+        ...(gradInstance ? { instance_id: gradInstance } : {}),
         patrol: patrol ? "eligible" : "not-requested",
       };
       const emit = (jobRow?: { id?: string; every?: number; retargeted?: boolean }): number => {
@@ -2788,45 +2733,6 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       return 0;
     }
   }
-}
-
-function archiveWithOf(raw: unknown): ArchiveWith[] {
-  if (raw === undefined || raw === null || raw === true) return ["materials"];
-  const parts = String(raw)
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-  const out: ArchiveWith[] = [];
-  for (const part of parts) {
-    if (part === "all") {
-      out.push(...ARCHIVE_WITH);
-      continue;
-    }
-    if (!ARCHIVE_WITH.includes(part as ArchiveWith)) throw new Error(`unknown --with kind: ${part} (allowed: ${ARCHIVE_WITH.join("|")}|all)`);
-    out.push(part as ArchiveWith);
-  }
-  return out.length ? out : ["materials"];
-}
-
-/** 默认归档；`--no-archive` 关闭。归档失败不回滚报告，只把 rc 置 1（过程错误）。 */
-export function archiveRun(
-  root: string,
-  reportRunId: string,
-  spec: { id: string; version: number },
-  flags: Record<string, unknown>,
-): { path: string; filename: string; archive_id: string; archive_sha256: string; zip_sha256: string } {
-  const withKinds = archiveWithOf(flags.with);
-  const built = buildArchive({ verifyRoot: root, runId: reportRunId, with: withKinds, out: flags.out ? String(flags.out) : undefined });
-  appendRegistry(root, reportRunId, spec, {
-    archive_id: built.manifest.archive_id,
-    archive_sha256: built.manifest.archive_sha256,
-    zip_sha256: built.zip_sha256,
-    filename: built.filename,
-    path: built.path,
-    created: built.manifest.created,
-    with: built.manifest.with,
-  });
-  return { path: built.path, filename: built.filename, archive_id: built.manifest.archive_id, archive_sha256: built.manifest.archive_sha256, zip_sha256: built.zip_sha256 };
 }
 
 function mimeOf(path: string): string {

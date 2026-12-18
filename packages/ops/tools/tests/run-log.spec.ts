@@ -352,6 +352,38 @@ describe("G8 log handle (#178)", () => {
       }
     }, 20_000);
 
+    it("keeps complete child output and diagnostic paths when bootstrap fails", () => {
+      const firstError = "fixture: beginning of npm stderr";
+      const middleError = "x".repeat(1024);
+      const lastOutput = "fixture: end of npm stdout";
+      const bin = mkBin("failure-log", 7, lastOutput, [firstError, middleError]);
+      const trace = join(dir, "g8pre-failure-log.trace");
+      const receipt = join(dir, "g8pre-failure-log.json");
+      const workRoot = join(dir, "failure-log-work");
+      mkdirSync(workRoot);
+      const env = { ...sanitizeG8Env(process.env).env, PATH: bin + ":" + process.env.PATH, TMPDIR: workRoot,
+        G8_PRE_TRACE: trace };
+      const r = spawnSync(process.execPath, [G8_SCRIPT, "0.130.0", "--record", receipt], { env, encoding: "utf8", timeout: 20_000 });
+      expect(r.error).toBeUndefined();
+      expect(r.status, r.stderr).toBe(1);
+      expect(readFileSync(receipt, "utf8")).toBe(r.stdout);
+      const record = JSON.parse(r.stdout);
+      expect(record).toMatchObject({ gate: "G8", version: "0.130.0", rc: 1 });
+      expect(record.logs_dir).toBe(join(record.work_dir, "logs"));
+      expect(record.diagnostics).toBe(join(record.work_dir, "diagnostics.json"));
+      expect(existsSync(record.work_dir)).toBe(true);
+      const logPath = join(record.logs_dir, "npm-install.log");
+      expect(record.steps[0]).toMatchObject({ step: "npm-bootstrap", status: "fail",
+        detail: expect.stringContaining("rc=7"), logs: [logPath] });
+      expect(record.steps[0].tail).toContain(lastOutput);
+      expect(record.steps[0].tail).not.toContain(firstError);
+      const log = readFileSync(logPath, "utf8");
+      expect(log).toBe([firstError, middleError, lastOutput, ""].join("\n"));
+      const diagnostics = JSON.parse(readFileSync(record.diagnostics, "utf8"));
+      expect(diagnostics).toMatchObject({ work: record.work_dir, work_exists: true,
+        logs: expect.arrayContaining(["npm-install.log:" + Buffer.byteLength(log)]) });
+    });
+
     it("published version: no preflight noise, the run proceeds to the real steps", () => {
       const bin = mkBin("pub", 0, '"0.130.0"', ["npm warn config"]);
       const trace = join(dir, "g8pre-pub.trace");

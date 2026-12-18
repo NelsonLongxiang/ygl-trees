@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DataSource } from "typeorm";
+import type { DataSource } from "typeorm";
 import { DB } from "../../../core/database/src/db";
-import { CORE_ENTITIES } from "../../../core/database/src/entities";
-import { RESEARCH_ENTITIES } from "../../../research/pipeline/src/entities";
 import { artifactAdd } from "../../../research/pipeline/src/writes";
 import { artifactStateToken, canonicalIntent, intentDigest, parseAppendDerivedRequest } from "../../../research/pipeline/src/canonical-intent";
 import { readOutputState, readParentState } from "../../../research/pipeline/src/artifact-state";
-import { appendDerived, lookupReceipt } from "../../../research/pipeline/src/transaction-receipt";
+import { openReceiptFixture, closeReceiptFixture, fixtureReceiptService } from "../../../research/pipeline/tests/managed-receipt-fixture";
 import { APPEND_DERIVED_ACTIONS, outputExpectedSchema, parentExpectedSchema, type AppendDerivedRequest, type ReceiptShowRequest } from "../src/sdk/append-derived-contract";
 
 const [publish, receipt] = APPEND_DERIVED_ACTIONS;
@@ -32,6 +30,7 @@ const result = {
 };
 const success = { ...result, replayed: false, current_preconditions: "not_evaluated", txn_attempts: 1, callback_invocations: 1 };
 const matched = { mode: "match", status: "matched", intent_match: "matched", result, current_preconditions: "not_evaluated" };
+
 
 // Test-only evaluator for the exact JSON Schema keywords used by D1. Refuse
 // an unknown keyword so a changed schema cannot silently bypass this check.
@@ -123,6 +122,57 @@ describe("#289 D1 static A manifest fragments", () => {
       expect(accepts(action.response, { error: "not available" })).toBe(false);
     }
   });
+
+  // #539 review: an open response object must still refuse the members that
+  // belong to another shape, and never disclose native receipt storage.
+  it("keeps publish success free of query discriminators, at top level and inside result", () => {
+    for (const extra of [
+      { mode: "match" }, { status: "conflict" }, { intent_match: "conflict" },
+      { mode: "match", status: "conflict", intent_match: "conflict" },
+    ]) {
+      expect(accepts(publish.response, { ...success, ...extra })).toBe(false);
+    }
+    const queryDiscriminators = { mode: "match", status: "conflict", intent_match: "conflict" };
+    expect(accepts(receipt.response, { ...matched, result: { ...result, ...queryDiscriminators } })).toBe(false);
+    expect(accepts(receipt.response, { ...matched, result: { ...result, mode: "key_only" } })).toBe(false);
+    expect(accepts(receipt.response, { ...matched, result: { ...result, replayed: true } })).toBe(false);
+    // Additive members stay allowed on success, on replay and inside result.
+    expect(accepts(publish.response, { ...success, replayed: true, future_optional: 1 })).toBe(true);
+    expect(accepts(receipt.response, { ...matched, result: { ...result, future_optional: 1 } })).toBe(true);
+  });
+
+  it("refuses native receipt storage and incompatible members on every query and error shape", () => {
+    const conflict = { mode: "match", status: "conflict", intent_match: "conflict" };
+    const notFound = { mode: "match", status: "not_found", intent_match: "not_found" };
+    const keyFound = { mode: "key_only", status: "found", intent_match: "not_checked", receipt_id: result.receipt_id, intent_schema_id: "artifact.append-derived.intent" };
+    const keyMiss = { mode: "key_only", status: "not_found", intent_match: "not_checked" };
+    const stored = ["canonical_intent", "result_json", "committed_at", "contract_id"];
+    for (const base of [matched, conflict, notFound, keyFound, keyMiss]) {
+      for (const key of stored) {
+        expect(accepts(receipt.response, { ...base, [key]: '{"leak":true}' })).toBe(false);
+      }
+      expect(accepts(receipt.response, base)).toBe(true);
+      // A future optional member is still additive, not a leak.
+      expect(accepts(receipt.response, { ...base, future_optional: 1 })).toBe(true);
+    }
+    // Matched carries its result only through `result`, never flattened.
+    for (const key of ["receipt_id", "intent_schema_id", "canonical_intent", "result_json"]) {
+      expect(accepts(receipt.response, { ...matched, [key]: matched.result[key as keyof typeof result] ?? "x" })).toBe(false);
+    }
+    // An error names a category only: no result, receipt, query or stored member.
+    for (const action of [publish, receipt]) {
+      for (const extra of [
+        { intent_schema_id: "artifact.append-derived.intent" }, { receipt_id: result.receipt_id },
+        { intent_sha256: result.intent_sha256 }, { artifact: result.artifact }, { relation: result.relation },
+        { mode: "match" }, { status: "matched" }, { intent_match: "matched" }, { replayed: true },
+        { txn_attempts: 1 }, { callback_invocations: 1 }, { current_preconditions: "not_evaluated" },
+        { result }, ...stored.map(key => ({ [key]: '{"leak":true}' })),
+      ]) {
+        expect(accepts(action.response, { error: "refused", category: "unsupported", ...extra })).toBe(false);
+      }
+      expect(accepts(action.response, { error: "refused", category: "unsupported", future_optional: 1 })).toBe(true);
+    }
+  });
 });
 
 describe("#289 D1 native read projections and live schema fixtures", () => {
@@ -134,9 +184,10 @@ describe("#289 D1 native read projections and live schema fixtures", () => {
       const db = new DB(file, { lock: false });
       try {
         for (const id of ["p1", "p2"]) db.run("INSERT INTO projects(id,name,question,inclusion,exclusion,status,created,updated) VALUES(?,?, '', '', '', 'active','2026-01-01','2026-01-01')", [id, id]);
+        db.run("UPDATE workspace_identity SET workspace_id=?,database_incarnation=?,write_capability='enabled' WHERE id='default'", [TARGET.workspace_id, TARGET.database_incarnation]);
       } finally { db.close(); }
-      ds = new DataSource({ type: "better-sqlite3", database: file, synchronize: false, entities: [...RESEARCH_ENTITIES, ...CORE_ENTITIES] });
-      await ds.initialize();
+      ds = await openReceiptFixture(file);
+      const service = fixtureReceiptService(ds, { current: async connection => ({ ...TARGET, connectionEpoch: connection.epoch, principal: "fixture", namespace: "fixture", projectId: "p1", maintenanceEpoch: "1", authorizationEpoch: "1", actions: ["append_derived", "read_receipt"] }) })!;
       await artifactAdd(ds, "p1", "task", "parent title", "parent body", "markdown", '{"status":"todo"}');
       await artifactAdd(ds, "p2", "note", request.output.title, "other project");
       const [row] = await ds.query("SELECT * FROM artifacts WHERE project_id='p1' AND kind='task'");
@@ -151,16 +202,16 @@ describe("#289 D1 native read projections and live schema fixtures", () => {
       expect(absent).toEqual({ state: "absent" }); expect(accepts(outputExpectedSchema, absent)).toBe(true);
       expect(await counts()).toEqual(before);
       const req = { ...request, parent: { ...request.parent, id: row.id }, parent_expected: token!, output_expected: absent };
-      const first = await appendDerived(ds, req, TARGET);
+      const first = await service.appendDerived(req);
       expect(accepts(publish.response, first)).toBe(true);
       const head = await readOutputState(ds.manager, "p1", "note", request.output.title);
       expect(head).toEqual({ state: "present", head_id: first.artifact.id, version: "1", content_sha256: first.artifact.content_sha256 });
       expect(accepts(outputExpectedSchema, head)).toBe(true);
       const committed = await counts(); expect(committed).toEqual(before.map((n, i) => n + [1, 1, 1, 3][i]));
-      const replay = await appendDerived(ds, req, TARGET);
+      const replay = await service.appendDerived(req);
       expect(accepts(publish.response, replay)).toBe(true); expect(replay.replayed).toBe(true);
       const match: ReceiptShowRequest = { mode: "match", expected_request: req };
-      const read = async (input: ReceiptShowRequest) => lookupReceipt(ds!, input, TARGET, async p => p === "p1");
+      const read = async (input: ReceiptShowRequest) => service.lookupReceipt(input);
       const historical = await read(match);
       expect(accepts(receipt.response, historical)).toBe(true);
       expect(historical).toMatchObject({ status: "matched", result: { receipt_id: first.receipt_id, artifact: first.artifact, relation: first.relation } });
@@ -174,14 +225,14 @@ describe("#289 D1 native read projections and live schema fixtures", () => {
       await ds.query("UPDATE artifacts SET meta=? WHERE id=?", ['{"status":"doing"}', row.id]);
       const changed = await readParentState(ds.manager, "p1", row.id);
       expect(changed?.content_sha256).not.toBe(token?.content_sha256);
-      await expect(appendDerived(ds, { ...req, request_key: "fixture:stale", output_expected: head }, TARGET)).rejects.toMatchObject({ code: "conflict" });
-      const second = await appendDerived(ds, { ...req, request_key: "fixture:2", parent_expected: changed, output_expected: head }, TARGET);
+      await expect(service.appendDerived({ ...req, request_key: "fixture:stale", output_expected: head })).rejects.toMatchObject({ code: "conflict" });
+      const second = await service.appendDerived({ ...req, request_key: "fixture:2", parent_expected: changed, output_expected: head });
       expect(second.artifact.version).toBe(2);
       expect(await readOutputState(ds.manager, "p1", "note", request.output.title)).toMatchObject({ head_id: second.artifact.id, version: "2", content_sha256: second.artifact.content_sha256 });
       await ds.query("INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,meta) VALUES(?,?,?,?,?,?,?,?,?)", ["duplicate-head", "p1", "note", request.output.title, "markdown", "other", 2, row.created, ""]);
       await expect(readOutputState(ds.manager, "p1", "note", request.output.title)).rejects.toMatchObject({ code: "conflict" });
     } finally {
-      try { if (ds?.isInitialized) await ds.destroy(); }
+      try { if (ds) await closeReceiptFixture(ds); }
       finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
     }
   });

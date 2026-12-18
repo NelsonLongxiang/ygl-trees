@@ -2,8 +2,8 @@
 
 面向 AI Agent 的命令行工作台：**研究 → 产出 → 知识应用**，外加一套完整的**科技树节点数据模型**。
 
-- 单一 SQLite 文件就是全部状态，没有 sidecar JSON，没有"用 git 当数据库"
-- 依赖面（0.8.0 起引入 TypeORM 查询层）：`node-sqlite3-wasm`（纯 WASM 免编译）+ `typeorm` / `better-sqlite3` / `reflect-metadata`（TypeORM 栈，better-sqlite3 走 prebuild 免编译）+ 可选 `pg`（仅用 PostgreSQL 镜像/迁移时）
+- 默认单一 SQLite 文件就是全部状态，没有 sidecar JSON，没有"用 git 当数据库"；可选把 PostgreSQL 12+ 作为唯一写后端（每工作区二选一，永不双写），见 [PG 业务面（B8）](#pg-业务面b8)
+- 依赖面（0.8.0 起引入 TypeORM 查询层）：`node-sqlite3-wasm`（纯 WASM 免编译）+ `typeorm` / `better-sqlite3` / `reflect-metadata`（TypeORM 栈，better-sqlite3 走 prebuild 免编译）+ 可选 `pg`（用 PostgreSQL 镜像/迁移或作为业务后端时）
 - 框架层 **vendored**（`vendor/`，与 DSH 同版本同源）：`@deepseek-ai/cordis` 4.0.5-α + `cosmokit` + `schemastery` + 六件 cordis-plugin（timer 已启用）
 - 全部命令支持 `--json`，方便 Agent 直接解析
 
@@ -379,13 +379,13 @@ ygl-trees agent ask "<question>"     natural language interface
 
 `db init` 默认初始化 SQLite。设置 `YGL_DB_URL` 和独立的 `YGL_HOME` 后，可在已有 PostgreSQL 12+ 数据库的空 schema 内初始化工作区。详见 [PG 初始化](docs/pg-compat.md#b8-单一-pg-业务后端)。
 
-SQLite 仍为默认。对已初始化、迁移或导入的 PG 库，在独立 `YGL_HOME` 中配置 `YGL_DB_URL`（仅环境凭证）和 `YGL_SESSION` / `DSH_SESSION_ID`：`kb add`、`project new` 可写入 PG，`kb list/show`、`project list/show` 提供读回。幂等、检索输入与审计事件沿 TypeORM 事务；不双写、不创建 SQLite 业务文件。首次连接记录无凭证绑定；库内/目录目标冲突、缺会话、PG 不可达均 fail-closed。批 2 接入 `research source/evidence/claim add`（含既有 file/batch）和 list/show，`project use` 仅更新本 session、返回 prior 并留事件，`--global` 拒绝；归档项目拒写/拒选。PG 业务入口仅 `YGL_DB_URL`；`YGL_PG_URL` 只供 sync/migrate 出口，不是业务别名。source/evidence 检索输入同事务，claims 与 SQLite 一样不提供全文检索。批3接入 query add/attach/list、claim link/unlink/resolve/unresolve、source/evidence rm（默认保护/force精确锥）与 kb link/import；事务内行锁保护并发状态。预测不自动结算、人工锁及updated/recalculated沿用SQLite。历史仲裁事件同ts但seq缺失歧义会点名拒绝，不自动ALTER旧库或补序。query attach在SQLite和PG均返回单JSON（query/source，重复附duplicate:true、rc0），非JSON人类输出不变；#114的两条黄金输出变化及#160新增evidence回执quote_verified逐项断言，其余输出继续原字节对照。其他未列写面与verify-on-PG仍不在交付范围。
+SQLite 仍为默认。对已初始化、迁移或导入的 PG 库，在独立 `YGL_HOME` 中配置 `YGL_DB_URL`（仅环境凭证）和 `YGL_SESSION` / `DSH_SESSION_ID`：研究/知识/项目、科技树与任务、产出和 patrol 等已迁移命令可写入和读回 PG；验证器通过 `db snapshot` 在 SQLite 快照上执行，中央实例由 `verify instance/lease/pack` 承接。幂等、检索输入与审计事件沿 TypeORM 事务；不双写、不创建 SQLite 业务文件。首次连接记录无凭证绑定；库内/目录目标冲突、缺会话、PG 不可达均 fail-closed。批 2 接入 `research source/evidence/claim add`（含既有 file/batch）和 list/show，`project use` 仅更新本 session、返回 prior 并留事件，`--global` 拒绝；归档项目拒写/拒选。PG 业务入口仅 `YGL_DB_URL`；`YGL_PG_URL` 只供 sync/migrate 出口，不是业务别名。source/evidence 检索输入同事务，claims 与 SQLite 一样不提供全文检索。批3接入 query add/attach/list、claim link/unlink/resolve/unresolve、source/evidence rm（默认保护/force精确锥）与 kb link/import；事务内行锁保护并发状态。预测不自动结算、人工锁及updated/recalculated沿用SQLite。历史仲裁事件同ts但seq缺失歧义会点名拒绝，不自动ALTER旧库或补序。query attach在SQLite和PG均返回单JSON（query/source，重复附duplicate:true、rc0），非JSON人类输出不变；#114的两条黄金输出变化及#160新增evidence回执quote_verified逐项断言，其余输出继续原字节对照。逐命令可用面和永久拒绝口按 [PG 兼容与 W1 永久边界](docs/pg-compat.md) 为准。
 
 ## 五b、开发与运维工具
 
 SQLite 字节黄金 `b8-sqlite-golden.spec.ts` 默认无 `B8_SQLITE_BASELINE_BIN` 时计入 1 条环境跳过；发布必跑 G7 会从固定 npm `ygl-trees@0.117.1`（tarball/bundle 均验 SHA-256）设置基线并执行，报告 `b8_sqlite_golden: 1 passed, 0 skipped`。缺基线、哈希不符或 skip 都失败，默认 unit 的 skip 不算黄金验证通过。
 
-PG 测试分开计数：B8 的 98 条真库用例（十三份 spec；含 claims.scope v16、PG 树导出、`config` 与 #205 S2 中央 PG 租约/操作回执的并发、ABA、时钟边界、退场与迁移）默认无 `B8_TEST_PG_ADMIN_URL` 时在 `pnpm test` 中跳过，另有 3 条离线 primitives 照常运行；跳过不算 PG 验收。发版必跑 `bash scripts/pg-gate.sh`：自己的 pinned Docker 容器提供 admin URL，先跑真库测试并输出 `b8_pg: 98 passed, 0 skipped`（数量以当次报告为准），再跑双后端 strict 矩阵。缺 Docker/PG、缺报告或任一 skip 均失败；发布记录需同时保存 passed/skipped、报告路径及镜像。
+PG 测试分开计数：全部 B8 真库 spec（当前 33 份，由 `scripts/dual-backend-matrix.mjs --b8-pg-only` 自动发现，排除不连库的 `b8-pg-gate.spec.ts` 门禁自测；以当次报告为准）默认无 `B8_TEST_PG_ADMIN_URL` 时在 `pnpm test` 中跳过，跳过不算 PG 验收。发版必跑 `bash scripts/pg-gate.sh`：自己的 pinned Docker 容器提供 admin URL，先跑全部 B8 真库 spec 并输出 `b8_pg: <passed> passed, 0 skipped`，再跑双后端 strict 矩阵。缺 Docker/PG、缺报告或任一 skip 均失败；发布记录需同时保存 passed/skipped、报告路径及镜像。
 
 ```bash
 pnpm test          # 全量回归，依次：gate:g12 → build → unit (vitest 3102 例，含 skip；另串行跑 perf 10 例；基准机口径见 docs/reviews/unit-count-baseline.md) → demo（145 条断言）→ contract:audit（158 项）→ readme:verify → skills:audit → ratchet
@@ -499,7 +499,7 @@ node -e 'const fs=require("fs"),p=require("path");fs.mkdirSync(".agents/skills",
 | [docs/spec.md](docs/spec.md) | 需求规格与验收标准（R1–R14） |
 | [docs/plan.md](docs/plan.md) | 开发计划与逐版本执行记录 |
 | [docs/conventions.md](docs/conventions.md) | 数据模型应用规范（加表九触点、幂等决策树、FTS 纪律、TypeORM 边界、tmp/ 规范） |
-| [docs/pg-compat.md](docs/pg-compat.md) | PostgreSQL 兼容方案（镜像/迁移；L2 双后端已取消） |
+| [docs/pg-compat.md](docs/pg-compat.md) | PostgreSQL：镜像/迁移 + B8 单一 PG 业务后端（永不双写）、W1 永久边界、检索与验证口径（L2 双写已取消） |
 | [docs/layout.md](docs/layout.md) | 项目目录层级规划与设计 |
 | [packages/AGENTS.md](packages/AGENTS.md) | **包级开发纪律**（插件导出契约、写路径铁律、测试/README 纪律） |
 | [benchmarks/AGENTS.md](benchmarks/AGENTS.md) | 性能基准纪律（按用户路径组织、合成输入、测量纪律） |

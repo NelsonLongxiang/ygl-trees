@@ -107,6 +107,10 @@
           "ephemeral_judge_with_cleanup",
           "snapshot_strategy"
         ]
+      },
+      "negative_witness": {
+        "leaf": "ephemeral_judge_with_cleanup",
+        "verdict": "FAIL"
       }
     },
     {
@@ -125,6 +129,10 @@
           "retain_and_judge",
           "snapshot_strategy"
         ]
+      },
+      "negative_witness": {
+        "leaf": "retain_and_judge",
+        "verdict": "INFRA_BLOCKED"
       }
     }
   ]

@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
+      "sha256": "be68ba7a8112886228a19c65d53ba610cb7b5ad67f4bc8e98ae73e72061371c2",
       "role": "gate"
     },
     {
@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
       "role": "gate"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "scripts/pg-gate.sh",
-      "sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
       "role": "gate"
     },
     {
@@ -2280,6 +2280,94 @@
       "reason": "initial registration (--add; #37 item 1 anchor)",
       "actor": "612d91ad",
       "at": "2026-12-18T03:10:27.871Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "new_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "reason": "#176 embed exact B8 stage summary in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.652Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "new_sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
+      "reason": "#176 retain validated B8 summaries in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.696Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "new_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "reason": "#547 regression coverage of real B8 summary emitter",
+      "actor": "8ef12279",
+      "at": "2026-12-18T12:40:58.340Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
+      "new_sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
+      "reason": "#531: G4 distinguishes real change claims from ancestor-PR carry-over, reference-only mentions and unique-suffix paths; line-anchored citations stay red",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:46:34.401Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
+      "new_sha256": "b613c200605b181f71d911b4d45b4075ed82a94109870f371419de5430d055fd",
+      "reason": "#534 rework: bind reference-only to its object, judge every occurrence, keep line anchors in tokens, require carried title to match the ancestor, hard evidence precedes the anchor gate",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:47:14.606Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "b613c200605b181f71d911b4d45b4075ed82a94109870f371419de5430d055fd",
+      "new_sha256": "cf31bf72671c4b433665ae68dbd15a47f67dd5ec593c8ee1e9c644dc35c1a1a1",
+      "reason": "#534 round 2: bind channel-1 no-change claims to adjacent subject paths (commas, and, parens, Chinese comma, byte-identical/identical to/0 lines)",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:47:22.536Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "cf31bf72671c4b433665ae68dbd15a47f67dd5ec593c8ee1e9c644dc35c1a1a1",
+      "new_sha256": "05b7ea73d0dbc7d4650a47ebf39e76453accddf2753f040c2b5208a53ae5c4b9",
+      "reason": "#534 round 3: reject exception-qualified no-change claims, require path-shaped slash chains; preserve legitimate lists",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:47:31.327Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "05b7ea73d0dbc7d4650a47ebf39e76453accddf2753f040c2b5208a53ae5c4b9",
+      "new_sha256": "6f496957284d34c0bc6bcb3c4e98eff5ed46e403c6d1e4c8596ba89bf2d899ce",
+      "reason": "#534 round 4: replace exception blacklist with allowed-tail whitelist; no-change channel binds only its adjacent subject",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T09:17:46.711Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "6f496957284d34c0bc6bcb3c4e98eff5ed46e403c6d1e4c8596ba89bf2d899ce",
+      "new_sha256": "b226d77ecbe3ecf684f08f5c630cb2001a58ea8b6ae8a0a3a1eea8f85a9e38f1",
+      "reason": "#534 round 5: a clause boundary only separates subjects; the same subject's continuation after a boundary, a newline, a blank line or a literal backslash-n must pass the tail whitelist; tail complements are reachable",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T13:27:26.874Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "b226d77ecbe3ecf684f08f5c630cb2001a58ea8b6ae8a0a3a1eea8f85a9e38f1",
+      "new_sha256": "35684358b3e01ff4156a85792f506436552d0087e6e5457a1261c9ac5653b600",
+      "reason": "#534 round 6: require Git evidence for independent path subjects",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T15:18:07.353Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "35684358b3e01ff4156a85792f506436552d0087e6e5457a1261c9ac5653b600",
+      "new_sha256": "be68ba7a8112886228a19c65d53ba610cb7b5ad67f4bc8e98ae73e72061371c2",
+      "reason": "#534 round 7: verify historical path-state statements against both Git trees",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T16:25:22.978Z"
     },
     {
       "path": "packages/verify/core/corpus/freeze.mjs",

@@ -127,6 +127,10 @@
           "tx_invariants",
           "union_nondisclosure"
         ]
+      },
+      "negative_witness": {
+        "leaf": "union_nondisclosure",
+        "verdict": "FAIL"
       }
     },
     {
@@ -149,6 +153,10 @@
           "pg_leg",
           "release_contract_gate"
         ]
+      },
+      "negative_witness": {
+        "leaf": "pg_leg",
+        "verdict": "INFRA_BLOCKED"
       }
     }
   ]

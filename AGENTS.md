@@ -101,7 +101,7 @@ docs/roadmap.md        路线图：三段主题 + 顺序 + 依赖 + 出口条件
 docs/plan.md           现行里程碑（M11+）+ 执行记录；M1–M10 → docs/plan-archive-2026-10-20.md；0.7–0.40 执行记录 → docs/plan-archive-2026-10-23.md；0.41–0.45 与 0.96–0.113.x → docs/plan-archive-2026-10-26.md；M11/M12（0.93–0.95）→ docs/plan-archive-2026-10-27.md；M13（0.96–0.116）→ docs/plan-archive-2026-10-28.md；#158–#171 在途记录 → docs/plan-archive-2026-11-09.md；0.126–0.128 与 #234/#276/#282/#285/#288/#293/#295/#303 已结记录 → docs/plan-archive-2026-12-05.md；0.129–0.130 发布候选与 #202/#203/#209/#286 Windows 诊断记录 → docs/plan-archive-2026-12-06.md
 docs/CHANGELOG-archive-2026-10-20.md / -2026-10-23.md  CHANGELOG 历史归档（0.94− / 0.111.1−；归档按拆分日期命名）
 docs/conventions.md    数据模型应用规范
-docs/pg-compat.md      PG 兼容方案（L2 已取消）
+docs/pg-compat.md      PG：镜像/迁移 + B8 单一 PG 业务后端（永不双写）、W1 永久边界（L2 双写已取消）
 docs/layout.md         目录层级规划
 docs/webui-design.md   WebUI 方案（React 客户端 + SSE 实时通道；内嵌 dashboard 已退役）
 docs/release.md        发布流程（pack:check 门禁 / pnpm publish 纪律 / Windows shim 陷阱）

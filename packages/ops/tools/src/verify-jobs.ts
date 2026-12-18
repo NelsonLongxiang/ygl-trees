@@ -16,18 +16,15 @@
  * 状态码语义与 CLI 的 rc 同构：HTTP 状态只表达**过程**（请求坏 / 找不到 / 引擎拒绝），
  * 判定结论在 body 的 `verdict`/`overall` 里——prepare 不 ready 也是 200，run 出 FAIL 也是 200。
  */
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 import type { Env } from "../../../core/database/src/types";
 import { CORPUS_VERSION } from "../../../verify/core/src/contract";
-import type { ReviewFinding, SpecView, VerifyReport, VerifySpec } from "../../../verify/core/src/contract";
+import type { ReviewFinding, SpecView, VerifySpec } from "../../../verify/core/src/contract";
 import type { PrepareCandidate } from "../../../verify/core/src/prepare";
-import { payloadHash, runVerify } from "../../../verify/core/src/engine";
 import { prepareSpec } from "../../../verify/core/src/prepare";
-import { SqliteRunner } from "../../../verify/core/src/sqlite-runner";
 import {
-  archiveRun,
   fileReviewer,
   fileRunner,
   findMaterial,
@@ -39,18 +36,16 @@ import {
   normalizeAsOf,
   asOfMissing,
   writePrepareRecord,
-  probeOf,
   probeOfDb,
   readJson,
   schemaOf,
   sha256,
   short,
-  snapshotCopy,
   specDir,
   writeJson,
 } from "./verify-cmds";
-import { retainSnapshot } from "./archive";
-import { attachProducer, parseProducer, producerBaseline } from "./verify-provenance";
+import { executeSpecJudgment, JudgeExecutionError, SnapshotFailure, type JudgeSpecResult } from "./verify-judge";
+import { parseProducer } from "./verify-provenance";
 import { verifyPaths } from "./verify-web";
 import { blobPath, hasBlob } from "./blob-store";
 
@@ -236,58 +231,26 @@ export async function runViaHttp(env: Env, input: unknown, deps: JobsDeps): Prom
   const snap = snapshotPath(env, body.snapshot_sha256);
   if ("status" in snap) return snap;
   const spec = readJson<VerifySpec>(specFile);
-  let copy: { path: string; sha256: string; source: string; cleanup: () => void };
+  const paths = verifyPaths(env);
+  let judged: JudgeSpecResult;
   try {
-    copy = snapshotCopy(snap.path);
+    judged = await executeSpecJudgment({
+      verifyRoot: paths.root,
+      reportsDir: paths.reports,
+      spec,
+      dbPath: snap.path,
+      engineVersion: env.version,
+      commandAllowlist: deps.commandAllowlist,
+      producer,
+      dataSourceLabel: `blob:${snap.sha256.slice(0, 12)}`,
+      archive: body.no_archive === true ? false : { flags: {}, throwOnError: false },
+    });
   } catch (e: any) {
-    return fail(422, `cannot copy snapshot: ${e?.message || e}`);
+    if (e instanceof SnapshotFailure) return fail(422, `cannot copy snapshot: ${e.rawMessage}`);
+    if (e instanceof JudgeExecutionError) return fail(422, `run rejected: ${e.rawMessage}`);
+    throw e;
   }
-  const root = verifyPaths(env).root;
-  try {
-    retainSnapshot(root, copy);
-  } catch {
-    // 快照留存失败不阻塞判定；只有 `--with snapshot` 归档会要求它
-  }
-  let report: VerifyReport;
-  let runner: SqliteRunner | undefined;
-  try {
-    runner = new SqliteRunner(copy.path);
-    report = await runVerify(spec, { runner, commandAllowlist: deps.commandAllowlist, mode: "open", engineVersion: env.version });
-  } catch (e: any) {
-    // 引擎的契约钉版 / R13 / N2 / S2 都是硬拒绝：这是 spec 的问题，不是请求格式的问题。
-    // #228: still drop the working copy on the rejection path (close first for Windows).
-    try {
-      runner?.close();
-    } catch {
-      /* already closed */
-    }
-    copy.cleanup();
-    return fail(422, `run rejected: ${e?.message || e}`);
-  }
-  // #228: success path — close the handle, then remove the single-run copy.
-  try {
-    runner?.close();
-  } catch {
-    /* already closed */
-  }
-  copy.cleanup();
-  const withSource = {
-    ...report,
-    data_source: { kind: "sqlite-snapshot", sha256: copy.sha256, source: `blob:${snap.sha256.slice(0, 12)}`, captured_at: new Date().toISOString() },
-  } as VerifyReport;
-  attachProducer(withSource, producer, producerBaseline(verifyPaths(env).reports, String(spec.spec_id), report.verifier.spec_version));
-  withSource.payload_sha256 = payloadHash(withSource);
-  const reportPath = join(verifyPaths(env).reports, `${report.run_id}.json`);
-  writeJson(reportPath, withSource);
-  let archived: { path: string; filename: string; archive_id: string; archive_sha256: string; zip_sha256: string } | undefined;
-  let archiveError = "";
-  if (body.no_archive !== true) {
-    try {
-      archived = archiveRun(root, report.run_id, { id: String(report.spec_id), version: report.verifier.spec_version }, {});
-    } catch (e: any) {
-      archiveError = e?.message || String(e);
-    }
-  }
+  const { report, persisted: withSource, reportPath, archived, archiveError } = judged;
   return {
     status: 200,
     body: {

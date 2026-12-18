@@ -5,8 +5,8 @@ exports[`#289 D1 static A manifest fragments > accepts both native output states
 exports[`#289 D1 static A manifest fragments > reserves two actions with the A shape and deterministic schema documents 1`] = `
 [
   "31f0d1fd0cbf0ef90e507bf35b7618834151e1a79979682010aaf79b2b47e3a0",
-  "00ce82a7d4f831f1374ee5cc1cc6ff8c0ed48a680ab26a08e0062fe041008691",
+  "331115f2b62cf51634b08506f134e06c6de9f6556adf15d350d6a9c7730f7977",
   "9da44e96b7e564bdbba996f581bb0bbedef150e1487ed7999351eb3e71ac9044",
-  "a4ea0da4839cc958caf6275efe1e01fc4346f8a3244dc160b8f7343e4fe85148",
+  "d0af5076455533fdd8725c9dc23943cb98c0f3bbb669fc168b40ff1f6ddd102b",
 ]
 `;

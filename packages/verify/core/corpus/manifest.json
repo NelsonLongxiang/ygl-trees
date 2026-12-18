@@ -1,6 +1,6 @@
 {
   "corpus_version": "1.6",
-  "digest": "759bd2edc2ad648d23d1dba5668f35d2873ab5540e301801a18e05d0eab6cc08",
+  "digest": "8944fc3b247983c5683625daae0570bc36bf590a57d501f3d8b2161326cec974",
   "attributes_sha256": "cf737a163075b95d8f54fc26523f72f4c69960d91e84c74af61c7c9a3c3ee6bb",
   "entries": [
     {
@@ -1065,15 +1065,15 @@
     },
     {
       "path": "policies/pg-01-integration-gate-seq.json",
-      "sha256": "86fede39cd4ec45e730e625c23294a5461c29e76fd6582bee77d52b4cc46f617"
+      "sha256": "08d00ebd3267ca5bd980d63a30a2053cd625077a5656a7b962972636e213cafc"
     },
     {
       "path": "policies/pg-02-snapshot-retention-fallback.json",
-      "sha256": "56a3f78ee870444634a7a85c850129bfff3ff4e7aabbb7c729944c793d3c676e"
+      "sha256": "a3c02a68fa24bfb865d551ee5ae85913fcd6bb20a188acedd92839dc81cce0e8"
     },
     {
       "path": "policies/pg-03-contract-security-suite.json",
-      "sha256": "8d9a9f568077dcb4f5069a8e5855bbe4f169830912e9e3e5a070c806a57972de"
+      "sha256": "72130c5ee9a91445973d03d90f99ba9f47fce231c0620c8415c3282c77953507"
     }
   ]
 }

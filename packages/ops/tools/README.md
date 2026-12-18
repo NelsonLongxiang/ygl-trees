@@ -110,6 +110,22 @@ CLI prepare accepts `--candidates-author <id>` and `--reviews-author <id>`; a fl
 
 Reports and archives retain the normalized `data_source.producer` and a `data_source.provenance` comparison. The first integrity-valid measured report for the same frozen spec version is the stable baseline; subsequent changes, including omission after a measured baseline, remain `changed` until the original producer is restored or a new spec version is prepared. Tree leaves project changed provenance to `STALE`, which propagates to ancestors; intrinsic VU verdicts are retained. Existing histories without any producer keep their legacy shape. No historical report bytes are rewritten.
 
+## Single verdict execution core
+
+CLI `verify run` (plain and `--instance` leased hand-back), `verify tree run` non-pinned leaves, and HTTP `runViaHttp` execute through one shared `executeSpecJudgment` pipeline in `src/verify-judge.ts`: snapshot working-copy lifecycle and retention, `SqliteRunner` + `runVerify`, `data_source`/provenance attachment, `payload_sha256` hashing, atomic report and `submission-scans` sidecar persistence, and optional archiving. Caller-owned reusable snapshots (tree rounds) stay intact until the caller cleans them up; owned single-run copies are always closed and unlinked on success and failure paths alike.
+
+Intentional alignments with the unified core:
+- **`verify tree run` best-effort snapshot retention**: the shared working snapshot is registered for round-end cleanup before best-effort `retainSnapshot`, matching CLI `verify run` and HTTP `runViaHttp` so an unwritable `verify/snapshots` directory neither aborts the tree verdict nor leaks the working copy.
+- **SQLite open failure wrapping**: failures opening a copied working snapshot wrap into `JudgeExecutionError` (CLI emits `run failed: …` with rc 1; HTTP returns `422 run rejected: …`), always cleaning up owned working copies.
+
+## Verification chains (`verify chain`)
+
+`verify chain <plan.json|workflow-name> [--resume] [--until <step>] [--draft]` executes D11 `ygl-workflow/1` JSON plans (`.ygl-trees/workflows/<name>.json`; `ui` excluded from `chain_id = sha256(JCS(plan - ui))`) in either linear `steps[]` form or §4.5 DAG graph form (`nodes`/`sources`/`links`, topologically lowered to executable steps; mixing `steps[]` and `nodes[]` is rejected with rc=2), delegating leaf execution to existing `verify` subcommands and group `in.children` aggregation to `aggregateTreeVerdict` without duplicating verdict logic.
+
+- **Immutable step receipts & authority-seam boundary**: each completed step inserts an append-only checkpoint row into `command_receipts` (`namespace="verify.chain"`, `project_id="_verify"`, `contract_id="ygl-workflow/1"`, `backend="sqlite"|"postgres"`) using `ON CONFLICT DO NOTHING` and canonical-intent equality verification (`ChainReceiptConflictError` on key/intent mismatch; existing receipts are never overwritten). Receipt scope fails closed when `workspace_identity` (SQLite) or `workspace_identity` / `meta.backend_binding` (PostgreSQL) is absent. These host-local workflow step checkpoints are independent of the research-pipeline C3/C4 authority seam (`appendDerivedWithAuthority` / `lookupReceiptWithAuthority`) and do not enable research-pipeline `artifact.append-derived/v1` receipt execution or lookup on PostgreSQL.
+- **Frozen-artifact consistency**: `submit`, `prepare`, `export-portable`, `import-portable`, and `tree-prepare` bind the actual on-disk frozen artifact path, version, and sha256 into their receipt, and downstream step input hashes include referenced frozen artifact bytes. Missing, tampered, or version-drifted frozen artifacts invalidate reuse, trigger re-execution with a new permanent receipt, and re-run affected downstream steps consistently.
+- **PG boundary & FAIL degradation**: PG mode classifies `submit`, `prepare`, and `tree-prepare` uniformly as construction steps and refuses them with rc=2; frozen specs cross into PG via `export-portable`/`import-portable`. When a review chain or `verify tree run --instance <id>` reports `FAIL`, it atomically inserts the `verifier_runs` row and degrades the registered `verifier_instances` row in a single `runTx` transaction (`verifierInstanceTransitionInTx`). Packs may pin tree SHAs via `trees[]` in `pack.json`, `verify graduate` accepts `--chain` / `--instance`, and MCP exposes `verify/chain` as a write action under `trees`.
+
 ## Further Exploration
 
 - [docs/plan.md](../../../docs/plan.md) — architecture decisions and version history

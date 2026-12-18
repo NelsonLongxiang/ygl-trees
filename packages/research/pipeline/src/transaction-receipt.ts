@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { DataSource, EntityManager } from "typeorm";
+import { realpathSync } from "node:fs";
+import { SCHEMA_VERSION } from "../../../core/database/src/db";
+import { borrowScopedSqlite, type ScopedOrm, type ScopedSqliteConnection } from "../../../core/database/src/scoped-orm";
+import type { InvocationOwner } from "../../../core/database/src/invocation";
 import { ormDialect } from "../../../core/database/src/orm";
-import { artifactStateToken, canonicalIntent, intentDigest, parseAppendDerivedRequest, parseReceiptLookupRequest, IntentError, type AppendDerivedRequest, type ReceiptKeyTuple } from "./canonical-intent";
+import { APPEND_DERIVED_CONTRACT, artifactStateToken, canonicalIntent, intentDigest, parseAppendDerivedRequest, parseReceiptLookupRequest, IntentError, type AppendDerivedRequest, type ReceiptKeyTuple } from "./canonical-intent";
 import { logEvent, runTx } from "./writes";
 import { readParentState, readOutputState } from "./artifact-state";
 
@@ -20,14 +24,113 @@ export type ReceiptLookup =
   | { mode: "match"; status: "conflict" | "not_found"; intent_match: "conflict" | "not_found" }
   | { mode: "key_only"; status: "found" | "not_found"; intent_match: "not_checked"; receipt_id?: string; intent_schema_id?: string };
 
-export interface Target { workspace_id: string; database_incarnation: string }
-export type AuthorityDecision = { readonly ok: true } | { readonly ok: false; readonly reason: string };
-/** C3/C4 protected authority seam: bound to the real owner, connection, workspace_identity and epoch. */
-export interface TransactionAuthority {
-  /** Re-verified inside the SQLite writer reservation transaction before any lookup or write. */
-  verifyWriteAccess(mgr: EntityManager, request: AppendDerivedRequest): Promise<AuthorityDecision>;
-  /** Independent read authority for receipt lookup; checked before touching command_receipts to avoid existence leakage. */
-  verifyReceiptReadAccess(ds: DataSource, key: ReceiptKeyTuple): Promise<AuthorityDecision>;
+interface Target { workspace_id: string; database_incarnation: string }
+type ReceiptAction = "append_derived" | "read_receipt";
+type ReceiptScope = Pick<AppendDerivedRequest, "workspace_id" | "database_incarnation" | "backend" | "project_id" | "namespace" | "operation" | "request_key">;
+
+/** Internal maintenance contract. The application composition supplies this provider.
+ * Its registration is protected outside ordinary business writes and exports.
+ * Changes to the registration must serialize with the SQLite writer reservation.
+ * No production provider is installed by default. */
+export interface ReceiptRegistration extends Target {
+  readonly connectionEpoch: symbol;
+  readonly principal: string;
+  readonly namespace: string;
+  readonly projectId: string;
+  readonly maintenanceEpoch: string;
+  readonly authorizationEpoch: string;
+  readonly actions: readonly ReceiptAction[];
+  readonly custodian?: boolean;
+}
+export interface ReceiptMaintenanceProvider {
+  current(connection: ScopedSqliteConnection, manager: EntityManager): Promise<ReceiptRegistration | undefined>;
+}
+type Authorize = (manager: EntityManager, request: ReceiptScope, action: ReceiptAction) => Promise<void>;
+
+function unsupported(): IntentError {
+  return new IntentError("unsupported", "managed receipt authority is unavailable for this target and scope");
+}
+
+function sameRegistration(a: ReceiptRegistration, b: ReceiptRegistration): boolean {
+  return a.connectionEpoch === b.connectionEpoch && a.principal === b.principal && a.namespace === b.namespace
+    && a.projectId === b.projectId && a.workspace_id === b.workspace_id && a.database_incarnation === b.database_incarnation
+    && a.maintenanceEpoch === b.maintenanceEpoch && a.authorizationEpoch === b.authorizationEpoch
+    && a.custodian === b.custodian && a.actions.length === b.actions.length && a.actions.every(action => b.actions.includes(action));
+}
+
+/** Verify the actual connection and native identity, under the same manager used by the operation. */
+async function localIdentity(connection: ScopedSqliteConnection, mgr: EntityManager): Promise<Target & { write_capability: string }> {
+  connection.assertCurrent();
+  if (mgr.dataSource !== connection.dataSource || ormDialect(mgr) !== "sqlite") throw unsupported();
+  const databases = await mgr.query("PRAGMA database_list") as Array<{ name: string; file: string }>;
+  const main = databases.find(row => row.name === "main");
+  if (databases.length !== 1 || !main?.file || realpathSync(main.file) !== realpathSync(connection.file)) throw unsupported();
+  const versions = await mgr.query("PRAGMA main.user_version") as Array<{ user_version: number }>;
+  if (versions[0]?.user_version !== SCHEMA_VERSION) throw unsupported();
+  const rows = await mgr.query("SELECT workspace_id,database_incarnation,backend,write_capability FROM main.workspace_identity WHERE id='default'") as Array<Target & { backend: string; write_capability: string }>;
+  if (rows.length !== 1 || rows[0].backend !== "sqlite") throw unsupported();
+  return rows[0];
+}
+
+export interface ManagedReceiptService {
+  appendDerived(input: unknown): Promise<AppendDerivedSuccess>;
+  lookupReceipt(input: unknown): Promise<ReceiptLookup>;
+}
+const managedServices = new WeakSet<ManagedReceiptService>();
+export function isManagedReceiptService(value: unknown): value is ManagedReceiptService {
+  return typeof value === "object" && value !== null && managedServices.has(value as ManagedReceiptService);
+}
+
+/** Internal owner-bound service. Consumers receive the methods, never the provider or DataSource. */
+export function createManagedReceiptService(owner: ScopedOrm, invocation: InvocationOwner, provider?: ReceiptMaintenanceProvider): ManagedReceiptService {
+  let bound: ReceiptRegistration | undefined;
+  // TypeORM's SQLite DataSource shares one native connection. Serialize this service's transactions.
+  let pending: Promise<unknown> = Promise.resolve();
+  const withAuthority = <T>(work: (ds: DataSource, authorize: Authorize) => Promise<T>): Promise<T> => {
+    if (!provider) return Promise.reject(unsupported());
+    return invocation.run(async () => {
+      const operation = pending.then(async () => {
+        let entered = false;
+        try {
+          return await borrowScopedSqlite(owner, async connection => {
+            entered = true;
+            const authorize: Authorize = async (manager, request, action) => {
+              let identity: Awaited<ReturnType<typeof localIdentity>>;
+              let current: ReceiptRegistration | undefined;
+              try {
+                identity = await localIdentity(connection, manager);
+                current = await provider.current(connection, manager);
+                connection.assertCurrent();
+              } catch { throw unsupported(); }
+              if (!current || current.connectionEpoch !== connection.epoch || !current.principal || !current.maintenanceEpoch || !current.authorizationEpoch
+                || current.workspace_id !== identity.workspace_id || current.database_incarnation !== identity.database_incarnation
+                || request.workspace_id !== identity.workspace_id || request.database_incarnation !== identity.database_incarnation
+                || request.backend !== "sqlite" || request.operation !== APPEND_DERIVED_CONTRACT || request.namespace !== current.namespace || request.project_id !== current.projectId
+                || !Array.isArray(current.actions) || !current.actions.includes(action) || (action === "append_derived" && identity.write_capability !== "enabled")) throw unsupported();
+              if (bound && !sameRegistration(bound, current)) throw unsupported();
+              bound ??= Object.freeze({ ...current, actions: Object.freeze([...current.actions]) });
+              const projects = await manager.query("SELECT status FROM main.projects WHERE id=?", [request.project_id]) as Array<{ status: string }>;
+              if (action === "append_derived" && projects[0]?.status !== "active") throw new IntentError("conflict", "project is missing or not active", "version_conflict", "unknown");
+              if (action === "read_receipt" && projects.length === 0 && current.custodian !== true) throw unsupported();
+              connection.assertCurrent();
+            };
+            return work(connection.dataSource, authorize);
+          });
+        } catch (error) {
+          if (!entered) throw unsupported();
+          throw error;
+        }
+      });
+      pending = operation.catch(() => {});
+      return operation;
+    });
+  };
+  const service: ManagedReceiptService = Object.freeze({
+    appendDerived: (input: unknown) => withAuthority((ds, authorize) => appendDerivedCore(ds, input, authorize)),
+    lookupReceipt: (input: unknown) => withAuthority((ds, authorize) => lookupReceiptCore(ds, input, authorize)),
+  });
+  managedServices.add(service);
+  return service;
 }
 interface ReceiptRow {
   receipt_id: string; intent_schema_id: string; intent_sha256: string; canonical_intent: string; result_json: string; committed_at: string;
@@ -36,19 +139,6 @@ const sameText = (left: string, right: string): boolean => left.length === right
 const keyOf = (request: Pick<AppendDerivedRequest, "workspace_id" | "database_incarnation" | "backend" | "project_id" | "namespace" | "operation" | "request_key">) =>
   [request.workspace_id,request.database_incarnation,request.backend,request.project_id,request.namespace,request.operation,request.request_key];
 const where = (table: string) => KEY_COLUMNS.map(key => table + "." + key + "=?").join(" AND ");
-
-async function requireActiveProject(mgr: EntityManager, projectId: string): Promise<void> {
-  const projects = await mgr.query("SELECT id,status FROM projects WHERE id=?", [projectId]) as Array<{ id: string; status: string }>;
-  if (!projects.length || projects[0].status !== "active") throw new IntentError("conflict", "project is missing or not active", "version_conflict", "unknown");
-}
-
-async function requireTarget(mgr: EntityManager, request: AppendDerivedRequest, target: Target): Promise<void> {
-  if (request.backend !== "sqlite" || ormDialect(mgr) !== "sqlite") throw new IntentError("unsupported", "append-derived writes are SQLite-only; no fallback", "unsupported", "unknown");
-  if (request.workspace_id !== target.workspace_id || request.database_incarnation !== target.database_incarnation) {
-    throw new IntentError("unsupported", "workspace identity or history continuity is not writable; use an authorized fork, never rewrite the old target", "unsupported", "unknown");
-  }
-  await requireActiveProject(mgr, request.project_id);
-}
 
 async function receipt(mgr: EntityManager, request: AppendDerivedRequest): Promise<ReceiptRow | undefined> {
   const rows = await mgr.query("SELECT * FROM " + RECEIPT_TABLE + " WHERE " + where(RECEIPT_TABLE), keyOf(request)) as ReceiptRow[];
@@ -108,7 +198,7 @@ async function insertReceipt(mgr: EntityManager, request: AppendDerivedRequest, 
 async function appendDerivedCore(
   ds: DataSource,
   input: unknown,
-  authorize: (mgr: EntityManager, request: AppendDerivedRequest) => Promise<void>,
+  authorize: Authorize,
 ): Promise<AppendDerivedSuccess> {
   if (ormDialect(ds) !== "sqlite") throw new IntentError("unsupported", "append-derived writes are SQLite-only; no fallback", "unsupported");
   const request = parseAppendDerivedRequest(input);
@@ -117,7 +207,7 @@ async function appendDerivedCore(
   let callbackInvocations = 0;
   const result = await runTx(ds, async (mgr) => {
     callbackInvocations++;
-    await authorize(mgr, request);
+    await authorize(mgr, request, "append_derived");
     const existing = await receipt(mgr, request);
     if (existing) return { result: verifiedResult(existing, canonical, digest), replayed: true };
     await assertPreconditions(mgr, request);
@@ -142,42 +232,12 @@ async function appendDerivedCore(
   return { ...result.result, replayed: result.replayed, current_preconditions: "not_evaluated", txn_attempts: diagnostics.txnAttempts, callback_invocations: callbackInvocations };
 }
 
-/** Internal service only. target must come from native authorized recovery metadata; caller never supplies it. */
-export async function appendDerived(ds: DataSource, input: unknown, target: Target): Promise<AppendDerivedSuccess> {
-  return appendDerivedCore(ds, input, (mgr, request) => requireTarget(mgr, request, target));
-}
-
-/** D2 authority-bound write entry: re-verifies C3/C4 write authority inside the SQLite writer reservation transaction. */
-export async function appendDerivedWithAuthority(ds: DataSource, input: unknown, authority: TransactionAuthority): Promise<AppendDerivedSuccess> {
-  return appendDerivedCore(ds, input, async (mgr, request) => {
-    if (request.backend !== "sqlite" || ormDialect(mgr) !== "sqlite") throw new IntentError("unsupported", "append-derived writes are SQLite-only; no fallback", "unsupported");
-    const decision = await authority.verifyWriteAccess(mgr, request);
-    if (!decision.ok) throw new IntentError("unsupported", decision.reason, "unsupported");
-    await requireActiveProject(mgr, request.project_id);
-  });
-}
-
-/** Read-only lookup; match independently canonicalizes the complete expected request (including 1 MiB size check) before touching command_receipts. */
-export async function lookupReceipt(ds: DataSource, input:
+/** Typed lookup input for internal callers. The actual boundary validates unknown input. */
+export type ReceiptLookupInput =
   | { mode: "match"; expected_request: unknown }
-  | { mode: "key_only"; request: Pick<AppendDerivedRequest, "workspace_id" | "database_incarnation" | "backend" | "project_id" | "namespace" | "operation" | "request_key"> },
-  target: Target, readProject: (projectId: string) => Promise<boolean>): Promise<ReceiptLookup> {
-  if (ormDialect(ds) !== "sqlite") throw new IntentError("unsupported", "append-derived receipt lookup is unavailable on this backend; no fallback", "unsupported", "unknown");
-  const request = input.mode === "match" ? parseAppendDerivedRequest(input.expected_request) : input.request;
-  const canonical = input.mode === "match" ? canonicalIntent(request as AppendDerivedRequest) : undefined;
-  const digest = canonical !== undefined ? intentDigest(canonical) : undefined;
-  if (request.backend !== "sqlite" || request.workspace_id !== target.workspace_id || request.database_incarnation !== target.database_incarnation
-    || !await readProject(request.project_id)) throw new IntentError("unsupported", "receipt lookup target or project read is not authorized", "unsupported", "unknown");
-  const rows = await ds.query("SELECT * FROM " + RECEIPT_TABLE + " WHERE " + where(RECEIPT_TABLE), keyOf(request)) as ReceiptRow[];
-  if (!rows.length) return input.mode === "match" ? { mode: "match", status: "not_found", intent_match: "not_found" } : { mode: "key_only", status: "not_found", intent_match: "not_checked" };
-  if (rows.length !== 1) throw new IntentError("conflict", "request key is not unique", "intent_conflict", "unknown");
-  if (input.mode === "key_only") return { mode: "key_only", status: "found", intent_match: "not_checked", receipt_id: rows[0].receipt_id, intent_schema_id: rows[0].intent_schema_id };
-  try { return { mode: "match", status: "matched", intent_match: "matched", result: verifiedResult(rows[0], canonical!, digest!), current_preconditions: "not_evaluated" }; }
-  catch (error) { if (error instanceof IntentError && error.category === "intent_conflict") return { mode: "match", status: "conflict", intent_match: "conflict" }; throw error; }
-}
-
-/** D2 authority-bound receipt lookup: validates closed match/key_only union and canonical intent size before touching command_receipts. */
-export async function lookupReceiptWithAuthority(ds: DataSource, input: unknown, authority: TransactionAuthority): Promise<ReceiptLookup> {
+  | { mode: "key_only"; request: ReceiptScope };
+/** Validate the closed D2 lookup union and canonical size before receipt access. Both authorization and lookup use the same manager. */
+async function lookupReceiptCore(ds: DataSource, input: unknown, authorize: Authorize): Promise<ReceiptLookup> {
   if (ormDialect(ds) !== "sqlite") throw new IntentError("unsupported", "append-derived receipt lookup is unavailable on this backend; no fallback", "unsupported", "unknown");
   const parsed = parseReceiptLookupRequest(input);
   const canonical = parsed.mode === "match" ? canonicalIntent(parsed.expected_request) : undefined;
@@ -193,12 +253,13 @@ export async function lookupReceiptWithAuthority(ds: DataSource, input: unknown,
         request_key: parsed.expected_request.request_key,
       }
     : parsed.request;
-  const decision = await authority.verifyReceiptReadAccess(ds, key);
-  if (!decision.ok) throw new IntentError("unsupported", decision.reason, "unsupported", "unknown");
-  const rows = await ds.query("SELECT * FROM " + RECEIPT_TABLE + " WHERE " + where(RECEIPT_TABLE), keyOf(key)) as ReceiptRow[];
-  if (!rows.length) return parsed.mode === "match" ? { mode: "match", status: "not_found", intent_match: "not_found" } : { mode: "key_only", status: "not_found", intent_match: "not_checked" };
-  if (rows.length !== 1) throw new IntentError("conflict", "request key is not unique", "intent_conflict", "unknown");
-  if (parsed.mode === "key_only") return { mode: "key_only", status: "found", intent_match: "not_checked", receipt_id: rows[0].receipt_id, intent_schema_id: rows[0].intent_schema_id };
-  try { return { mode: "match", status: "matched", intent_match: "matched", result: verifiedResult(rows[0], canonical!, digest!), current_preconditions: "not_evaluated" }; }
-  catch (error) { if (error instanceof IntentError && error.category === "intent_conflict") return { mode: "match", status: "conflict", intent_match: "conflict" }; throw error; }
+  return ds.transaction(async manager => {
+    await authorize(manager, key, "read_receipt");
+    const rows = await manager.query("SELECT * FROM " + RECEIPT_TABLE + " WHERE " + where(RECEIPT_TABLE), keyOf(key)) as ReceiptRow[];
+    if (!rows.length) return parsed.mode === "match" ? { mode: "match", status: "not_found", intent_match: "not_found" } : { mode: "key_only", status: "not_found", intent_match: "not_checked" };
+    if (rows.length !== 1) throw new IntentError("conflict", "request key is not unique", "intent_conflict", "unknown");
+    if (parsed.mode === "key_only") return { mode: "key_only", status: "found", intent_match: "not_checked", receipt_id: rows[0].receipt_id, intent_schema_id: rows[0].intent_schema_id };
+    try { return { mode: "match", status: "matched", intent_match: "matched", result: verifiedResult(rows[0], canonical!, digest!), current_preconditions: "not_evaluated" }; }
+    catch (error) { if (error instanceof IntentError && error.category === "intent_conflict") return { mode: "match", status: "conflict", intent_match: "conflict" }; throw error; }
+  });
 }

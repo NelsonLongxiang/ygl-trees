@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { selfCheck } from "../../../verify/core/src/selfcheck";
+import { corpusDigest, selfCheck } from "../../../verify/core/src/selfcheck";
 import { verifyPolicyCorpus } from "../src/verify-tree";
 
 const REPO = resolve(__dirname, "../../../..");
@@ -129,6 +129,90 @@ describe("#518 S8 failure distillation rules & policy groups", () => {
     expect(negItem.status).toBe("fail");
     expect(negItem.detail).toContain("positive and negative scenarios");
   }, 60_000);
+
+  const pg1 = "pg-01-integration-gate-seq.json";
+  const pg2 = "pg-02-snapshot-retention-fallback.json";
+  const pg3 = "pg-03-contract-security-suite.json";
+  const warn = "positive-advisory-warn-does-not-block";
+  const fallback = "positive-unwritable-retain-switches-to-ephemeral";
+  const businessFail = "negative-nondisclosure-violation-short-circuits-tx-chain";
+  const infra = "negative-all-strategies-infra-blocked";
+
+  const invalidScenarios: Array<{ title: string; file: string; name: string; mutate: (sc: any) => void; detail: string }> = [
+    { title: "verdict", file: pg2, name: fallback, mutate: sc => { sc.expect.verdict = "FAIL"; }, detail: "verdict" },
+    { title: "blocked", file: pg1, name: warn, mutate: sc => { sc.expect.blocked = true; }, detail: "blocked" },
+    { title: "selected", file: pg2, name: fallback, mutate: sc => { sc.expect.selected.snapshot_strategy = "retain_and_judge"; }, detail: "selected mismatch" },
+    { title: "warning_nodes", file: pg1, name: warn, mutate: sc => { sc.expect.warning_nodes = []; }, detail: "warning mismatch" },
+    { title: "missing leaf despite matching INFRA_BLOCKED expectation", file: pg2, name: infra, mutate: sc => { delete sc.leaf_verdicts.ephemeral_judge_with_cleanup; }, detail: "ephemeral_judge_with_cleanup" },
+    { title: "misspelled leaf", file: pg2, name: infra, mutate: sc => { delete sc.leaf_verdicts.retain_and_judge; sc.leaf_verdicts.retain_and_judg = "INFRA_BLOCKED"; }, detail: "retain_and_judg" },
+    { title: "invalid verdict", file: pg2, name: infra, mutate: sc => { sc.leaf_verdicts.retain_and_judge = "TYPO"; }, detail: "retain_and_judge" },
+    { title: "business FAIL relabelled with a consistent projection", file: pg3, name: businessFail, mutate: sc => {
+      sc.leaf_verdicts.union_nondisclosure = "INFRA_BLOCKED";
+      sc.expect.verdict = "INFRA_BLOCKED";
+    }, detail: "negative witness mismatch (union_nondisclosure)" },
+    { title: "missing negative witness", file: pg3, name: businessFail, mutate: sc => { delete sc.negative_witness; }, detail: "negative witness mismatch" },
+  ];
+  it.each(invalidScenarios)("selfCheck rejects $title through the real policy verifier", async ({ title, file, name, mutate, detail }) => {
+    const dir = copyCorpus(`invalid-${invalidScenarios.findIndex(entry => entry.title === title)}`);
+    const path = join(dir, "policies", file);
+    const doc = JSON.parse(readFileSync(path, "utf8"));
+    const scenario = doc.scenarios.find((sc: any) => sc.name === name);
+    expect(scenario).toBeDefined();
+    mutate(scenario);
+    writeFileSync(path, JSON.stringify(doc, null, 2) + "\n");
+    // Re-freeze the isolated copy so the digest ring cannot account for the rejection.
+    const manifestPath = join(dir, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, ...corpusDigest(dir) }, null, 2) + "\n");
+    const result = await selfCheck({ corpusDir: dir, policyVerifier: verifyPolicyCorpus, caseLimit: 1 });
+    expect(result.items.find(item => item.id === "corpus-digest")?.status).toBe("ok");
+    const ring = result.items.find(item => item.id === "corpus-policies");
+    expect(ring?.status).toBe("fail");
+    expect(ring?.detail).toContain(`${doc.policy_id}/${name}`);
+    expect(ring?.detail).toContain(detail);
+    expect(result.ok).toBe(false);
+  }, 60_000);
+
+  it.each(["positive", "negative"])("selfCheck requires %s policy scenarios", async polarity => {
+    const dir = copyCorpus(`missing-${polarity}`);
+    const path = join(dir, "policies", pg1);
+    const doc = JSON.parse(readFileSync(path, "utf8"));
+    doc.scenarios = doc.scenarios.filter((sc: any) => sc.polarity !== polarity);
+    writeFileSync(path, JSON.stringify(doc, null, 2) + "\n");
+    const result = await selfCheck({ corpusDir: dir, policyVerifier: verifyPolicyCorpus, caseLimit: 1 });
+    const ring = result.items.find(item => item.id === "corpus-policies");
+    expect(ring?.status).toBe("fail");
+    expect(ring?.detail).toContain(pg1);
+    expect(ring?.detail).toContain("requires positive and negative scenarios");
+  }, 60_000);
+
+  it("selfCheck requires the explicit Tree Contract 1.3 policy version", async () => {
+    const dir = copyCorpus("old-tree-contract");
+    const path = join(dir, "policies", pg1);
+    const doc = JSON.parse(readFileSync(path, "utf8"));
+    doc.tree_spec.tree_contract_version = "1.2";
+    writeFileSync(path, JSON.stringify(doc, null, 2) + "\n");
+    const result = await selfCheck({ corpusDir: dir, policyVerifier: verifyPolicyCorpus, caseLimit: 1 });
+    const ring = result.items.find(item => item.id === "corpus-policies");
+    expect(ring?.status).toBe("fail");
+    expect(ring?.detail).toContain(`${pg1}: tree_contract_version must be 1.3`);
+  }, 60_000);
+
+  it("pins the business and infrastructure witnesses to their original scenarios", () => {
+    const expected = {
+      "negative-merge-conflict-short-circuits-downstream": { leaf: "merge_clean", verdict: "FAIL" },
+      "negative-fallback-finds-security-violation": { leaf: "ephemeral_judge_with_cleanup", verdict: "FAIL" },
+      "negative-all-strategies-infra-blocked": { leaf: "retain_and_judge", verdict: "INFRA_BLOCKED" },
+      "negative-nondisclosure-violation-short-circuits-tx-chain": { leaf: "union_nondisclosure", verdict: "FAIL" },
+      "negative-pg-infra-blocked-stays-infra-blocked-under-quorum-1_3": { leaf: "pg_leg", verdict: "INFRA_BLOCKED" },
+    };
+    const witnesses: Record<string, unknown> = {};
+    for (const file of [pg1, pg2, pg3]) {
+      const doc = JSON.parse(readFileSync(join(CORPUS, "policies", file), "utf8"));
+      for (const sc of doc.scenarios.filter((entry: any) => entry.polarity === "negative")) witnesses[sc.name] = sc.negative_witness;
+    }
+    expect(witnesses).toEqual(expected);
+  });
 
   it("CLI verify self-check --json passes corpus-digest, corpus-cases (67), and corpus-policies (3 groups / 10 scenarios)", () => {
     const home = join(rootTmp, "cli-home");

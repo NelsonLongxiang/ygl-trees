@@ -16,7 +16,7 @@
      - `FD-06`（`#540` #1/#2）：删项目历史保管读权隔离（N04）与受管关闭期在途事务排空；
      - `FD-07`（`#541`）：重构故障/安全边界覆盖（快照留存失败零副本泄漏与 HTTP 服务端 `commandAllowlist` / `422` 映射）。
   2. 新增 `corpus/policies/`（Tree Contract 1.3 策略组语料 3 组 10 场景：`PG-01` 顺序合成闸 `seq` + `warn`、`PG-02` 快照留存故障切换 `first_decisive`、`PG-03` 公开契约与双后端 `quorum(2)` 发布闸），纳入 `corpus/manifest.json` 冻结集，并接入 `verify self-check` 的 `corpus-policies` 环（CLI 注入 `verify-tree.ts` 实跑 Tree 1.3 验证与阻断投影）。
-  3. digest `1c8323b7ceb951b4…`（209 文件）→ `759bd2edc2ad648d…`（268 文件）。
+  3. #545 评审返修：策略组场景必须显式声明全部叶子判定，负例通过 `negative_witness` 钉住实际执行的业务 FAIL 或 INFRA_BLOCKED 叶子；测试覆盖期望投影错误、负例或版本缺失，以及重冻后自洽降级。digest `1c8323b7ceb951b4…`（209 文件）→ `8944fc3b247983c5…`（268 文件）。
 
 ## contract_version 1.4 + corpus_version 1.5（2026-12-18，#518 第二片：count/exists 谓词空扫描域一致性）
 
