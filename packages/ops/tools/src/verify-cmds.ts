@@ -58,6 +58,18 @@ import { AsOfError, normalizeAsOf } from "./as-of";
 import { PRUNE_FLAGS, prunePreflight, runPruneCommand } from "./verify-prune";
 import { PACK_FLAGS, packPreflight } from "./verify-pack";
 import { runPackRegistry } from "./verify-pack-registry";
+import {
+  aggregateTreeVerdict,
+  computeBlockingProjection,
+  toTreeVerdict,
+  treeContractVersionOf,
+  validateTreeSpec,
+  type TreeBlockingProjection,
+  type TreeSpec,
+  type TreeSpecNode,
+} from "./verify-tree";
+export { aggregateTreeVerdict, toTreeVerdict };
+export type { TreeSpec, TreeSpecNode };
 
 const KINDS = ["materials", "specs", "reports", "registrations", "binaries", "trees", "tree-reports"] as const;
 
@@ -122,244 +134,12 @@ export function decodeMaterialText(buf: Buffer): { ok: true; text: string; encod
   return { ok: true, text, encoding };
 }
 
-/** A1 契约 v1.0（docs/reviews/verify-tree-run-contract.md）：树 spec 冻结面。 */
-export interface TreeSpecNode {
-  id: string;
-  kind: "leaf" | "group";
-  spec_id?: string;
-  spec_version?: number;
-  /** optional frozen snapshot binding (contract v1.1 V21) */
-  db?: string;
-  aggregate?: string;
-  children?: string[];
-}
-export interface TreeSpec {
-  tree_spec_id: string;
-  tree_spec_version: 1;
-  tree_spec_sha256: string;
-  source_material_id: string;
-  title: string;
-  created: string;
-  root: string;
-  nodes: TreeSpecNode[];
-  pinned: Record<string, string>;
-  /** Q8（v1.2 §2.1）：冻结的 target 投影 {kind,id,sha256?}——prepare 期钉死，
-   *  进 canonical digest；run 期以此为基准比对全叶 data_source。 */
-  target?: { kind: string; id: string; sha256?: string };
-  /** Q8：subject = repo + commit（跨 repo/commit 不声称可比）。 */
-  subject?: { repo: string; commit: string };
-  /** G8（v1.2 §0）：tree spec 冻结引擎/语料/契约版本——prepare 期校验实况。 */
-  engine_version?: string;
-  corpus_version?: string;
-  contract_version?: string;
-}
-
-/** Freeze-time validation (A1 §3.1): everything invalid → rc=2. */
-function validateTreeSpec(
-  raw: any,
-  materialId: string,
-  title: string,
-  specExists: (id: string) => boolean
-): { spec?: TreeSpec; error?: string } {
-  if (!raw || typeof raw !== "object") return { error: "tree spec must be a JSON object" };
-  if (raw.tree_spec_version !== 1) return { error: "tree_spec_version must be 1" };
-  if (typeof raw.root !== "string" || !raw.root) return { error: "root must be a node id" };
-  // Q8：target 投影（kind+id 恒定，sha256 可选）
-  let target: { kind: string; id: string; sha256?: string } | undefined;
-  if (raw.target !== undefined) {
-    if (!raw.target || typeof raw.target !== "object") return { error: "target must be {kind,id[,sha256]}" };
-    if (typeof raw.target.kind !== "string" || !raw.target.kind) return { error: "target.kind required" };
-    if (typeof raw.target.id !== "string" || !raw.target.id) return { error: "target.id required" };
-    if (raw.target.sha256 !== undefined && (typeof raw.target.sha256 !== "string" || !/^sha256:[0-9a-f]{64}$/.test(raw.target.sha256))) {
-      return { error: "target.sha256 must be sha256:<64hex>" };
-    }
-    target = { kind: raw.target.kind, id: raw.target.id, ...(raw.target.sha256 ? { sha256: raw.target.sha256 } : {}) };
-  }
-  if (!Array.isArray(raw.nodes) || !raw.nodes.length) return { error: "nodes must be a non-empty array" };
-  const nodes: TreeSpecNode[] = [];
-  const byId = new Map<string, TreeSpecNode>();
-  for (const n of raw.nodes) {
-    if (!n || typeof n !== "object") return { error: "node must be an object" };
-    if (typeof n.id !== "string" || !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(n.id)) return { error: "bad node id: " + String(n.id) };
-    if (byId.has(n.id)) return { error: "duplicate node id: " + n.id };
-    // 缺陷③（总工席 direct-085b7275，业务实盘材料 vocab drift）：入口容差——kind:"agg"
-    // 归一化为 canonical "group"；冻结 spec 只存 canonical 词表（digest 不变）。
-    const rawKind = String(n.kind ?? "");
-    const canonicalKind = rawKind === "agg" ? "group" : rawKind;
-    if (canonicalKind !== "leaf" && canonicalKind !== "group") return { error: "node " + n.id + ": kind must be leaf|group (got: " + JSON.stringify(n.kind) + ")" };
-    const node: TreeSpecNode = { id: n.id, kind: canonicalKind as "leaf" | "group" };
-    if (n.kind === "leaf") {
-      if (typeof n.spec_id !== "string" || !n.spec_id) return { error: "leaf " + n.id + ": spec_id required" };
-      if (!specExists(n.spec_id)) return { error: "leaf " + n.id + ": spec not found: " + n.spec_id + " (prepare it first)" };
-      node.spec_id = n.spec_id;
-      if (Number.isInteger(n.spec_version)) node.spec_version = n.spec_version;
-      if (n.db !== undefined) {
-        if (typeof n.db !== "string" || !n.db) return { error: "leaf " + n.id + ": db must be a snapshot path" };
-        node.db = n.db;
-      }
-      if (n.children !== undefined) return { error: "leaf " + n.id + ": children not allowed" };
-    } else {
-      if (!Array.isArray(n.children) || (n.children as any[]).some((c) => typeof c !== "string")) {
-        return { error: "group " + n.id + ": children must be an array of node ids" };
-      }
-      if (!n.children.length) return { error: "group " + n.id + ": empty group rejected (Q6)" };
-      // 缺陷④（总工席 direct-085b7275）：op → aggregate 入口别名（容差在入口，冻结面 canonical）；
-      // 双给属冲突——报错不静默择一（监督席 direct-6a421e26 建议 a）。
-      if (n.aggregate !== undefined && n.op !== undefined) {
-        return { error: "group " + n.id + ": both aggregate and op given — pick one (op is an alias of aggregate)" };
-      }
-      const aggRaw = n.aggregate !== undefined ? n.aggregate : n.op;
-      const agg = String(aggRaw ?? "");
-      if (agg === "all_pass" || agg === "count_fail") {
-        node.aggregate = agg;
-      } else {
-        const qm = /^quorum\(([0-9]+)\)$/.exec(agg);
-        if (!qm) {
-          const named = aggRaw === undefined ? "aggregate" : (n.aggregate !== undefined ? "aggregate '" + agg + "'" : "op '" + agg + "'");
-          return { error: "group " + n.id + ": unknown " + named + " (want all_pass|count_fail|quorum(N) — 'op' is accepted as an alias of 'aggregate')" };
-        }
-        const q = Number(qm[1]);
-        if (!Number.isInteger(q) || q < 1 || q > n.children.length) {
-          return { error: "group " + n.id + ": quorum(N) needs 1 <= N <= " + n.children.length };
-        }
-        node.aggregate = "quorum(" + q + ")";
-      }
-      node.children = [...n.children];
-    }
-    nodes.push(node);
-    byId.set(node.id, node);
-  }
-  // reachability + dangling + cycle + depth (Q7 = 16)
-  const seen = new Set<string>();
-  const stack = new Set<string>();
-  const walk = (id: string, depth: number): string | null => {
-    if (depth > 16) return "tree depth exceeds 16 at node " + id + " (Q7)";
-    if (stack.has(id)) return "cycle detected at node " + id;
-    if (seen.has(id)) return "node reached twice: " + id;
-    const n = byId.get(id);
-    if (!n) return "dangling child reference: " + id;
-    stack.add(id);
-    seen.add(id);
-    for (const c of n.children ?? []) {
-      const err = walk(c, depth + 1);
-      if (err) return err;
-    }
-    stack.delete(id);
-    return null;
-  };
-  const walkErr = walk(raw.root, 0);
-  if (walkErr) return { error: walkErr };
-  if (seen.size !== nodes.length) {
-    const missing = nodes.map((n) => n.id).filter((id) => !seen.has(id));
-    return { error: "unreachable node(s) from root: " + missing.join(", ") };
-  }
-  // pinned frozen at prepare (v0.3 R-2): leaf ids only, sha256 shape.
-  const pinned: Record<string, string> = {};
-  if (raw.pinned !== undefined) {
-    if (!raw.pinned || typeof raw.pinned !== "object" || Array.isArray(raw.pinned)) {
-      return { error: "pinned must be an object {nodeId: sha256}" };
-    }
-    for (const [nid, sha] of Object.entries(raw.pinned as Record<string, unknown>)) {
-      const node = byId.get(nid);
-      if (!node) return { error: "pinned target not found: " + nid };
-      if (node.kind !== "leaf") return { error: "pinned target must be a leaf: " + nid };
-      if (typeof sha !== "string" || !/^(?:sha256:)?[0-9a-f]{64}$/.test(sha)) {
-        return { error: "pinned " + nid + ": sha256 must be 64 lowercase hex chars (optionally sha256: prefix)" };
-      }
-      pinned[nid] = sha.startsWith("sha256:") ? sha : "sha256:" + sha;
-    }
-  }
-  // Q8/G8：canonical 覆盖 root/nodes/pinned/target/subject/engine pin——
-  // 冻结主体与引擎面，任何一项变化都换新 tree_spec_id。
-  const subject = raw.subject && typeof raw.subject === "object"
-    ? { repo: String(raw.subject.repo ?? ""), commit: String(raw.subject.commit ?? "") }
-    : undefined;
-  const canonical = jcsCanonical({
-    root: raw.root,
-    nodes: nodes.slice().sort((a, b) => a.id.localeCompare(b.id)),
-    pinned,
-    target: target ?? null,
-    subject: subject ?? null,
-    engine_version: raw.engine_version !== undefined ? String(raw.engine_version) : null,
-    corpus_version: raw.corpus_version !== undefined ? String(raw.corpus_version) : null,
-    contract_version: raw.contract_version !== undefined ? String(raw.contract_version) : null,
-  });
-  const digest = sha256(canonical);
-  return {
-    spec: {
-      tree_spec_id: "ts_" + short(digest),
-      tree_spec_version: 1,
-      tree_spec_sha256: digest,
-      source_material_id: materialId,
-      title,
-      created: new Date().toISOString(),
-      root: raw.root,
-      nodes,
-      pinned,
-      ...(target ? { target } : {}),
-      ...(subject ? { subject } : {}),
-      ...(raw.engine_version !== undefined ? { engine_version: String(raw.engine_version) } : {}),
-      ...(raw.corpus_version !== undefined ? { corpus_version: String(raw.corpus_version) } : {}),
-      ...(raw.contract_version !== undefined ? { contract_version: String(raw.contract_version) } : {}),
-    },
-  };
-}
-
-
-/** 树节点五值映射（v1.2 §2.4）：叶 report 的 ERROR/NEEDS-MATERIAL 不进 nodes[].verdict
- *  的五值枚举——映射到 INFRA_BLOCKED（保守：既非通过也非业务失败），原四值留在
- *  report_verdict 供审计。 */
-export function toTreeVerdict(reportOverall: string): string {
-  const v = String(reportOverall).toUpperCase();
-  if (v === "PASS" || v === "FAIL") return v;
-  // ERROR / NEEDS-MATERIAL / 其他 → INFRA_BLOCKED（树五值内最保守）
-  return "INFRA_BLOCKED";
-}
-
-/** A1 五值聚合（契约 v1.2 Q10-B）：全序 NEUTRALIZED > STALE > FAIL > INFRA_BLOCKED > PASS。
- *
- *  算法 = 基础结果（算子+遮蔽序）→ Q10-B cap（只封顶 PASS，不降级 FAIL）。
- *  STALE：沿父链传播、阻断 PASS（不稀释 FAIL——被遮蔽的 FAIL 在 nodes[]/审计可见）。
- *  quorum 分母只计 PASS+FAIL（ERROR/NEUTRALIZED/STALE 不进分母）。
- *  纯函数，导出以便单测直接钉 5×5 矩阵。 */
-export function aggregateTreeVerdict(op: string, verdicts: string[]): string {
-  const vs = verdicts.map((v) => String(v).toUpperCase());
-  // ── 第 1 步：基础结果（不看 ERROR cap；按算子 + 全序遮蔽）──
-  // NEUTRALIZED > STALE 恒最高（阻断 PASS，不稀释 FAIL——被遮蔽 FAIL 在 nodes[] 可见）
-  if (vs.includes("NEUTRALIZED")) return "NEUTRALIZED";
-  if (vs.includes("STALE")) return "STALE";
-  let base: string;
-  if (op.startsWith("quorum(")) {
-    const n = Number(op.slice(7, -1));
-    const pass = vs.filter((v) => v === "PASS").length;
-    const fail = vs.filter((v) => v === "FAIL").length;
-    // 分母只计 PASS+FAIL；ERROR/NEUTRALIZED/STALE 不进分母
-    if (pass >= n) base = "PASS";
-    else if (fail > 0 || pass > 0) base = "FAIL";
-    else base = "INFRA_BLOCKED";
-  } else if (vs.includes("FAIL")) {
-    base = "FAIL"; // any FAIL → FAIL（非 quorum 算子）
-  } else if (vs.includes("ERROR")) {
-    base = "INFRA_BLOCKED"; // 无 FAIL 但有 ERROR → 不可判定（Q10-B 前身）
-  } else if (vs.length > 0 && vs.every((v) => v === "PASS")) {
-    base = "PASS";
-  } else {
-    base = "INFRA_BLOCKED"; // NEEDS-MATERIAL / 空子集 → 保守 INFRA_BLOCKED
-  }
-  // ── 第 2 步：Q10-B cap——只封顶 PASS，不降级 FAIL/INFRA_BLOCKED ──
-  // 裁定补正（fdc 2026-10-25）：cap 只作用于 PASS。FAIL+ERROR=FAIL、FAIL+INFRA_BLOCKED=FAIL、
-  // PASS+ERROR=INFRA_BLOCKED。quorum 基础 PASS 被 cap；基础 FAIL 保持 FAIL。
-  if (base === "PASS" && (vs.includes("ERROR") || vs.includes("INFRA_BLOCKED"))) {
-    return "INFRA_BLOCKED";
-  }
-  return base;
-}
-
 /** A1 tree run：叶真跑（runVerify+archive）或 pinned 归档回读，后序聚合，写树报告。
- *  组层自 0.114.20 起生成真实 report+archive（合成 spec + buildArchive
- *  skipMaterials + registry 登记）；v1.2 五态（STALE）与 JCS digest 待 Q10 返工。 */
+ *  支持树契约 v1.2（all_pass/count_fail/quorum）与 v1.3（quorum 可判定性、count_fail(k)、
+ *  seq、first_decisive、severity block|warn 阻断投影）。 */
 async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<number> {
   const p = paths(env);
+  const treeContract = treeContractVersionOf(spec);
   let producer: ReturnType<typeof loadProducerFile>;
   try { producer = loadProducerFile(args.flags.provenance); }
   catch (error: any) { bad(ctx, error.message); return error.code ? 1 : 2; }
@@ -405,16 +185,77 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   };
   const nodes: any[] = [];
   const pinnedShas: Record<string, string> = { ...spec.pinned };
-  const failed: string[] = [];
+  const markSkippedSubtree = (skipId: string, reason: string): void => {
+    const sn = nodeById.get(skipId);
+    if (!sn) return;
+    nodes.push({
+      node_id: sn.id,
+      kind: sn.kind,
+      ...(sn.spec_id ? { spec_id: sn.spec_id } : {}),
+      ...(sn.aggregate ? { aggregate: sn.aggregate } : {}),
+      ...(sn.children ? { children: sn.children } : {}),
+      verdict: "SKIPPED",
+      skipped: true,
+      skipped_reason: reason,
+    });
+    for (const cid of sn.children ?? []) {
+      markSkippedSubtree(cid, reason);
+    }
+  };
   const evalNode = async (id: string): Promise<string> => {
     const n = nodeById.get(id);
     if (!n) throw new Error("tree node missing: " + id);
     if (n.kind === "group") {
+      const agg = String(n.aggregate);
+      const children = n.children ?? [];
       const childVerdicts: string[] = [];
-      for (const c of n.children ?? []) childVerdicts.push(await evalNode(c));
-      const verdict = aggregateTreeVerdict(String(n.aggregate), childVerdicts);
+      let selectedChild: string | null | undefined;
+      let strategyTrace: Array<Record<string, unknown>> | undefined;
+
+      if (agg === "seq") {
+        let stopReason = "";
+        for (const cid of children) {
+          if (stopReason) {
+            markSkippedSubtree(cid, stopReason);
+            continue;
+          }
+          const cv = await evalNode(cid);
+          childVerdicts.push(cv);
+          if (cv !== "PASS") {
+            stopReason = `short-circuited by seq group ${n.id} after ${cid} returned ${cv}`;
+          }
+        }
+      } else if (agg === "first_decisive") {
+        selectedChild = null;
+        strategyTrace = [];
+        const strategies = n.strategies ?? [];
+        let stopReason = "";
+        for (let i = 0; i < children.length; i++) {
+          const cid = children[i];
+          const st = strategies[i];
+          const meta = st ? { precondition: st.precondition, success_when: st.success_when, switch_on: st.switch_on } : {};
+          if (stopReason) {
+            markSkippedSubtree(cid, stopReason);
+            strategyTrace.push({ node_id: cid, verdict: "SKIPPED", action: "skipped", ...meta });
+            continue;
+          }
+          const cv = await evalNode(cid);
+          childVerdicts.push(cv);
+          if (cv !== "INFRA_BLOCKED") {
+            selectedChild = cid;
+            stopReason = `short-circuited by first_decisive group ${n.id}: ${cid} decided ${cv}`;
+            strategyTrace.push({ node_id: cid, verdict: cv, action: "selected", ...meta });
+          } else {
+            strategyTrace.push({ node_id: cid, verdict: cv, action: i + 1 < children.length ? "switched" : "exhausted", ...meta });
+          }
+        }
+      } else {
+        for (const c of children) childVerdicts.push(await evalNode(c));
+      }
+
+      const verdict = aggregateTreeVerdict(agg, childVerdicts, treeContract);
       // §3.1/S-3: every level is a real report + archive. A group report is a
-      // standard-shaped VerifyReport whose asserts are the children; the tree
+      // standard-shaped VerifyReport whose asserts are the executed children; the tree
       // verdict rides in the additive `tree` envelope (archive verifier checks
       // the standard fold, which stays consistent for PASS/FAIL/ERROR).
       let groupReportId: string | null = null;
@@ -431,9 +272,12 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
         };
         mkdirSync(join(p.specs, gSpecId), { recursive: true });
         writeJson(join(p.specs, gSpecId, "spec.json"), gSpec);
-        const childNodes = nodes.filter((x) => (n.children ?? []).includes(x.node_id));
+        const childNodes = nodes.filter((x) => children.includes(x.node_id) && x.skipped !== true);
         const vu = childNodes.map((c) => ({
-          id: c.node_id, role: "assert" as const,
+          id: c.node_id,
+          // For first_decisive with a decisive selection, earlier switched-over attempts
+          // stay auditable as role:"source" so the ordinary fold agrees with the selected child.
+          role: (agg === "first_decisive" && selectedChild && c.node_id !== selectedChild ? "source" : "assert") as "source" | "assert",
           // Tree-only states remain in the tree envelope; ordinary VUs use the archive fold.
           verdict: ["PASS", "FAIL", "NEEDS-MATERIAL"].includes(c.verdict) ? c.verdict : "ERROR",
           severity: "S3" as const, source_clause: "tree child " + c.node_id,
@@ -447,7 +291,13 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
           verifier: { mode: "open", engine_version: gSpec.verifier.engine_version, spec_version: 1, corpus_version: gSpec.verifier.corpus_version, sealed_review: false },
           as_of: gSpec.as_of, summary, overall, reason: "tree group aggregation (" + n.aggregate + ")",
           vu, exceptions: [],
-          tree: { tree_spec_id: spec.tree_spec_id, node_id: n.id, verdict, aggregate: n.aggregate },
+          tree: {
+            tree_spec_id: spec.tree_spec_id,
+            node_id: n.id,
+            verdict,
+            aggregate: n.aggregate,
+            ...(selectedChild !== undefined ? { selected_child: selectedChild } : {}),
+          },
         };
         gReport.payload_sha256 = payloadHash(gReport);
         writeJson(join(p.reports, gRunId + ".json"), gReport);
@@ -466,6 +316,8 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       }
       nodes.push({
         node_id: n.id, kind: "group", aggregate: n.aggregate, children: n.children, verdict,
+        ...(selectedChild !== undefined ? { selected_child: selectedChild } : {}),
+        ...(strategyTrace ? { strategy_trace: strategyTrace } : {}),
         report_id: groupReportId, archive_sha256: groupArchive?.archive_sha256 ?? null,
         ...(groupArchive?.path ? { archive_path: groupArchive.path } : {}),
         ...(groupArchive?.error ? { archive_error: groupArchive.error } : {}),
@@ -630,16 +482,25 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   try {
     const verdict = await evalNode(spec.root);
     const roundId = "r" + Date.now().toString(36);
-    // G8（v1.2 裁定）：verdict_digest 走 JCS（RFC 8785）canonical——键全序、
-    // 无空白、数字最短表示；覆盖判定投影（tree_spec_sha256/root/target/nodes/pinned），
-    // 不含 audit/时钟/archive 字节。
+    let blockingProjection: TreeBlockingProjection | undefined;
+    if (treeContract === "1.3") {
+      blockingProjection = computeBlockingProjection(spec, nodes);
+    }
+    const sortedNodes = nodes.slice().sort((a, b) => String(a.node_id).localeCompare(String(b.node_id)));
+    const is13 = treeContract === "1.3";
     const verdictDigest = sha256(jcsCanonical({
+      ...(is13 ? { tree_contract_version: "1.3", blocking_projection: blockingProjection } : {}),
       tree_spec_sha256: spec.tree_spec_sha256,
       root: spec.root,
       target: (spec as any).target ?? null,
-      nodes: nodes.slice().sort((a, b) => String(a.node_id).localeCompare(String(b.node_id))).map((n) => ({
-        id: n.node_id, verdict: n.verdict, aggregate: n.aggregate ?? null, pinned: n.pinned === true,
-        stale: n.stale === true, report_verdict: n.report_verdict ?? null,
+      nodes: sortedNodes.map((n) => ({
+        id: n.node_id,
+        verdict: n.verdict,
+        aggregate: n.aggregate ?? null,
+        pinned: n.pinned === true,
+        stale: n.stale === true,
+        report_verdict: n.report_verdict ?? null,
+        ...(is13 ? { skipped: n.skipped === true, selected_child: n.selected_child ?? null, severity: n.severity ?? "block", blocking: n.blocking === true } : {}),
       })),
       pinned: pinnedShas,
     }));
@@ -647,11 +508,13 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     // 不再从 verdict_digest 派生（同输入双跑 digest 仍相等，但 run id 必须不同）。
     const treeRunId = "tr_" + short(sha256(verdictDigest + "|" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)));
     const treeReport = {
+      tree_contract_version: treeContract,
       tree_run_id: treeRunId,
       tree_spec_id: spec.tree_spec_id,
       tree_spec_sha256: spec.tree_spec_sha256,
       round_id: roundId,
       verdict,
+      ...(blockingProjection ? { blocking_projection: blockingProjection } : {}),
       verdict_digest: verdictDigest,
       audit: { generated_at: new Date().toISOString(), host: process.platform, duration_ms: 0 },
       nodes,
@@ -1373,13 +1236,13 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         bad(ctx, "tree spec invalid: " + res.error);
         return 2;
       }
-      // G8（v1.2 §0）：tree spec 冻结的引擎面必须与实况一致——不一致拒跑（rc2，
+      // G8（v1.2 §0 / v1.3）：tree spec 冻结的引擎面必须与实况一致——不一致拒跑（rc2，
       // 点名字段）。冻结的是「哪套引擎产出的判定」，引擎换了判定不可比。
       {
         const actual = {
           engine_version: String((env as any).version || ""),
           corpus_version: CORPUS_VERSION,
-          contract_version: "1.2",
+          contract_version: treeContractVersionOf(res.spec),
         };
         const claimed = {
           engine_version: res.spec.engine_version,
@@ -1431,6 +1294,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       if (ctx.json) {
         emitJson(ctx, {
           tree_spec_id: res.spec.tree_spec_id,
+          tree_contract_version: treeContractVersionOf(res.spec),
           tree_spec_sha256: res.spec.tree_spec_sha256,
           title: res.spec.title,
           root: res.spec.root,
