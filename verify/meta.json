@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "35684358b3e01ff4156a85792f506436552d0087e6e5457a1261c9ac5653b600",
+      "sha256": "be68ba7a8112886228a19c65d53ba610cb7b5ad67f4bc8e98ae73e72061371c2",
       "role": "gate"
     },
     {
@@ -2360,6 +2360,14 @@
       "reason": "#534 round 6: require Git evidence for independent path subjects",
       "actor": "3bfee4b9",
       "at": "2026-12-18T15:18:07.353Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "35684358b3e01ff4156a85792f506436552d0087e6e5457a1261c9ac5653b600",
+      "new_sha256": "be68ba7a8112886228a19c65d53ba610cb7b5ad67f4bc8e98ae73e72061371c2",
+      "reason": "#534 round 7: verify historical path-state statements against both Git trees",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T16:25:22.978Z"
     }
   ],
   "kind": "engine",

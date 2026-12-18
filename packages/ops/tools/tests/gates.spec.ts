@@ -254,6 +254,18 @@ describe("#96 G4 commit-claims", () => {
       } finally { cleanup(root); }
     });
 
+    it("reference-only: a verified absent file is an independent historical path-state statement", () => {
+      const { root, commit, g4 } = scratchRepo("ygl-g4-absent-");
+      try {
+        // Historical squash messages preserve literal backslash-n boundaries.
+        commit("docs: archived review\n\n守则实测: scripts/gen.mjs / verify/meta.json 与 master diff 0 行；\\ndocs/plan-archive.md 不存在；G11 docs_active_bytes 817286/880000", "docs/a.md");
+        const j = g4();
+        expect(j).toMatchObject({ rc: 0, ok: true, misses: [] });
+        expect(j.exempted.map((x: any) => x.path).sort()).toEqual(["scripts/gen.mjs", "verify/meta.json"]);
+        expect(j.exempted.every((x: any) => x.via === "reference-only")).toBe(true);
+      } finally { cleanup(root); }
+    });
+
     // 3a：豁免措辞必须直接指向该路径；对别的对象说的话，不连带豁免同句里的真实缺失。
     it.each([
       ["no-unrelated about another object", "- src/leaked.ts hardened; no unrelated schema changes in this pass", "src/leaked.ts"],
@@ -523,6 +535,22 @@ describe("#96 G4 commit-claims", () => {
     expect(jOk).toMatchObject({ gate: "G4", ok: true, commits: 52, misses: [] });
     expect(jOk.exempted).toHaveLength(1);
     expect(jOk.exempted[0]).toMatchObject({ short: "e8600f2f", path: "verify/meta.json", via: "allow", matched: "verify/meta.json" });
+  });
+
+  it("G4 release range v0.130.0..a36a2d26 preserves verified historical no-change statements", (ctx) => {
+    const refs = ["v0.130.0", "a36a2d26573cff659749446ef36e46b98cb970d3"];
+    if (refs.some(ref => spawnSync("git", ["rev-parse", "--verify", ref + "^{commit}"], { cwd: REPO }).status !== 0)) {
+      ctx.skip("historical release objects not present in clone"); return;
+    }
+    const result = run(["scripts/commit-claims.mjs", refs.join(".."), "--json"]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const receipt = JSON.parse(result.stdout);
+    expect(receipt).toMatchObject({ gate: "G4", ok: true, commits: 150, misses: [], allow: [] });
+    expect(receipt.exempted).toEqual(expect.arrayContaining([
+      expect.objectContaining({ short: "b33f2192", path: "docs/plan.md" }),
+      expect.objectContaining({ short: "84b63871", path: "docs/plan.md" }),
+      expect.objectContaining({ short: "84b63871", path: "verify/meta.json" }),
+    ]));
   });
 
   it("G4 handles clean merge commits, deduplicates normalized misses per commit, and strips backtick line refs", () => {

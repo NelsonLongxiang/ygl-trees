@@ -164,7 +164,7 @@ function paragraphsOf(msg, tok) {
 const LINE_ANCHOR_END_RE = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
 const cleanPath = (s) => String(s || "").replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\s+\(#\d+\).*$/, "").replace(/\/+$/, "");
 
-function referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit) {
+function referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit, pathAbsentInCommit) {
   const named = new Set();
   const flat = para.replace(/[ \t]+/g, " ");
   const add = (s) => { const c = cleanPath(s); if (c) named.add(c); };
@@ -190,7 +190,8 @@ function referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit) {
   const DOUBLED_PREP_RE = /\b(to|with|vs\.?|against|as)\s+\1\b/i;
   const tailAllowed = (piece) => !DOUBLED_PREP_RE.test(piece) && ALLOWED_TAIL_RE.test(piece);
   const SENTENCE_END_RE = /[;；。]/;
-  // 新主语的候选可带列表符号或路径引用标记。只有本提交或第一父提交树能够证实的路径才结束前一条声明。
+  // 新主语的候选可带列表符号或路径引用标记。路径存在性由本提交及第一父提交树验证。
+  // 独立的文件不存在声明也须有 Git 树证据，且整片只陈述不存在。
   const PATH_SHAPED = String.raw`(?:\x60[^\x60]*[\/.][^\x60]*\x60|<?[A-Za-z0-9_.\-]*(?:\/[A-Za-z0-9_.\-]+)+>?|<?[A-Za-z0-9_.\-]+\.[A-Za-z0-9]+>?)`;
   const NEW_SUBJECT_RE = new RegExp(String.raw`^\s*(?:[-*•]|\d+[.)])?\s*(${PATH_SHAPED})(?:\s*[:：,]|\s|$)`);
   /** 把谓语之后的文本（含空行后的后续段落）切成句片段；右括号闭合即止，其后不属于这条声明。 */
@@ -219,7 +220,12 @@ function referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit) {
     for (const piece of piecesAfter(rest, nextParas)) {
       // 新主语另起一条陈述：到此为止，前面这条无改动声明成立。
       const subject = NEW_SUBJECT_RE.exec(piece);
-      if (subject && pathExistsInCommit(cleanPath(subject[1].replace(/^[`<]|[`>]$/g, "")))) break;
+      if (subject) {
+        const subjectPath = cleanPath(subject[1].replace(/^[`<]|[`>]$/g, ""));
+        if (pathExistsInCommit(subjectPath)) break;
+        const predicate = piece.slice(subject[0].length).trim();
+        if (/^不存在[;；。]?$/.test(predicate) && pathAbsentInCommit(subjectPath)) break;
+      }
       // 同一主语的补充：必须本身是空或白名单补语。
       if (!tailAllowed(piece)) { tailOk = false; break; }
     }
@@ -253,14 +259,14 @@ function referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit) {
  * 同一段里对别的对象说这些话，不连带豁免本路径。同一 token 多次出现时每次都判，有一次是改动声明就算声明。
  * 无法判定时按改动声明处理（宁可红）。
  */
-function claimAssertsChange(tok, msg, pathExistsInCommit) {
+function claimAssertsChange(tok, msg, pathExistsInCommit, pathAbsentInCommit) {
   // 带行号/锚点的引用（path:99 / path#L1-L5 / path:12:5）是对该文件具体内容的精确主张，与「整文件没改」
   // 的声明不是一回事：即便同句写了 untouched，也照常判。必须在 cleanPath 剥行号之前判定，
   // 所以不带反引号的 path:99 同样受守卫（既有红形态，不许弱化）。
   if (LINE_ANCHOR_END_RE.test(tok.trim().replace(/[.,;:)"'\]]+$/, ""))) return true;
   tok = cleanPath(tok);
   for (const [para, ...followingParagraphs] of paragraphsOf(msg, tok)) {
-    if (!referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit).has(tok)) return true;
+    if (!referencedOnlyPaths(para, followingParagraphs, pathExistsInCommit, pathAbsentInCommit).has(tok)) return true;
   }
   return false;
 }
@@ -414,6 +420,19 @@ for (const rev of revs) {
     existsCache.set(p, exists);
     return exists;
   };
+  // 独立的不存在声明须指向仓内文件，且两侧 Git 树均可成功查询并证实文件缺席。
+  const pathAbsentInCommit = (p) => {
+    if (!firstParent || !/^(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/.test(p)) return false;
+    const parent = p.slice(0, p.lastIndexOf("/"));
+    try {
+      return [rev, firstParent].every((tree) =>
+        git(["cat-file", "-t", `${tree}:${parent}`]).trim() === "tree" &&
+        git(["ls-tree", "-z", "--full-tree", tree, "--", p]) === ""
+      );
+    } catch {
+      return false;
+    }
+  };
   // 路径样 token：反引号内含 / 的串、裸含 / 且不带空格的词、<path> 形
   const tokens = new Set();
   for (const m of msg.matchAll(/`([^`\n]+)`/g)) {
@@ -495,7 +514,7 @@ for (const rev of revs) {
       misses.push({ commit: rev, short: rev.slice(0, 8), path: norm });
       continue;
     }
-    if (!claimAssertsChange(tok, msg, pathExistsInCommit)) {
+    if (!claimAssertsChange(tok, msg, pathExistsInCommit, pathAbsentInCommit)) {
       exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "reference-only", matched: norm });
       continue;
     }
