@@ -13,6 +13,10 @@ Import from `@ygl/ops-tools` when you need operational tools: config registry, p
 
 `db migrate pg` freezes the source during the copy and marks it as a read-only archive after PG commits. The JSON receipt includes `source_archived: true`. `db sync pg` remains a refreshable mirror.
 
+## SDK append-derived contract (#289 D1)
+
+`src/sdk/append-derived-contract.ts` provides the two reserved action rows, four schema fragments, native DTO type references, and state projection shapes for the A manifest. After #535 merges, feed the rows into its reserved-action and schema generator paths, including the generated schema IDs and digests. Keep the seven read goldens intact, including the legacy `produce.show` response. The parent token can be added as an optional `append_derived_expected` projection in the authorized SQLite read adapter. The output head projection requires an exact project ID, kind `note`, and title. C must supply the protected read/write borrow before D2 enables the entries. The D2 adapters must reject duplicate JSON keys before parsing, validate Unicode and canonical intent byte limits with the native parser, and map structured errors and actual process outcomes. `not_supported` remains the capability state for both reserved actions until integration. See the D1 fixture for real internal service response checks and frozen schema digests.
+
 ## Configuration ownership
 
 The registry and pure readers live in core/database; this package retains `configSet/configReset`, audit events, secret masking and export filtering. Existing reader exports from `src/config.ts` and the package entry remain transition-compatible re-exports of the same functions and registry, not a second source of defaults. Domain packages depend on core/database rather than importing ops for configuration.

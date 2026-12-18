@@ -7,12 +7,46 @@ export const ARTIFACT_STATE_PREFIX = "ygl/artifact-state/1\n";
 const INTENT_PREFIX = "ygl/intent-json/1\n";
 const MAX_INTENT_BYTES = 1024 * 1024;
 
+export type PublicErrorCategory =
+  | "usage"
+  | "not_found"
+  | "unsupported"
+  | "version_conflict"
+  | "intent_conflict"
+  | "runtime_error"
+  | "protocol_invalid";
+
+export type CommitKnowledge = "committed" | "not_committed" | "unknown";
+
 export class IntentError extends Error {
-  constructor(public readonly code: "invalid" | "conflict" | "unsupported", message: string) {
+  public readonly category: PublicErrorCategory;
+  public readonly commitKnowledge: CommitKnowledge;
+  constructor(
+    public readonly code: "invalid" | "conflict" | "unsupported",
+    message: string,
+    category?: PublicErrorCategory,
+    commitKnowledge?: CommitKnowledge,
+  ) {
     super(message);
     this.name = "IntentError";
+    this.category = category ?? (code === "invalid" ? "usage" : code === "unsupported" ? "unsupported" : "version_conflict");
+    this.commitKnowledge = commitKnowledge ?? (this.category === "usage" ? "not_committed" : "unknown");
   }
 }
+
+export interface ReceiptKeyTuple {
+  workspace_id: string;
+  database_incarnation: string;
+  backend: "sqlite";
+  project_id: string;
+  namespace: string;
+  operation: string;
+  request_key: string;
+}
+
+export type ReceiptLookupRequest =
+  | { mode: "match"; expected_request: AppendDerivedRequest }
+  | { mode: "key_only"; request: ReceiptKeyTuple };
 
 export interface ArtifactRef { ref_type: "artifact"; id: string; project_id: string }
 export interface ParentExpected { artifact_kind: string; version: string; content_sha256: string }
@@ -145,6 +179,153 @@ export function canonicalIntent(request: AppendDerivedRequest): string {
 }
 export function intentDigest(canonical: string): string {
   return createHash("sha256").update(INTENT_PREFIX + canonical, "utf8").digest("hex");
+}
+
+const KEY_TUPLE_KEYS = ["workspace_id", "database_incarnation", "backend", "project_id", "namespace", "operation", "request_key"] as const;
+const MAX_JSON_DEPTH = 64;
+
+/** Strict RFC 8259 JSON parser that rejects duplicate object keys and excessive nesting depth, requiring an object root. */
+export function parseStrictJsonObject(raw: string): Record<string, unknown> {
+  if (typeof raw !== "string") return fail("request JSON must be a string");
+  let pos = 0;
+  let depth = 0;
+  const len = raw.length;
+  const skipWs = (): void => {
+    while (pos < len) {
+      const ch = raw.charCodeAt(pos);
+      if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) pos++;
+      else break;
+    }
+  };
+  const parseString = (): string => {
+    if (raw.charCodeAt(pos) !== 0x22) return fail("expected JSON string at offset " + pos);
+    const start = pos;
+    pos++;
+    while (pos < len) {
+      const ch = raw.charCodeAt(pos);
+      if (ch === 0x22) {
+        pos++;
+        try {
+          const decoded = JSON.parse(raw.slice(start, pos)) as string;
+          return text(decoded, "json string");
+        } catch (err) {
+          if (err instanceof IntentError) throw err;
+          return fail("invalid JSON string escape at offset " + start);
+        }
+      }
+      if (ch === 0x5c) {
+        pos += 2;
+        if (pos > len) return fail("unterminated JSON escape at offset " + start);
+        continue;
+      }
+      if (ch < 0x20) return fail("unescaped control character in JSON string at offset " + pos);
+      pos++;
+    }
+    return fail("unterminated JSON string at offset " + start);
+  };
+  const parseValue = (): unknown => {
+    skipWs();
+    if (pos >= len) return fail("unexpected end of JSON input");
+    const ch = raw.charCodeAt(pos);
+    if (ch === 0x7b) return parseObject();
+    if (ch === 0x5b) return parseArray();
+    if (ch === 0x22) return parseString();
+    if (raw.startsWith("true", pos)) { pos += 4; return true; }
+    if (raw.startsWith("false", pos)) { pos += 5; return false; }
+    if (raw.startsWith("null", pos)) { pos += 4; return null; }
+    const numMatch = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(raw.slice(pos));
+    if (numMatch) {
+      pos += numMatch[0].length;
+      const n = Number(numMatch[0]);
+      if (!Number.isFinite(n)) return fail("non-finite JSON number");
+      return n;
+    }
+    return fail("unexpected JSON token at offset " + pos);
+  };
+  const parseArray = (): unknown[] => {
+    if (++depth > MAX_JSON_DEPTH) return fail("JSON nesting depth exceeds limit");
+    pos++; // [
+    const out: unknown[] = [];
+    skipWs();
+    if (pos < len && raw.charCodeAt(pos) === 0x5d) { pos++; depth--; return out; }
+    for (;;) {
+      out.push(parseValue());
+      skipWs();
+      if (pos >= len) return fail("unterminated JSON array");
+      const ch = raw.charCodeAt(pos);
+      if (ch === 0x5d) { pos++; depth--; return out; }
+      if (ch !== 0x2c) return fail("expected ',' or ']' in JSON array at offset " + pos);
+      pos++;
+    }
+  };
+  const parseObject = (): Record<string, unknown> => {
+    if (++depth > MAX_JSON_DEPTH) return fail("JSON nesting depth exceeds limit");
+    pos++; // {
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    const seen = new Set<string>();
+    skipWs();
+    if (pos < len && raw.charCodeAt(pos) === 0x7d) { pos++; depth--; return out; }
+    for (;;) {
+      skipWs();
+      const key = parseString();
+      if (seen.has(key)) return fail("duplicate JSON object key: " + key);
+      seen.add(key);
+      skipWs();
+      if (pos >= len || raw.charCodeAt(pos) !== 0x3a) return fail("expected ':' after key " + key);
+      pos++;
+      out[key] = parseValue();
+      skipWs();
+      if (pos >= len) return fail("unterminated JSON object");
+      const ch = raw.charCodeAt(pos);
+      if (ch === 0x7d) { pos++; depth--; return out; }
+      if (ch !== 0x2c) return fail("expected ',' or '}' in JSON object at offset " + pos);
+      pos++;
+    }
+  };
+  skipWs();
+  if (pos >= len || raw.charCodeAt(pos) !== 0x7b) return fail("request JSON root must be an object");
+  const parsed = parseObject();
+  skipWs();
+  if (pos !== len) return fail("unexpected trailing JSON token at offset " + pos);
+  return parsed;
+}
+
+/** Closed validator for `request.receipt.show` (`match` or `key_only`). */
+export function parseReceiptLookupRequest(input: unknown): ReceiptLookupRequest {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return fail("receipt lookup request must be an object");
+  const proto = Object.getPrototypeOf(input);
+  if (proto !== Object.prototype && proto !== null) return fail("receipt lookup request must be a plain object");
+  const descriptors = Object.getOwnPropertyDescriptors(input);
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (!descriptor || !("value" in descriptor)) return fail("receipt lookup field " + key + " must be a data property");
+  }
+  const mode = descriptors.mode?.value;
+  if (mode === "match") {
+    const root = object(input, ["mode", "expected_request"], "receipt lookup request");
+    return { mode: "match", expected_request: parseAppendDerivedRequest(root.expected_request) };
+  }
+  if (mode === "key_only") {
+    const root = object(input, ["mode", "request"], "receipt lookup request");
+    const req = object(root.request, KEY_TUPLE_KEYS, "receipt lookup request.request");
+    literal(req.backend, "sqlite", "request.backend");
+    literal(req.operation, APPEND_DERIVED_CONTRACT, "request.operation");
+    for (const k of ["workspace_id", "database_incarnation", "project_id", "namespace"] as const) text(req[k], "request." + k, false);
+    const requestKey = text(req.request_key, "request.request_key", false);
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(requestKey)) return fail("request.request_key has invalid characters or length");
+    return {
+      mode: "key_only",
+      request: {
+        workspace_id: req.workspace_id as string,
+        database_incarnation: req.database_incarnation as string,
+        backend: "sqlite",
+        project_id: req.project_id as string,
+        namespace: req.namespace as string,
+        operation: APPEND_DERIVED_CONTRACT,
+        request_key: requestKey,
+      },
+    };
+  }
+  return fail("receipt lookup mode must be 'match' or 'key_only'");
 }
 
 /** Token of the complete native artifact row, not merely its text. */
