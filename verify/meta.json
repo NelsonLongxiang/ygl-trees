@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
+      "sha256": "b613c200605b181f71d911b4d45b4075ed82a94109870f371419de5430d055fd",
       "role": "gate"
     },
     {
@@ -2312,6 +2312,14 @@
       "reason": "#531: G4 distinguishes real change claims from ancestor-PR carry-over, reference-only mentions and unique-suffix paths; line-anchored citations stay red",
       "actor": "3bfee4b9",
       "at": "2026-12-18T08:46:34.401Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
+      "new_sha256": "b613c200605b181f71d911b4d45b4075ed82a94109870f371419de5430d055fd",
+      "reason": "#534 rework: bind reference-only to its object, judge every occurrence, keep line anchors in tokens, require carried title to match the ancestor, hard evidence precedes the anchor gate",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:47:14.606Z"
     }
   ],
   "kind": "engine",

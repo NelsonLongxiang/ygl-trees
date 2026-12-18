@@ -122,7 +122,8 @@ describe("#96 G4 commit-claims", () => {
     }
   });
 
-  // #531：五种误报形态各自走哪条豁免通道，以及每种「看起来像引用、其实是真声明」的负例必须仍红。
+  // #531（含 8ef12279 对 #534 的评审 3a–3c）：每条豁免都必须绑定到措辞所说的那个路径；
+  // 对别的对象说「无改动 / 当工具提及 / 补记校验值」，不得连带放过同句里真实缺失的改动。
   describe("#531 G4 reference-only vs real change claims", () => {
     const scratchRepo = (prefix: string) => {
       mkdirSync(join(REPO, "tmp"), { recursive: true });
@@ -135,86 +136,147 @@ describe("#96 G4 commit-claims", () => {
         mkdirSync(dirname(join(root, rel)), { recursive: true });
         writeFileSync(join(root, rel), text);
       };
-      put("docs/a.md"); put("README.md"); put("scripts/gen.mjs"); put("src/deep/x.ts");
-      // The real repo has a top-level tests/ dir; G4 only inspects tokens whose first segment is a top-level entry,
-      // so the suffix cases need one present for "tests/<tail>" to be examined at all.
+      put("docs/a.md"); put("README.md"); put("scripts/gen.mjs"); put("scripts/tool.mjs");
+      put("verify/meta.json"); put("src/feature.ts"); put("src/keep.ts"); put("src/leaked.ts");
+      // The real repo has a top-level tests/ dir; G4 only inspects tokens whose first segment is a top-level entry.
       put("tests/.keep");
       git("add", "-A"); git("commit", "-qm", "base");
-      const g4 = () => JSON.parse(run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]).stdout);
-      return { root, git, put, g4 };
+      const commit = (msg: string, ...files: string[]) => {
+        for (const f of files) put(f, Math.random().toString(36).slice(2) + "\n");
+        git("add", "-A"); git("commit", "-qm", msg);
+      };
+      const g4 = () => {
+        const r = run(["scripts/commit-claims.mjs", "HEAD", "--root", root, "--json"]);
+        return { rc: r.status, ...JSON.parse(r.stdout) };
+      };
+      return { root, git, put, commit, g4 };
     };
     const cleanup = (root: string) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-
-    it("ancestor-pr: a carried PR description is exempt only when that PR's commit is an ancestor carrying the path", () => {
-      const { root, git, put, g4 } = scratchRepo("ygl-g4-anc-");
+    // 造一个「某提交只改了 docs/a.md、却声称改了别的仓内文件」的 HEAD，并断言那个路径仍红。
+    const expectRed = (prefix: string, msg: string, path: string, alsoChanged: string[] = []) => {
+      const { root, commit, g4 } = scratchRepo(prefix);
       try {
-        put("src/feature.ts"); git("add", "-A"); git("commit", "-qm", "feat: add src/feature.ts (#412)");
-        put("docs/a.md", "y\n"); git("add", "-A");
-        git("commit", "-qm", "feat: merge work (#416)\n\n* feat: earlier (#412)\n- src/feature.ts: added in that PR\n\n- docs/a.md: updated here");
-        expect(g4()).toMatchObject({ ok: true, misses: [] });
-        expect(g4().exempted).toEqual([expect.objectContaining({ path: "src/feature.ts", via: "ancestor-pr", matched: expect.stringContaining("#412") })]);
+        commit(msg, "docs/a.md", ...alsoChanged);
+        const j = g4();
+        expect(j.rc, JSON.stringify(j.misses)).toBe(1);
+        expect(j.ok).toBe(false);
+        // The claimed-but-unchanged path must be a miss, and must not have been exempted by any channel.
+        expect(j.misses).toEqual(expect.arrayContaining([expect.objectContaining({ path })]));
+        expect(j.exempted.filter((x: any) => x.path === path)).toEqual([]);
+      } finally { cleanup(root); }
+    };
 
-        // Negative: the cited PR number has no commit in history → the path is a plain claim and stays red.
-        put("docs/a.md", "y2\n"); git("add", "-A");
-        git("commit", "-qm", "feat: merge work (#417)\n\n* feat: missing (#999)\n- src/feature.ts: claimed\n\n- docs/a.md: updated here");
-        const stale = g4();
-        expect(stale.ok).toBe(false);
-        expect(stale.misses).toEqual([expect.objectContaining({ path: "src/feature.ts" })]);
+    it("ancestor-pr: a carried PR block is exempt only when its title matches the ancestor commit that carried the path", () => {
+      const { root, commit, g4 } = scratchRepo("ygl-g4-anc-");
+      try {
+        commit("feat: add src/feature.ts (#412)", "src/feature.ts");
+        commit("feat: merge work (#416)\n\n* feat: add src/feature.ts (#412)\n- src/feature.ts: added in that PR\n\n- docs/a.md: updated here", "docs/a.md");
+        const ok = g4();
+        expect(ok).toMatchObject({ rc: 0, ok: true, misses: [] });
+        expect(ok.exempted).toEqual([expect.objectContaining({ path: "src/feature.ts", via: "ancestor-pr", matched: expect.stringContaining("#412") })]);
 
-        // Negative: the cited PR exists but never touched the path → stays red.
-        put("docs/a.md", "y3\n"); git("add", "-A");
-        git("commit", "-qm", "feat: merge work (#418)\n\n* feat: earlier (#412)\n- scripts/gen.mjs: claimed in that PR\n\n- docs/a.md: updated here");
+        // Negative: the cited PR number has no commit in history.
+        commit("feat: merge work (#417)\n\n* feat: missing (#999)\n- src/feature.ts: claimed\n\n- docs/a.md: updated here", "docs/a.md");
+        expect(g4().misses).toEqual([expect.objectContaining({ path: "src/feature.ts" })]);
+
+        // Negative: the cited PR exists but never touched the path.
+        commit("feat: merge work (#418)\n\n* feat: add src/feature.ts (#412)\n- scripts/gen.mjs: claimed in that PR\n\n- docs/a.md: updated here", "docs/a.md");
         expect(g4().misses).toEqual([expect.objectContaining({ path: "scripts/gen.mjs" })]);
       } finally { cleanup(root); }
     });
 
-    it("reference-only: no-change statements, tool mentions and checksum notes are not claims", () => {
-      const { root, git, put, g4 } = scratchRepo("ygl-g4-ref-");
+    // 3c：单父提交不能靠一行伪造的「* … (#NNN)」标题借祖先 PR 的豁免——带入段的标题必须与祖先真实标题一致。
+    it("ancestor-pr: a single-parent commit cannot borrow an ancestor PR exemption with a forged block title", () => {
+      const { root, commit, g4 } = scratchRepo("ygl-g4-ancforge-");
       try {
-        put("docs/a.md", "n1\n"); git("add", "-A");
-        git("commit", "-qm", "chore: tidy\n\n守则实测: README.md / scripts/gen.mjs 与 master diff 0 行。\n- docs/a.md: updated here");
-        expect(g4()).toMatchObject({ ok: true, misses: [] });
-        // README.md has no slash and is never a path token; only the slashed path needs the exemption.
-        expect(g4().exempted).toEqual([expect.objectContaining({ path: "scripts/gen.mjs", via: "reference-only" })]);
+        commit("feat: add src/feature.ts (#412)", "src/feature.ts");
+        commit("fix: follow-up\n\n* feat: earlier (#412)\n- src/feature.ts: claimed again here\n- docs/a.md: note", "docs/a.md");
+        const j = g4();
+        expect(j.rc).toBe(1);
+        expect(j.misses).toEqual([expect.objectContaining({ path: "src/feature.ts" })]);
+        expect(j.exempted.filter((x: any) => x.path === "src/feature.ts")).toEqual([]);
+      } finally { cleanup(root); }
+    });
 
-        put("docs/a.md", "n2\n"); git("add", "-A");
-        git("commit", "-qm", "chore: regen\n\nThe golden gate (verify-example) pins examples.generated.ts; the generated\nexamples must be regenerated via scripts/gen.mjs.\n- docs/a.md: updated here");
-        expect(g4()).toMatchObject({ ok: true, misses: [] });
+    it("reference-only: no-change statements, tool mentions and checksum notes are not claims (bound to the named path)", () => {
+      const { root, commit, g4 } = scratchRepo("ygl-g4-ref-");
+      try {
+        commit("chore: tidy\n\n守则实测: docs/plan.md / scripts/gen.mjs 与 master diff 0 行。\n- docs/a.md: updated here", "docs/a.md");
+        // Both slashed paths named in the one "diff 0 行" clause are exempt (the real 84b63871 shape names two).
+        expect(g4()).toMatchObject({ rc: 0, misses: [] });
+        expect(g4().exempted.map((x: any) => x.path).sort()).toEqual(["docs/plan.md", "scripts/gen.mjs"]);
+        expect(g4().exempted.every((x: any) => x.via === "reference-only")).toBe(true);
 
-        put("docs/a.md", "n3\n"); git("add", "-A");
-        git("commit", "-qm", "fix(meta): refresh verify/meta.json sha256 for scripts/gen.mjs\n\n- docs/a.md: re-recorded");
-        expect(g4()).toMatchObject({ ok: true, misses: [] });
+        commit("chore: regen\n\nThe golden gate (verify-example) pins examples.generated.ts; the generated\nexamples must be regenerated via scripts/gen.mjs.\n- docs/a.md: updated here", "docs/a.md");
+        expect(g4()).toMatchObject({ rc: 0, misses: [] });
 
-        // Negative: the same filename in a real change claim is still red (no exempting phrase).
-        put("docs/a.md", "n4\n"); git("add", "-A");
-        git("commit", "-qm", "fix: harden scripts/gen.mjs arg validation\n\n- docs/a.md: note only");
+        // The commit really does re-record verify/meta.json (the real 03cc37ec shape); only the tool named
+        // after "for" is reference-only. verify/meta.json is NOT exempted by this wording — it is changed, so it is clean.
+        commit("fix(meta): refresh verify/meta.json sha256 for scripts/gen.mjs\n\n- docs/a.md: re-recorded", "docs/a.md", "verify/meta.json");
+        const rec = g4();
+        expect(rec).toMatchObject({ rc: 0, misses: [] });
+        expect(rec.exempted).toEqual([expect.objectContaining({ path: "scripts/gen.mjs", via: "reference-only" })]);
+
+        // Control for the anchor cases above: the same wording with no line anchor is reference-only.
+        commit("docs: regenerate via scripts/tool.mjs\n\n- docs/a.md: note", "docs/a.md");
+        expect(g4()).toMatchObject({ rc: 0, misses: [] });
+        expect(g4().exempted).toEqual([expect.objectContaining({ path: "scripts/tool.mjs", via: "reference-only" })]);
+
+        // Negative: the same filename in a real change claim (no exempting wording).
+        commit("fix: harden scripts/gen.mjs arg validation\n\n- docs/a.md: note only", "docs/a.md");
         expect(g4().misses).toEqual([expect.objectContaining({ path: "scripts/gen.mjs" })]);
       } finally { cleanup(root); }
+    });
+
+    // 3a：豁免措辞必须直接指向该路径；对别的对象说的话，不连带豁免同句里的真实缺失。
+    it.each([
+      ["no-unrelated about another object", "- src/leaked.ts hardened; no unrelated schema changes in this pass", "src/leaked.ts"],
+      ["byte-identical said about another file", "fix: adjust src/keep.ts and src/leaked.ts; src/keep.ts is byte-identical", "src/leaked.ts"],
+      ["regenerated via names the tool, not the leak", "Golden examples were regenerated via scripts/gen.mjs and src/leaked.ts was updated.", "src/leaked.ts"],
+      ["refresh sha256 for names the tool, not the leak", "fix(meta): refresh verify/meta.json sha256 for scripts/gen.mjs; src/leaked.ts follows", "src/leaked.ts", ["verify/meta.json"]],
+      ["untouched earlier, a real change claim later", "scripts/gen.mjs stays untouched.\n\nthis commit changes scripts/gen.mjs", "scripts/gen.mjs"],
+    ])("reference-only is bound to its object: %s", (_name, msg, path, alsoChanged) => {
+      // The one path the message claims without changing must be red, even though the same sentence
+      // says something exempting about a different file.
+      expectRed("ygl-g4-bound-", msg as string, path as string, (alsoChanged as string[] | undefined) ?? []);
+    });
+
+    // 3b：带行号/锚点的引用是对文件具体内容的精确主张；不论带不带反引号，都不被 untouched 放过。
+    it.each([
+      "docs: cite untouched `scripts/tool.mjs:99`",
+      "docs: cite untouched scripts/tool.mjs:99",
+      "docs: scripts/tool.mjs:99 is untouched",
+      "docs: cite untouched `scripts/tool.mjs`",
+      // The sentence carries wording that WOULD exempt the path; only the line anchor keeps it red.
+      "docs: refresh verify/meta.json sha256 for scripts/tool.mjs:99",
+      // The same path is named both plainly (covered by exempting wording) and with a line anchor:
+      // one anchored occurrence keeps the whole path a change claim.
+      "docs: regenerate via scripts/tool.mjs (see scripts/tool.mjs:99)",
+      "docs: refresh verify/meta.json sha256 for scripts/tool.mjs; the citation at scripts/tool.mjs:99 is stale",
+    ])("a line-anchored or untouched citation stays red: %s", (msg) => {
+      expectRed("ygl-g4-anchor-", msg, "scripts/tool.mjs");
     });
 
     it("suffix: a bare tail path resolves only to a single changed file with that suffix; zero or many candidates stay red", () => {
-      const { root, git, put, g4 } = scratchRepo("ygl-g4-suffix-");
+      const { root, commit, g4 } = scratchRepo("ygl-g4-suffix-");
       try {
-        // The real #531 shape: the tail shares no leading segment with the full path
-        // (tests/… vs rust/yglverify/tests/…), so plain prefix matching cannot see it.
-        put("rust/yglverify/tests/asof_form.rs", "y\n"); git("add", "-A");
-        git("commit", "-qm", "fix(rust): add tests/asof_form.rs");
+        // The real #531 shape: the tail shares no leading segment with the full path.
+        commit("fix(rust): add tests/asof_form.rs", "rust/yglverify/tests/asof_form.rs");
         const one = g4();
-        expect(one).toMatchObject({ ok: true, misses: [] });
+        expect(one).toMatchObject({ rc: 0, ok: true, misses: [] });
         expect(one.exempted).toEqual([expect.objectContaining({ path: "tests/asof_form.rs", via: "suffix", matched: "rust/yglverify/tests/asof_form.rs" })]);
 
         // Negative: two changed files share the tail → ambiguous, not resolved.
-        put("rust/yglverify/tests/asof_form.rs", "y2\n"); put("other/crate/tests/asof_form.rs"); git("add", "-A");
-        git("commit", "-qm", "fix(rust): update tests/asof_form.rs again");
+        commit("fix(rust): update tests/asof_form.rs again", "rust/yglverify/tests/asof_form.rs", "other/crate/tests/asof_form.rs");
         expect(g4().misses).toEqual([expect.objectContaining({ path: "tests/asof_form.rs" })]);
 
         // Negative: a same-tail file exists in the tree but was NOT changed in this commit.
-        put("docs/a.md", "n\n"); git("add", "-A");
-        git("commit", "-qm", "fix: adjust tests/asof_form.rs and document it\n\n- docs/a.md: note");
+        commit("fix: adjust tests/asof_form.rs and document it\n\n- docs/a.md: note", "docs/a.md");
         expect(g4().misses).toEqual([expect.objectContaining({ path: "tests/asof_form.rs" })]);
       } finally { cleanup(root); }
     });
   });
+
 
   it("G4 CLI parser: supports flag ordering, repeatable --allow, strict prefix boundary, and rc2 usage guards", () => {
     const root = mkdtempSync(join(tmpdir(), "ygl-g4-cli-"));

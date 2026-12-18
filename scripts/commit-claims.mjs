@@ -11,10 +11,15 @@
  *   ③ --allow-at <full-sha>:<path> 只豁免指定提交中的该路径，可重复传入；
  *   ④ 不含 / 的普通词不检查（避免英文句子误报）；
  *   ⑤ 仅引用、并非声称本提交改动的路径（#531）——满足下列任一且仅当句措辞明确时，记入 exempted：
- *      - ancestor-pr：说明里带入的 PR (#NNN) 的合入提交已是本提交第一父的祖先，且其第一父差异含该路径；
- *      - reference-only：同一句里明确写了无改动（diff 0 行 / byte-identical / untouched / no … changes）、
- *        只把文件名当工具或依据提及（regenerate … via / already blocks / pinned by）、或只补记校验值（refresh … sha256 … for）；
+ *      - ancestor-pr：说明里原样带入的 PR (#NNN) 段，其标题与祖先真实标题一致，祖先提交的第一父差异含该路径；
+ *      - reference-only：豁免措辞**直接指向该路径**——明确说它无改动（diff 0 行 / 0 lines / byte-identical /
+ *        no … changes）、只把它当工具或依据提及（regenerated via X / pinned by X / X already blocks）、
+ *        或只为它补记校验值（refresh … sha256 for X）。对别的对象说这些话，不连带豁免同句的其他未改路径；
+ *        同一 token 多次出现时每次都判，有一次是改动声明就算声明；
  *      - suffix：说明只写了路径尾部简称，且本提交第一父差异里恰好只有一个文件以该简称结尾（零个或多个候选都不猜）。
+ *      带行号/锚点的引用（path:99 / path#L1-L5，不论是否加反引号）是对文件具体内容的精确主张：同一路径只要有一次
+ *      带行号出现，就在措辞通道之前判为改动声明。只有两类硬证据能先行豁免它——显式豁免（reads / --allow /
+ *      --allow-at）和 ancestor-pr（祖先提交确实改过该文件）。
  *      其余一律按改动声明判；少改一个文件仍红。
  *
  * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-at <sha>:<path>]... [--allow-empty] [--json] [--record <file>]
@@ -104,51 +109,104 @@ function parseCli(argv) {
 }
 
 /**
- * 路径是否由合并说明带入的某个祖先 PR 已实现（仅合并提交调用）。
- * 要求：该 PR 的合入提交是本提交第一父的祖先，且其第一父差异含此路径（或其目录前缀）。
+ * 路径是否由说明里「原样带入」的某个 PR 已实现。合入提交可能是多父的 merge，也可能是像 #416 那样
+ * 单父的 squash——所以不以父提交数做门槛，而以两项可核的证据做门槛：
+ *   ① 说明里有一行 "* <标题> (#NNN)" 原样带入了该 PR 的提交标题，且与祖先提交的真实标题一致；
+ *   ② 该 PR 的合入提交是本提交第一父的祖先，且其第一父差异含此路径（或其目录前缀）。
+ * 伪造一行 (#NNN) 标题对不上真实标题，不豁免。
  */
 function carriedByAncestorPr(norm, msg, ancestorPrChanged) {
   if (!ancestorPrChanged.size) return null;
-  const citedHere = [...msg.matchAll(/\(#(\d+)\)(?=\s*(?:\n|$|\*\s|[^\n]*\*\s+\w))/g)].map((m) => m[1]);
-  for (const pr of new Set(citedHere)) {
-    const changed = ancestorPrChanged.get(pr);
-    if (!changed) continue;
-    const hit = [...changed].find((f) => f === norm || f.startsWith(norm + "/") || norm.startsWith(f + "/"));
+  // 只有「带入段」才可借祖先豁免：说明里须有一行以 "* <标题> (#NNN)" 形式原样带入了该 PR 的提交标题，
+  // 且该标题与祖先提交的真实标题一致。伪造一行 "(#NNN)" 标题对不上真实标题，不豁免。
+  const carried = new Map();
+  for (const line of msg.split("\n")) {
+    // 只认「* <标题> (#NNN)」这种原样带入的提交标题行。该行可能被压成单行并带字面 \n（如 #415），
+    // 所以标题取「* 」之后、第一个 " (#NNN)" 之前的部分，不重复剥号。
+    const m = /^\*\s*(.+?)\s+\(#(\d+)\)/.exec(line);
+    if (!m) continue;
+    const title = m[1].trim();
+    if (title && !carried.has(m[2])) carried.set(m[2], title);
+  }
+  for (const [pr, title] of carried) {
+    const info = ancestorPrChanged.get(pr);
+    if (!info) continue;
+    const real = String(info.subject || "").replace(/\s*\(#\d+\)\s*$/, "").trim();
+    const head = title.slice(0, Math.min(40, title.length));
+    if (!head || !real.startsWith(head)) continue;
+    const hit = [...info.changed].find((f) => f === norm || f.startsWith(norm + "/") || norm.startsWith(f + "/"));
     if (hit) return "#" + pr + " " + hit;
   }
   return null;
 }
 
-/** 取 token 所在的那一行及其上一行、下一行（句子可能跨行折行），用于判断是不是改动声明。 */
-function contextLines(msg, tok) {
-  const at = msg.indexOf(tok);
-  if (at < 0) return "";
-  const lineStart = msg.lastIndexOf("\n", at - 1) + 1;
-  const nl = msg.indexOf("\n", at);
-  const lineEnd = nl >= 0 ? nl : msg.length;
-  const prevStart = lineStart > 0 ? msg.lastIndexOf("\n", lineStart - 2) + 1 : 0;
-  const nextEnd = nl >= 0 ? msg.indexOf("\n", nl + 1) : -1;
-  return msg.slice(prevStart, nextEnd >= 0 ? nextEnd : undefined);
+/** token 在说明里的每一次出现所在的「段」：以空行分隔，句子可能在段内折行。 */
+function paragraphsOf(msg, tok) {
+  const out = [];
+  let from = 0;
+  for (;;) {
+    const at = msg.indexOf(tok, from);
+    if (at < 0) break;
+    // 标题行之前没有空行时 lastIndexOf 返回 -1，+2 会切掉首字符；此时段落从 0 开始。
+    const pStart = msg.lastIndexOf("\n\n", at - 1) < 0 ? 0 : msg.lastIndexOf("\n\n", at - 1) + 2;
+    let pEnd = msg.indexOf("\n\n", at);
+    if (pEnd < 0) pEnd = msg.length;
+    const para = msg.slice(pStart, pEnd);
+    if (out[out.length - 1] !== para) out.push(para);
+    from = at + tok.length;
+  }
+  return out;
+}
+
+/** 在一段文字里找出所有被豁免措辞直接指向的路径（含其别名写法）。 */
+const LINE_ANCHOR_END_RE = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
+const cleanPath = (s) => String(s || "").replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\s+\(#\d+\).*$/, "").replace(/\/+$/, "");
+
+function referencedOnlyPaths(para) {
+  const named = new Set();
+  const flat = para.replace(/\s+/g, " ");
+  const add = (s) => { const c = cleanPath(s); if (c) named.add(c); };
+  // ① 明确的无改动声明：「X is byte-identical / stays untouched / 与 master diff 0 行」——X 须与措辞同在一个分句里。
+  for (const clause of flat.split(/(?<=[.;。；])\s+|\s+[-–—]\s+/)) {
+    // 注意：单独的 untouched / unchanged 不算证据——提交说明里它几乎总是「引述某个未改文件」（如
+    // "cite untouched scripts/tool.mjs:99"），而不是「本提交没改它」。只有带明确对象和量词的说法才算。
+    if (!/\b(?:byte-identical|identical to|same as)\b|diff 0 行|\b0 lines?\b|(?:与|和)\s*\S+\s*(?:完全)?(?:一致|相同)|没有改动|无改动/i.test(clause)) continue;
+    for (const m of clause.matchAll(/`([^`]+)`|<?([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+)>?/g)) add(m[1] || m[2]);
+  }
+  // ② 「no [unrelated] … changes」：只豁免被 no … changes 夹住的那一个路径样对象。
+  for (const m of flat.matchAll(/\bno (?:unrelated |other )?((?:[\w.\-]+\/)+[\w.\-]+)(?:\s+(?:DDL|schema))?\s+changes?\b/gi)) add(m[1]);
+  // ③ 工具/依据提及：「regenerated via X」「pinned by X」「X already blocks」——X 紧跟在 via / by 之后。
+  for (const m of flat.matchAll(/\bvia ([A-Za-z0-9_.\-\/]+)/gi)) add(m[1]);
+  for (const m of flat.matchAll(/\bpinned by ([A-Za-z0-9_.\-\/]+)/gi)) add(m[1]);
+  for (const m of flat.matchAll(/\b((?:[\w.\-]+\/)+[\w.\-]+) already blocks?\b/gi)) add(m[1]);
+  // 「(X, pinned by Y …) already blocks」：括号里的 X 是门禁自己的文件，属依据提及。
+  for (const m of flat.matchAll(/\(\s*((?:[\w.\-]+\/)+[\w.\-]+)\s*,[^)]{0,200}\)\s*already blocks?\b/gi)) add(m[1]);
+  // ④ 校验值补记：「refresh … sha256 for X」——只豁免 for 后面的那一个。
+  // 「refresh … sha256 for X」：只豁免 for 后面的那一个；中间允许出现别的路径（如 verify/meta.json），但不跨越句号。
+  for (const m of flat.matchAll(/\brefresh\b[^。\n]*?\bsha-?256\b[^。\n]*?\bfor ((?:[\w.\-]+\/)+[\w.\-]+)/gi)) add(m[1]);
+  return named;
 }
 
 /**
- * 这句是不是在「声称本提交改了该路径」？只在措辞明确属于下列情形时返回 false：
- *   ① 明确的无改动声明（diff 0 行 / byte-identical / untouched / unchanged / no … changes）；
- *   ② 只把文件名当工具或依据提及（regenerate via / already blocks / pinned by）；
- *   ③ 只在补记某文件的校验值（refresh … sha256 for …）。
- * 其余一律按改动声明处理（宁可红）。
+ * 这一段话是不是在「声称本提交改了该路径」？只有当豁免措辞直接指向**这个路径**时才算不算声明：
+ *   ① 明确说它无改动（diff 0 行 / byte-identical / untouched / unchanged / no … changes）；
+ *   ② 只把它当工具或依据提及（regenerated via X / X already blocks / pinned by X）；
+ *   ③ 只为它补记校验值（refresh … sha256 for X）。
+ * 同一段里对别的对象说这些话，不连带豁免本路径。同一 token 多次出现时每次都判，有一次是改动声明就算声明。
+ * 无法判定时按改动声明处理（宁可红）。
  */
-function claimAssertsChange(tok, msg, changed, firstParent, root) {
-  const line = contextLines(msg, tok);
-  const flat = line.replace(/\s+/g, " ");
-  // 带行号/锚点的引用（path:99 / path#L1-L5 / path:12:5）是对该文件具体内容的精确主张，
-  // 与「整文件没改」的声明不是一回事：即便同一句写了 untouched，也照常判（既有红形态，不许弱化）。
-  if (/(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/.test(tok.trim().replace(/[.,;:)"'\]]+$/, ""))) return true;
-  if (/diff 0 行|\b0 lines?\b|byte-identical|\buntouched\b|\bunchanged\b|\bno (?:unrelated )?[\w/.\- ]*?(?:DDL |schema )?changes?\b|没有改动|无改动/i.test(flat)) return false;
-  if (/\b(?:regenerat\w*|re-?run)\w*\b[^.]*\bvia\b|\balready blocks?\b|\bpinned by\b|\bthe (?:count )?gate \(/i.test(flat)) return false;
-  if (/\brefresh\b.*\bsha-?256\b.*\bfor\b/i.test(flat)) return false;
-  return true;
+function claimAssertsChange(tok, msg) {
+  // 带行号/锚点的引用（path:99 / path#L1-L5 / path:12:5）是对该文件具体内容的精确主张，与「整文件没改」
+  // 的声明不是一回事：即便同句写了 untouched，也照常判。必须在 cleanPath 剥行号之前判定，
+  // 所以不带反引号的 path:99 同样受守卫（既有红形态，不许弱化）。
+  if (LINE_ANCHOR_END_RE.test(tok.trim().replace(/[.,;:)"'\]]+$/, ""))) return true;
+  tok = cleanPath(tok);
+  for (const para of paragraphsOf(msg, tok)) {
+    if (!referencedOnlyPaths(para).has(tok)) return true;
+  }
+  return false;
 }
+
 
 function matchExemption(norm, rules) {
   for (const rule of rules) {
@@ -256,10 +314,9 @@ for (const rev of revs) {
   const parents = git(["show", "-s", "--format=%P", rev]).trim().split(/\s+/).filter(Boolean);
   const firstParent = parents[0] || null;
   // 一段提交说明可能并入多个 PR 的说明（合并提交，或像 #416 这样在说明里带上被合分支各
-  // 提交的 squash）。只有当说明引用的 PR 号 (#NNN) 对应的合入提交已是本提交第一父的祖先、
-  // 且该提交第一父差异含此路径时，才把这条路径判为「已在祖先实现」并记入 exempted
-  // （via: ancestor-pr）。本提交自己标题里的 PR 号不参与（它就是本提交）；祖先里找不到
-  // 对应提交的 PR 号、以及祖先差异未覆盖的路径，一律照常判。
+  // 提交的 squash）。只有带入段标题与祖先真实标题一致、且祖先差异含此路径时，才判为
+  // 「已在祖先实现」并记入 exempted（via: ancestor-pr）。本提交自己标题里的 PR 号不参与
+  // （它就是本提交）；祖先里找不到对应提交的 PR 号、标题对不上、以及祖先差异未覆盖的路径，一律照常判。
   const ancestorPrChanged = new Map(); // pr number → Set(changed paths of that PR's commit)
   {
     const ownTitle = git(["log", "-1", "--format=%s", rev]);
@@ -278,7 +335,7 @@ for (const rev of revs) {
           const m = /^(\w+)\t[\s\S]*\(#(\d+)\)\s*$/.exec(line);
           if (!m || !cited.has(m[2]) || ancestorPrChanged.has(m[2])) continue;
           const files = git(["diff", "--name-only", "--no-renames", "-z", m[1] + "^", m[1]]).split("\0").filter(Boolean);
-          ancestorPrChanged.set(m[2], new Set(files));
+          ancestorPrChanged.set(m[2], { changed: new Set(files), subject: m[1] && git(["log", "-1", "--format=%s", m[1]]) });
         }
       }
     }
@@ -305,9 +362,22 @@ for (const rev of revs) {
     const s = m[1].trim();
     if (s.includes("/")) tokens.add(s);
   }
-  for (const m of msg.matchAll(/(^|[\s（(【\[；，、：）])\n?([A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-/]+)/g)) tokens.add(m[2]);
+  // 裸路径 token 要把尾部的行号/锚点（:99 / :12:5 / #L1-L5）一并收入，否则行号在抽取阶段就丢了，
+  // 后面的行号守卫永远看不到（#534 评审 3b）。行号本身在下方规范化时再剥，并登记 lineAnchored。
+  for (const m of msg.matchAll(/(^|[\s（(【\[；，、：）])\n?([A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-/]+(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)?)/g)) tokens.add(m[2]);
   for (const m of msg.matchAll(/<([A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+)>/g)) tokens.add(m[1]);
-  const lineSuffixRe = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
+  const lineSuffixRe = LINE_ANCHOR_END_RE;
+  // 带行号/锚点的引用是对文件具体内容的精确主张。必须在去重循环之前先扫一遍全部 token：
+  // 同一路径可能既以不带行号的形式出现（被豁免措辞覆盖），又以 X:99 的形式出现；
+  // 只要它有一次带行号，整条路径就按改动声明处理，任何豁免通道都不放行。
+  const lineAnchored = new Set();
+  const anchorExists = (p) => spawnSync("git", ["cat-file", "-e", rev + ":" + p], { cwd: root, stdio: "ignore" }).status === 0
+    || (firstParent !== null && spawnSync("git", ["cat-file", "-e", firstParent + ":" + p], { cwd: root, stdio: "ignore" }).status === 0);
+  for (const t of tokens) {
+    const rawT = t.replace(/^[.\/]+|[.,;:)"'\]]+$/g, "").replace(/\/+$/, "");
+    if (!lineSuffixRe.test(rawT) || anchorExists(rawT)) continue;
+    lineAnchored.add(rawT.replace(lineSuffixRe, "").replace(/\/+$/, ""));
+  }
   const seenNorms = new Set();
   for (const tok of tokens) {
     // 归一：先剥首尾标点与尾随斜杠；若原始路径本身存在于本提交/第一父提交树中，则优先保留真实路径，
@@ -332,6 +402,7 @@ for (const rev of revs) {
     if (norm.startsWith("--")) continue;
     const hit = changed.some((f) => f === norm || f.startsWith(norm + "/") || f.startsWith(norm) || norm.startsWith(f + "/"));
     if (hit) continue;
+    // 带行号/锚点的路径默认按改动声明处理，但先看下面的硬证据通道（显式豁免、祖先 PR 已实现）。
     // 相对路径简称：说明只写了路径尾部（如 tests/x.rs，实际是 rust/yglverify/tests/x.rs）。
     // 仅当本提交第一父差异里恰好有一个文件以 "/"+简称 结尾时才消解；零个或多个候选都不猜。
     if (norm.split("/").length >= 2) {
@@ -360,7 +431,13 @@ for (const rev of revs) {
       exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "ancestor-pr", matched: carried });
       continue;
     }
-    if (!claimAssertsChange(tok, msg, changed, firstParent, root)) {
+    // 带行号/锚点的引用是对文件具体内容的精确主张：没有任何硬证据通道豁免它时，直接判为改动声明，
+    // 不再进入 reference-only / suffix 这类措辞通道。
+    if (lineAnchored.has(norm)) {
+      misses.push({ commit: rev, short: rev.slice(0, 8), path: norm });
+      continue;
+    }
+    if (!claimAssertsChange(tok, msg)) {
       exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "reference-only", matched: norm });
       continue;
     }
