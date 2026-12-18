@@ -8,7 +8,7 @@ kind: "package-reference"
 M13 **spec-validator** 的 TS 参考实现：把「业务专家的一段话 + 附件」冻结成可重放的验证规范（spec），
 在数据源上跑出可审计的报告（report），零人工确认。
 
-契约真相在 [`docs/verify-contract.md`](../../../docs/verify-contract.md)（现行契约 1.3、语料 1.2，见 `src/contract.ts` 的 `CONTRACT_VERSION` / `CORPUS_VERSION`）；
+契约真相在 [`docs/verify-contract.md`](../../../docs/verify-contract.md)（现行契约 1.3，语料版本以 `corpus/manifest.json` 为准，经 `src/contract.ts` 的 `CORPUS_VERSION` 提供）；
 设计叙事在 [`docs/spec-validator.md`](../../../docs/spec-validator.md)。
 
 ## 这是什么
@@ -45,7 +45,7 @@ console.log(report.overall, report.summary);        // 判定在报告里，不�
 
 ## 状态
 
-- 契约 1.3 / 语料 1.2；语料 44 例（37 例比对报告投影 + 7 例构造期拒绝），`ygl-trees verify self-check` 的 corpus-cases 环逐例实跑。
+- 契约 1.3；语料版本与冻结文件清单见 `corpus/manifest.json`，`ygl-trees verify self-check` 的 corpus-cases 环逐例实跑。
 - 引擎 + SQLite runner（`src/engine.ts`、`src/sqlite-runner.ts`）、canonical JSON（JCS 子集，`src/canonical.ts`）、prepare 流水线（P0–P5，`src/prepare.ts`）、封包与签名（`src/signature.ts`，见 [docs/verify-signing.md](../../../docs/verify-signing.md)）、仓库准入（`src/meta.ts`）。
 - 命令面在 CLI 的 `verify` 命令组（submit / prepare / run / report / trace / archive / meta / self-check 等），MCP 经 `verify` 工具调用同一条管线。
 - Rust 二进制在 [`rust/yglverify`](../../../rust/yglverify/README.md)。

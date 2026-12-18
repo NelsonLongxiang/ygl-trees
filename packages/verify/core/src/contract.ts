@@ -5,6 +5,8 @@
  * 只认这里的形状。checker 是标签联合：`type` 决定其余键（评审 fdc757f6 ①）。
  */
 
+import { corpus_version } from "../corpus/manifest.json";
+
 // 1.0 冻结 2026-10-19（fdc757f6 持闸放行）；1.1（2026-10-20）新增报告 verifier.signature/signing_scheme/public_key_fingerprint 三个可选字段（封包签名身份）；1.2（2026-10-21）新增两类「右值可引用列」形态：谓词内同表 {col} 列对列、count.against 单值标量（agg 必填）。1.1 spec 在 1.2 引擎下行为不变；声明 1.1 却用 1.2 形态 → 入口拒跑（version_shape）
 // 1.3（2026-11-11，属主「批准 1.3 范围」，#80/#232）：谓词 op 闭集新增 glob / not-glob（SQLite 原生 GLOB，两引擎同一句 SQL）。
 // 1.2 spec 在 1.3 引擎下行为不变；声明 1.1/1.2 却用 1.3 形态 → 入口拒跑（version_shape）。
@@ -14,8 +16,8 @@ export const CONTRACT_VERSION = "1.3";
 export const BASELINE_CONTRACT_VERSION = "1.2";
 /** 本引擎能跑的全部契约版本（旧版 spec 只要不带后来才冻结的形态就照跑）。 */
 export const KNOWN_CONTRACT_VERSIONS: readonly string[] = ["1.1", "1.2", "1.3"];
-/** 语料版本（与 corpus/manifest.json 同步；prepare/self-check/报告都用它）。升版=冻结快照重铸。 */
-export const CORPUS_VERSION = "1.2";
+/** 当前冻结语料的版本，以 manifest 为唯一来源。历史 spec 保留其冻结版本。 */
+export const CORPUS_VERSION = corpus_version;
 
 export type Verdict = "PASS" | "FAIL" | "NEEDS-MATERIAL" | "ERROR";
 export type VuRole = "assert" | "source";

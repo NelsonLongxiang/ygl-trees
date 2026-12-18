@@ -425,7 +425,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
         const gSpec = {
           contract_version: "1.2", spec_id: gSpecId, spec_version: 1, title: "tree group " + n.id,
           domain: "tree", created: now, runtime_min: "",
-          verifier: { engine_version: String(env.version ?? "unknown"), corpus_version: "1.2" },
+          verifier: { engine_version: String(env.version ?? "unknown"), corpus_version: CORPUS_VERSION },
           as_of: { kind: "snapshot", value: "1970-01-01T00:00:00.000Z" },
           vu: [], attachments: [], sealed: { review: false },
         };
@@ -444,7 +444,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
         const gRunId = "run_" + short(sha256(spec.tree_spec_id + "|" + n.id + "|" + Date.now().toString(36) + Math.random().toString(36)));
         const gReport: any = {
           contract_version: "1.2", run_id: gRunId, spec_id: gSpecId, started: now, finished: now,
-          verifier: { mode: "open", engine_version: gSpec.verifier.engine_version, spec_version: 1, corpus_version: "1.2", sealed_review: false },
+          verifier: { mode: "open", engine_version: gSpec.verifier.engine_version, spec_version: 1, corpus_version: gSpec.verifier.corpus_version, sealed_review: false },
           as_of: gSpec.as_of, summary, overall, reason: "tree group aggregation (" + n.aggregate + ")",
           vu, exceptions: [],
           tree: { tree_spec_id: spec.tree_spec_id, node_id: n.id, verdict, aggregate: n.aggregate },
@@ -1378,7 +1378,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       {
         const actual = {
           engine_version: String((env as any).version || ""),
-          corpus_version: "1.2",
+          corpus_version: CORPUS_VERSION,
           contract_version: "1.2",
         };
         const claimed = {

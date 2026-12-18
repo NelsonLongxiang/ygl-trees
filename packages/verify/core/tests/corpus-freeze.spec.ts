@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
+import { CORPUS_VERSION } from "../src/contract";
 
 /**
  * 语料冻结守卫（契约 §4.6）：corpus/cases 与 canonical 向量只增不改。
@@ -19,6 +20,7 @@ describe("corpus 冻结快照（裁定 C：跟版本不跟日历）", () => {
       entries: Array<{ path: string; sha256: string }>;
     };
     expect(manifest.corpus_version).toMatch(/^\d+\.\d+$/);
+    expect(CORPUS_VERSION).toBe(manifest.corpus_version);
     expect(manifest.digest).toBe(digest);
     expect(manifest.entries).toEqual(entries);
     expect(entries.length).toBeGreaterThan(100);
