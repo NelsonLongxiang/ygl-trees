@@ -87,7 +87,7 @@ YGL_DB_URL=… YGL_SESSION=… ygl-trees verify run <spec-id> --db snapshot.sqli
   仅 `verify tree run` 保留多 `--db` 分叶绑库的数组形。
 
 ```bash
-ygl-trees verify:run   # 组合入口：submit → prepare → run 串接（rc 只表达过程错误）
+pnpm verify:run   # 在 ygl-trees 源码仓运行的组合脚本：submit → prepare → run（rc 只表达过程错误）
 ```
 
 ## 2c. 递归验证器（verify tree，0.115.0 / A1 v1.2）

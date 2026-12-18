@@ -95,7 +95,7 @@
     },
     {
       "path": "scripts/contract-audit.sh",
-      "sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "sha256": "37dbd3f59f93fc3ee46a9fe33df4dda93715f202cd795f7209a456f3e779c857",
       "role": "gate"
     },
     {
@@ -250,12 +250,12 @@
     },
     {
       "path": "scripts/test-full.sh",
-      "sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "sha256": "49befc1becec1e865d972266d94f31053b384cf842db6b596b1a46cc8319bdbd",
       "role": "test"
     },
     {
       "path": "scripts/tree-contract-matrix.mjs",
-      "sha256": "9c02f25fb926fc91dadc772f0c63134989ecd9f58f33c1627aaced61a46e8dab",
+      "sha256": "ec0fd819407c3fceea0f5ccfd1045c445e480deec209897a82a05dbc98a83884",
       "role": "test"
     },
     {
@@ -2376,6 +2376,30 @@
       "reason": "#96 G7: B8 child budget 15->30 min per measured 1003 s suite; failure names reason and elapsed time",
       "actor": "612d91ad",
       "at": "2026-12-18T18:27:23.600Z"
+    },
+    {
+      "path": "scripts/tree-contract-matrix.mjs",
+      "old_sha256": "9c02f25fb926fc91dadc772f0c63134989ecd9f58f33c1627aaced61a46e8dab",
+      "new_sha256": "ec0fd819407c3fceea0f5ccfd1045c445e480deec209897a82a05dbc98a83884",
+      "reason": "#518 S4: bind ledger docs, manifest, mapped tests and report; single source of mapped specs",
+      "actor": "446ce672",
+      "at": "2026-12-18T20:35:46.895Z"
+    },
+    {
+      "path": "scripts/contract-audit.sh",
+      "old_sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "new_sha256": "37dbd3f59f93fc3ee46a9fe33df4dda93715f202cd795f7209a456f3e779c857",
+      "reason": "#518 S4: check ledger drift and mapped test files from the manifest",
+      "actor": "446ce672",
+      "at": "2026-12-18T20:35:46.996Z"
+    },
+    {
+      "path": "scripts/test-full.sh",
+      "old_sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "new_sha256": "49befc1becec1e865d972266d94f31053b384cf842db6b596b1a46cc8319bdbd",
+      "reason": "#518 S4: use full test receipt for tree contract ledger checks",
+      "actor": "446ce672",
+      "at": "2026-12-18T20:35:47.096Z"
     }
   ],
   "kind": "engine",
@@ -2439,5 +2463,6 @@
     }
   ],
   "actor_required_from": "2026-10-25T00:00:00.000Z",
-  "lineage_anchors_required": true
+  "lineage_anchors_required": true,
+  "tree_contract_ledger_required": true
 }

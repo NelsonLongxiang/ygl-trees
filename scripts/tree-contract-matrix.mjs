@@ -1,95 +1,61 @@
 #!/usr/bin/env node
 /**
- * A1 tree contract matrix generator (fdc Phase 1.2).
- *
- * Status is NEVER hand-written: it is derived from the vitest JSON result file
- * plus git. Rows marked `planned` stay `planned` until a test exists.
- *
- * Usage:
- *   node scripts/tree-contract-matrix.mjs --results tmp/vitest-tree.json \
- *     [--out docs/reviews/tree-contract-matrix.md]
+ * Generate or check the A1 tree contract report against actual Vitest results.
+ *   --results <vitest.json> [--check] [--force] [--out <path>]
+ *   --list-specs              print the spec files the ledger maps tests to
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
-
+import { resolve, relative } from "node:path";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const { readTreeContractLedger, renderTreeContractLedger, checkTreeContractLedger, TREE_LEDGER_REPORT } = require("../dist/packages/verify/core/src/tree-contract-ledger.js");
 const args = process.argv.slice(2);
-const flag = (n) => {
-  const i = args.indexOf(`--${n}`);
-  return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : null;
+const flag = name => {
+  const index = args.indexOf(`--${name}`);
+  if (index < 0) return undefined;
+  const value = args[index + 1];
+  if (!value || value.startsWith("--")) throw new Error(`--${name} requires a path`);
+  return value;
 };
-const resultsFile = flag("results") || "tmp/vitest-tree.json";
-const outFile = flag("out") || "docs/reviews/tree-contract-matrix.md";
-const force = args.includes("--force");
-// Probe/audit runs must not rewrite the tracked matrix by accident (fdc 会签
-// incident: stdout redirection looked read-only but --out defaults in-repo).
-// Any docs/ output requires an explicit --force; use --out tmp/... for probes.
-if (outFile.split(String.fromCharCode(92)).join("/").startsWith("docs/") && !force) {
-  console.error(
-    `tree-contract-matrix: refusing to overwrite ${outFile} without --force ` +
-      `(audit/probe runs should use --out tmp/tree-contract-matrix.md)`,
-  );
-  process.exit(2);
+try {
+  const root = process.cwd();
+  const ledger = readTreeContractLedger(root);
+  // The manifest is the only source of which spec files carry ledger rows;
+  // consumers (contract-audit) ask here instead of keeping their own copy.
+  if (args.includes("--list-specs")) {
+    const specs = [...new Set(ledger.rows.flatMap((row) => (row.tests ?? []).map((t) => t.file)))].sort();
+    console.log(specs.join("\n"));
+  } else {
+  const report = JSON.parse(readFileSync(flag("results") || "tmp/vitest-tree.json", "utf8"));
+  if (!Array.isArray(report.testResults)) throw new Error("invalid Vitest results: testResults missing");
+  const normalize = path => path.replace(/\\/g, "/");
+  const results = report.testResults.flatMap(file => (file.assertionResults ?? []).map(test => ({
+    file: normalize(relative(root, file.name)), title: test.title, status: test.status,
+  })));
+  const problems = [];
+  for (const row of ledger.rows) {
+    for (const ref of row.tests ?? []) {
+      const hits = results.filter(t => t.file === ref.file && t.title === ref.title);
+      if (hits.length !== 1 || hits[0].status !== "passed") {
+        problems.push(`${row.id}: ${ref.file} :: ${ref.title} (${hits.length === 1 ? hits[0].status : `${hits.length} matches`})`);
+      }
+    }
+  }
+  if (problems.length) throw new Error(problems.join("\n"));
+  if (args.includes("--check")) {
+    const drift = checkTreeContractLedger(root);
+    if (drift.length) throw new Error(drift.join("\n"));
+    console.log(`tree-contract-matrix: PASS (${ledger.rows.length} rows)`);
+  } else {
+    const out = resolve(flag("out") || TREE_LEDGER_REPORT);
+    if (normalize(relative(root, out)).startsWith("docs/") && !args.includes("--force")) {
+      throw new Error("refusing to overwrite tracked docs without --force");
+    }
+    writeFileSync(out, renderTreeContractLedger(ledger));
+    console.log(`wrote ${relative(root, out)} (${ledger.rows.length} rows)`);
+  }
+  }
+} catch (error) {
+  console.error(`tree-contract-matrix: ${error.message}`);
+  process.exitCode = 1;
 }
-const manifestFile = "docs/reviews/tree-contract-matrix.json";
-
-const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
-const results = JSON.parse(readFileSync(resultsFile, "utf8"));
-const tests = (results.testResults ?? []).flatMap((file) =>
-  (file.assertionResults ?? []).map((a) => ({
-    file: String(file.name ?? "").replace(/\\/g, "/"),
-    name: String(a.fullName ?? a.title ?? ""),
-    status: String(a.status ?? ""),
-  })),
-);
-
-const git = (a) => spawnSync("git", a, { encoding: "utf8" }).stdout?.trim() || "";
-const commit = git(["rev-parse", "--short", "HEAD"]);
-const tag = git(["describe", "--tags", "--always"]);
-
-function statusOf(row) {
-  if (row.planned) return { status: "planned", test: "—" };
-  if (!row.test || !row.test_title) return { status: "missing", test: "—" };
-  const hit = tests.find((t) => t.file.endsWith(row.test) && t.name.includes(row.test_title));
-  if (!hit) return { status: "missing", test: "—" };
-  if (hit.status !== "passed") return { status: "red", test: hit.name };
-  return { status: row.partial ? "partial" : "green", test: hit.name };
-}
-
-const rows = manifest.rows.map((row) => {
-  const { status, test } = statusOf(row);
-  return { ...row, _status: status, _test: test };
-});
-
-const order = { green: 0, partial: 1, planned: 2, missing: 3, red: 4 };
-rows.sort((a, b) => (order[a._status] ?? 9) - (order[b._status] ?? 9) || a.id.localeCompare(b.id, "en"));
-
-const cell = (s) => String(s ?? "").replace(/\|/g, "\\|");
-const md = [
-  "---",
-  "name: tree-contract-matrix",
-  "description: A1 tree run 契约对照表（机器生成，禁手改；status 来自 vitest JSON + git）",
-  "kind: 评审",
-  "---",
-  "",
-  "# A1 tree run 契约对照表（机器生成）",
-  "",
-  `> 生成：\`node scripts/tree-contract-matrix.mjs --results <vitest.json>\`；commit **${commit}**，tag **${tag}**。`,
-  `> 状态口径：green=对应测试通过；partial=有测试但断言面未全覆盖；planned=尚未落码；missing=清单有、测试未找到；red=测试失败。`,
-  "> **不得手改本表**——改清单 `docs/reviews/tree-contract-matrix.json` 后重跑。",
-  "",
-  "| # | 断言 | 来源 | 状态 | 测试 | 探针 | 证据 |",
-  "|---|---|---|---|---|---|---|",
-  ...rows.map((r) =>
-    `| ${cell(r.id)} | ${cell(r.assertion)} | ${cell(r.source)} | **${cell(r._status)}** | ${cell(r._test)} | ${cell(r.probe)} | ${cell(r.evidence)} |`,
-  ),
-  "",
-  "## 汇总",
-  "",
-  ...["green", "partial", "planned", "missing", "red"].map(
-    (s) => `- ${s}: **${rows.filter((r) => r._status === s).length}**`,
-  ),
-  "",
-].join("\n");
-writeFileSync(outFile, md + "\n");
-console.log(`wrote ${outFile} (${rows.length} rows, commit ${commit})`);

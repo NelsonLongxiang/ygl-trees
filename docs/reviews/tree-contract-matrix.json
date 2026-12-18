@@ -1,32 +1,49 @@
 {
   "generated_from": "docs/reviews/tree-contract-matrix.json",
+  "ledger_version": 1,
   "rows": [
     {
       "id": "Q1",
-      "assertion": "聚合算子封闭集 count_fail/all_pass/quorum(N)，min/max/and/or 后置",
+      "assertion": "1.2 聚合算子封闭集 count_fail/all_pass/quorum(N)；min/max/and/or 后置；畸形形态 prepare rc2",
       "source": "v0.4 Q1",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "aggregate all_pass",
-      "probe": "verify tree prepare 未知算子 → rc2",
-      "evidence": "verify-tree.spec / V16"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V16 unknown aggregate → rc=2"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V16 malformed aggregates rejected: quorum2 / quorum(2 / quorum() / all_pass()"
+        }
+      ],
+      "probe": "未知算子与五种畸形写法 → rc2",
+      "evidence": "verify-tree.spec V16 两例"
     },
     {
       "id": "Q2",
       "assertion": "NEUTRALIZED 独立 verdict，阻断根 PASS",
       "source": "v0.4 Q2",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "NEUTRALIZED",
-      "probe": "verify tree run pinned 篡改 → NEUTRALIZED",
-      "evidence": "verify-tree.spec / V6"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events"
+        }
+      ],
+      "probe": "pinned 归档追加字节 → 运行结论 NEUTRALIZED",
+      "evidence": "verify-tree.spec V6 段"
     },
     {
       "id": "Q3",
       "assertion": "run 发起时 CLI 生成 round_id",
       "source": "v0.4 Q3",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "runs a two-leaf tree",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events"
+        }
+      ],
       "probe": "verify tree run --json | jq .round_id",
-      "evidence": "tree report round_id"
+      "evidence": "verify-tree.spec 双跑用例断言 round_id"
     },
     {
       "id": "Q4",
@@ -34,14 +51,18 @@
       "source": "v0.4 Q4",
       "planned": true,
       "probe": "pnpm ratchet（待第四轴）",
-      "evidence": "附件 A"
+      "evidence": "ratchet-baseline.json 仍只有 bundle、web dist、冷启动三项"
     },
     {
       "id": "Q5",
       "assertion": "tree spec 用 JSON（可机械校验/digest）",
       "source": "v0.4 Q5",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "valid tree freezes",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "valid tree freezes: id/sha/nodes + file written"
+        }
+      ],
       "probe": "verify tree prepare --json",
       "evidence": "verify-tree.spec"
     },
@@ -49,8 +70,12 @@
       "id": "Q6",
       "assertion": "空组 prepare 拒绝 rc2",
       "source": "v0.4 Q6",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "empty group",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "Q6 empty group → rc=2"
+        }
+      ],
       "probe": "verify tree prepare 空组 → rc2",
       "evidence": "verify-tree.spec"
     },
@@ -58,8 +83,12 @@
       "id": "Q7",
       "assertion": "叶路径深度默认 16，超限 rc2",
       "source": "v0.4 Q7",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "depth",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V12 depth > 16 → rc=2"
+        }
+      ],
       "probe": "verify tree prepare 深度 17 → rc2",
       "evidence": "verify-tree.spec"
     },
@@ -67,90 +96,170 @@
       "id": "Q8",
       "assertion": "target 声明 + 全叶 data_source/target 一致 + 失配 V 行；subject=repo+commit",
       "source": "v1.2 Q8",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §1",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "Q8 run: spec.target (frozen) + live leaf mismatch"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q8: target frozen in tree spec enters canonical (prepare-time freeze, not run flag)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q8 run: spec.target (frozen) + live leaf mismatch → STALE (run-level reachable)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q8 run: spec.target (frozen) + pinned leaf mismatch → STALE (pinned covered)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q8: subject enters canonical (repo+commit changes the tree_spec_id)"
+        }
+      ],
+      "probe": "活叶与 pinned 目标失配；subject 冻结",
+      "evidence": "v1.2 §2 与 verify-q10.spec 四例"
     },
     {
       "id": "Q9",
       "assertion": "stale=D 引用失配（target 失配 + 冻结 spec_version 漂移；缺字段 fail-closed；沿父链阻 PASS）",
       "source": "v1.2 Q9",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §2",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "Q9: leaf spec_version drift vs frozen tree version"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q9: leaf spec_version drift vs frozen tree version → STALE (not FAIL)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q9 pinned: spec_version drift on the archived report → STALE"
+        }
+      ],
+      "probe": "活叶与 pinned 归档版本漂移",
+      "evidence": "v1.2 §2.3 与 verify-q10.spec 两例"
     },
     {
       "id": "Q10",
-      "assertion": "ERROR=B：any ERROR→父至多 INFRA_BLOCKED",
+      "assertion": "Q10-B：ERROR/INFRA_BLOCKED 只封顶基础 PASS；基础 FAIL 保留",
       "source": "v1.2 Q10",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §3",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "aggregate all_pass PASS+ERROR"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass PASS+ERROR => INFRA_BLOCKED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass FAIL+ERROR => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) PASS+FAIL+ERROR => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) FAIL+FAIL+ERROR => FAIL"
+        }
+      ],
+      "probe": "quorum 基础 FAIL 不被 ERROR 压制",
+      "evidence": "v1.2 §3 补正表与 verify-tree.spec 四行"
     },
     {
       "id": "Q11",
       "assertion": "删 run 幂等，只保留 prepare",
       "source": "v1.2 Q11",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §5",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "Q11: tree_run_id is unique"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q11: tree_run_id is unique across runs (run idempotency removed); digest stays equal"
+        }
+      ],
+      "probe": "同输入双跑 id 不同、digest 相同",
+      "evidence": "v1.2 §4 与 verify-q10.spec"
     },
     {
       "id": "Q12",
       "assertion": "V17 移 run 期：pinned 必须来自已完成 run",
       "source": "v1.2 Q12",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §6",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "Q12: pinned from a COMPLETED run"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q12: pinned from a COMPLETED run works; same-round created → rc2"
+        }
+      ],
+      "probe": "已完成 run 引用通过；同轮自引用拒绝",
+      "evidence": "v1.2 §4 与 verify-q10.spec"
     },
     {
       "id": "Q13",
       "assertion": "V8 限本 workspace；跨 workspace 留 v1.3",
       "source": "v1.2 Q13",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §7",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "Q13-A: pinned sha unknown"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "Q13-A: pinned sha unknown to this workspace registry → prepare rc2 (cross-workspace rejected)"
+        }
+      ],
+      "probe": "本 workspace 之外的归档 sha → rc2",
+      "evidence": "v1.2 §4 与 verify-q10.spec"
     },
     {
       "id": "G8",
       "assertion": "tree spec pin engine/corpus/contract + JCS verdict_digest",
       "source": "v1.2 G8",
-      "probe": "待裁定后落码",
-      "evidence": "v1.2 draft §8",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "G8: engine_version mismatch"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "G8: engine_version mismatch → prepare rc2 (runtime validation)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "G8: tree spec pins engine/corpus/contract into canonical"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "G8: jcsCanonical sorts keys and emits no whitespace"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events"
+        }
+      ],
+      "probe": "版本 pin 校验、JCS 规范化、双跑 digest 相等",
+      "evidence": "v1.2 §5 与三份 spec"
     },
     {
       "id": "V1",
-      "assertion": "三层嵌套一叶 FAIL → 根 FAIL，逐层 report",
+      "assertion": "组内一叶 FAIL → 根 FAIL，逐层 report",
       "source": "V1",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "runs a two-leaf tree",
-      "probe": "tree run FAIL 叶传播",
-      "evidence": "verify-tree.spec（两层）"
+      "partial": true,
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events"
+        }
+      ],
+      "probe": "两层树中单叶 FAIL 向根传播",
+      "evidence": "verify-tree.spec 两层用例；三层嵌套无专门用例"
     },
     {
       "id": "V3",
-      "assertion": "叶 ERROR → 组/根 infra-blocked，非 FAIL",
+      "assertion": "叶 ERROR/NEEDS-MATERIAL 映射为 INFRA_BLOCKED，根不得为 PASS 或 FAIL",
       "source": "V3",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "aggregate all_pass ERROR+ERROR",
-      "probe": "全 ERROR 叶",
-      "evidence": "aggregate 矩阵（CLI ERROR 叶待补）",
-      "partial": true
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "五值: leaf ERROR/NEEDS-MATERIAL do not leak into nodes[].verdict (mapped to INFRA_BLOCKED)"
+        }
+      ],
+      "probe": "空快照使叶查询出错",
+      "evidence": "verify-q10.spec 断言叶与根"
     },
     {
       "id": "V5",
       "assertion": "树含环 prepare rc2",
       "source": "V5",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "cycle",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V5 cycle → rc=2"
+        }
+      ],
       "probe": "tree prepare 环 → rc2",
       "evidence": "verify-tree.spec"
     },
@@ -158,62 +267,342 @@
       "id": "V6",
       "assertion": "归档篡改 → 子树 NEUTRALIZED，根不得 PASS",
       "source": "V6",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "runs a two-leaf tree",
-      "probe": "pinned 归档追加字节 → run NEUTRALIZED",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events"
+        }
+      ],
+      "probe": "pinned 归档追加字节 → 运行结论 NEUTRALIZED",
       "evidence": "verify-tree.spec V6 段"
     },
     {
       "id": "V7",
       "assertion": "同输入双跑 verdict_digest 逐字节相等",
       "source": "V7",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "runs a two-leaf tree",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events"
+        }
+      ],
       "probe": "tree run 两次 diff digest",
       "evidence": "verify-tree.spec"
     },
     {
       "id": "V15",
-      "assertion": "五值 5×5 聚合矩阵（全序 + cap-on-PASS）",
+      "assertion": "五值聚合：全序 NEUTRALIZED > STALE > FAIL > INFRA_BLOCKED > PASS，cap 只封顶 PASS",
       "source": "V15",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "aggregate ",
-      "probe": "纯函数矩阵",
-      "evidence": "verify-tree.spec 7 例"
+      "partial": true,
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass PASS+PASS => PASS"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass PASS+FAIL => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass PASS+ERROR => INFRA_BLOCKED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass ERROR+ERROR => INFRA_BLOCKED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate count_fail PASS+FAIL => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate count_fail PASS+ERROR => INFRA_BLOCKED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) PASS+FAIL+PASS => PASS"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) PASS+FAIL+FAIL => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) PASS+PASS+ERROR => INFRA_BLOCKED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) PASS+FAIL+ERROR => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) FAIL+FAIL+ERROR => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate quorum(2) PASS+PASS+FAIL+ERROR => INFRA_BLOCKED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass NEUTRALIZED+FAIL => NEUTRALIZED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass NEUTRALIZED+STALE => NEUTRALIZED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass STALE+FAIL => STALE"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass STALE+PASS => STALE"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass FAIL+INFRA_BLOCKED => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "aggregate all_pass FAIL+ERROR => FAIL"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V15: contract table matches aggregateTreeVerdict"
+        }
+      ],
+      "probe": "18 行算例与契约补正表 9 行逐格执行",
+      "evidence": "verify-tree.spec 19 例；契约 V15 的 5×5 父状态表未逐格落例"
     },
     {
       "id": "V16",
       "assertion": "未知聚合算子（含畸形形态）prepare rc2",
       "source": "V16",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "malformed aggregates",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V16 unknown aggregate → rc=2"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V16 malformed aggregates rejected: quorum2 / quorum(2 / quorum() / all_pass()"
+        }
+      ],
       "probe": "quorum2 / all_pass() → rc2",
-      "evidence": "verify-tree.spec"
+      "evidence": "verify-tree.spec V16 两例"
     },
     {
       "id": "V20",
       "assertion": "同 canonical tree 重复 prepare 幂等同 id",
       "source": "V20",
-      "test": "packages/ops/tools/tests/verify-tree.spec.ts",
-      "test_title": "same canonical tree is idempotent",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "V20 same canonical tree is idempotent (same tree_spec_id)"
+        }
+      ],
       "probe": "tree prepare 两次同 id",
-      "evidence": "verify-tree.spec"
+      "evidence": "verify-tree.spec V20"
     },
     {
       "id": "V21",
-      "assertion": "舰队多快照 --db node=path 绑定",
+      "assertion": "多快照 --db node=path 分叶绑定；舰队批量投影后置",
       "source": "V21",
-      "planned": true,
-      "probe": "待实现/测试",
-      "evidence": "v1.2 附件 A"
+      "partial": true,
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "multi --db per-leaf binding: each leaf judged on its own snapshot"
+        }
+      ],
+      "probe": "双叶各读不同快照",
+      "evidence": "verify-tree.spec 分叶绑定一例；批量投影未交付"
     },
     {
       "id": "V22",
-      "desc": "活叶 target 失配 → STALE 传播（固定断言，不是 INFRA_BLOCKED）",
+      "assertion": "活叶 target 失配 → STALE 传播（固定断言，不是 INFRA_BLOCKED）",
       "source": "v1.2 §3 V22",
-      "test": "packages/ops/tools/tests/verify-q10.spec.ts",
-      "test_title": "V22: leaf target mismatch"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-q10.spec.ts",
+          "title": "V22: leaf target mismatch → STALE, propagates to root (not PASS)"
+        }
+      ],
+      "probe": "活叶 target 不匹配后运行并核根结论",
+      "evidence": "v1.2 §2.2 与 verify-q10.spec"
+    },
+    {
+      "id": "PRECHECK",
+      "assertion": "运行前检查全部叶的 spec 与绑定：缺任何一项 → rc2，不写盘，先到的叶不执行",
+      "source": "verify-tree-run-contract-v1.2 §4 rc=2 · #518 第 0 步",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "positive: a fully bound tree still runs and writes its report"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: no binding at all → rc2 before any leaf ran, nothing written"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: one leaf unbound → rc2, the bound sibling did not run (no half-written run)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: leaf spec removed after prepare → rc2, nothing written"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: second leaf bound to a missing path → rc2, nothing written"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: second leaf bound to a directory path → rc2, nothing written"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: reports both missing spec files"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "negative: one message names every missing leaf"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree.spec.ts",
+          "title": "a leaf's frozen db binding satisfies the precheck, and a pinned leaf needs none"
+        }
+      ],
+      "probe": "逐项移除 spec 或绑定后运行",
+      "evidence": "verify-tree.spec 预检九例"
+    },
+    {
+      "id": "T13-1",
+      "assertion": "1.3 版本门：1.2 拒绝 1.3 特性；1.3 接受五个算子并拒绝畸形输入",
+      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "enforces version gate: 1.2 rejects 1.3 features; 1.3 accepts all five and rejects malformed inputs"
+        }
+      ],
+      "probe": "版本与算子形态组合校验",
+      "evidence": "verify-tree-1_3.spec 纯校验"
+    },
+    {
+      "id": "T13-2",
+      "assertion": "quorum(N) 可判定性：1.3 下基础设施阻塞不计为业务 FAIL（1.2 保持原语义）",
+      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ①",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "item ① quorum(N) decidability: infra blockage is never counted as business FAIL in 1.3 (while 1.2 stays legacy)"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "quorum(2) on 1.3 turns [PASS, INFRA_BLOCKED, INFRA_BLOCKED] into INFRA_BLOCKED and [FAIL, FAIL, INFRA_BLOCKED] into FAIL"
+        }
+      ],
+      "probe": "PASS 不足 N 且含阻塞时的父结论",
+      "evidence": "verify-tree-1_3.spec 纯函数与 CLI 两例"
+    },
+    {
+      "id": "T13-3",
+      "assertion": "count_fail(k)：至多容忍 k 个业务 FAIL，不削弱 infra/STALE/NEUTRALIZED",
+      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ②",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "item ② count_fail(k): tolerates at most k business FAILs without weakening infra/STALE/NEUTRALIZED"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "count_fail(1) tolerates 1 business FAIL (PASS, blocked=false) and rejects 2 FAILs (FAIL, blocked=true)"
+        }
+      ],
+      "probe": "k 与 k+1 个 FAIL 的边界",
+      "evidence": "verify-tree-1_3.spec 纯函数与 CLI 两例"
+    },
+    {
+      "id": "T13-4",
+      "assertion": "seq 按声明顺序执行，遇第一个非 PASS 即停，其余记 skipped",
+      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ③",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "item ③ seq and item ④ first_decisive pure aggregation"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "seq executes in declared order and short-circuits on first non-PASS without evaluating skipped subtrees"
+        }
+      ],
+      "probe": "短路后不再求值被跳过的子树",
+      "evidence": "verify-tree-1_3.spec 纯函数与 CLI"
+    },
+    {
+      "id": "T13-5",
+      "assertion": "first_decisive 按序尝试，取第一个 PASS/FAIL；遇 INFRA_BLOCKED 切换；strategy_trace 留痕",
+      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ④",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "item ③ seq and item ④ first_decisive pure aggregation"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "first_decisive switches on INFRA_BLOCKED, stops on first decisive PASS/FAIL, skips remaining, and audits strategy_trace"
+        }
+      ],
+      "probe": "阻塞切换、决定即停、留痕",
+      "evidence": "verify-tree-1_3.spec 纯函数与 CLI"
+    },
+    {
+      "id": "T13-6",
+      "assertion": "组严重度 block|warn 只进阻断投影，不改五值结论",
+      "source": "树契约 1.3（#94 裁定第 3 项）· packages/ops/tools/README.md「Tree contract 1.3 strategy groups」 ⑤",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "item ⑤ computeBlockingProjection never mutates five-value verdicts"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "severity block|warn projects blocking_projection without changing five-value verdicts"
+        }
+      ],
+      "probe": "对比五值结论与 blocking_projection",
+      "evidence": "verify-tree-1_3.spec 纯函数与 CLI"
+    },
+    {
+      "id": "REPORT-VER",
+      "assertion": "tree 报告带独立 tree_contract_version（1.2 / 1.3）",
+      "source": "verify-tree-run-contract-v1.2 §5 · §2.4",
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+          "title": "quorum(2) on 1.3 turns [PASS, INFRA_BLOCKED, INFRA_BLOCKED] into INFRA_BLOCKED and [FAIL, FAIL, INFRA_BLOCKED] into FAIL"
+        }
+      ],
+      "probe": "读取报告顶层字段",
+      "evidence": "verify-tree-1_3.spec CLI 用例断言该字段"
+    },
+    {
+      "id": "REPORT-TARGET",
+      "assertion": "tree 报告顶层带 target",
+      "source": "verify-tree-run-contract-v1.2 §5",
+      "planned": true,
+      "probe": "读取报告顶层字段",
+      "evidence": "target 已进冻结 spec 与 digest 投影，报告顶层未输出"
+    },
+    {
+      "id": "REPORT-ADVISORY",
+      "assertion": "tree 报告带 advisory.round_gap，不进 digest",
+      "source": "verify-tree-run-contract-v1.2 §2.3 · §5",
+      "planned": true,
+      "probe": "读取报告 advisory 字段",
+      "evidence": "树运行尚未产出 advisory"
     }
   ]
 }
-

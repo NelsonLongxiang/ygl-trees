@@ -10,6 +10,13 @@ kind: 规范
 > 裁定人=属主；渠道=fdc757f6 会话直令；证据形态=裁定消息 + 会话记录。这是**落章**，不再是 relayed-order。
 > 本文件取代 v1.1（`verify-tree-run-contract.md`，历史草案）与 v1.2 草案；Q1–Q7 补 provenance，
 > Q8–Q13 + G8/G9 见裁定单 v2（`verify-tree-run-ruling-sheet.md`）。冻结线在 Phase 2 会签通过后解除。
+>
+> **现况（2026-12-18，#518 S4 账面对齐）**：本文件是 v1.2 的裁定原文，§3 的三算子封闭集只对
+> 未声明 `tree_contract_version` 或声明为 `"1.2"` 的树成立。**树契约 1.3 已交付**，其语义以
+> [#94 裁定第 3 项](https://github.com/NelsonLongxiang/ygl-trees/issues/94#issuecomment-7833211438)
+> 与 [`packages/ops/tools/README.md`](../../packages/ops/tools/README.md)「Tree contract 1.3 strategy groups」
+> 为准，此处不重抄。逐条断言与对应测试见机器生成的
+> [`tree-contract-matrix.md`](tree-contract-matrix.md)（`node scripts/tree-contract-matrix.mjs --check`）。
 
 ## 0. 裁定摘要
 
@@ -17,10 +24,10 @@ kind: 规范
 |---|---|
 | Q8 同主体 | `tree run` 声明 **target**；全叶 `data_source`/target 一致；subject = **repo + commit** |
 | Q9 stale | **D：引用失配**（target 失配 + 子 `spec_version` 相对 tree spec 冻结版本漂移）；round_id 连续性为次选；时间性只留 advisory |
-| Q10 ERROR | **B：any ERROR → 父至多 `INFRA_BLOCKED`**（不可能是 PASS/FAIL） |
+| Q10 ERROR | **B（2026-10-25 补正）：ERROR/INFRA_BLOCKED 只封顶基础 PASS**，基础 FAIL 保留 |
 | Q11 幂等 | **删 run 幂等声明**；prepare 幂等（V20）保留 |
 | Q12 V17 | **B：V17 移 run 期**；pinned 必须来自已完成的 run（registry + 验签） |
-| Q13 V8 | **A：仅本 workspace** 归档可作为 pinned；跨 workspace 留 v1.3 |
+| Q13 V8 | **A：仅本 workspace** 归档可作为 pinned；跨 workspace 信任根尚未交付（定稿时预留名为「v1.3」，与后来交付的树契约 1.3 五算子不是同一件事） |
 | G8 | `verdict_digest` 走 **JCS（RFC 8785）** canonical；tree spec 冻结 engine/corpus/contract |
 | G9 | 附件 A 次要项按推荐接（V13 取代 / Q4 ratchet / meta 覆盖；fleet 批量 --db 缓） |
 
@@ -68,7 +75,7 @@ kind: 规范
 
 ## 3. 聚合与验收矩阵（Q10-B + 五钉）
 
-- **Q10-B**：任一子 `ERROR` → 父至多 `INFRA_BLOCKED`；不可能是 PASS/FAIL。
+- **Q10-B**：任一子 `ERROR` 或 `INFRA_BLOCKED` → 基础 PASS 封顶为 `INFRA_BLOCKED`。
   **2026-10-25 fdc 补正（cap 语义=正向封顶）**：该 cap 只封顶 **PASS/隐含正向**，不压制 `FAIL/STALE/NEUTRALIZED`；
   `FAIL+ERROR = FAIL`、`FAIL+INFRA_BLOCKED = FAIL`。V15 逐格按「全序 + cap-on-PASS」联合推导；属主可推翻。
 - **全序**：`NEUTRALIZED > STALE > FAIL > INFRA_BLOCKED > PASS`；被 STALE 遮蔽的 FAIL 记 `nodes[]`/审计可见。
@@ -90,8 +97,8 @@ kind: 规范
 | count_fail | PASS/ERROR | INFRA_BLOCKED |
 | quorum(2) | PASS/PASS/FAIL | PASS（分母 3） |
 | quorum(2) | PASS/PASS/ERROR | INFRA_BLOCKED（分母 2，但 ERROR 优先） |
-| quorum(2) | PASS/FAIL/ERROR | INFRA_BLOCKED |
-| quorum(2) | FAIL/FAIL/ERROR | INFRA_BLOCKED（分母 2，quorum 未达也落到 infra） |
+| quorum(2) | PASS/FAIL/ERROR | FAIL（基础 FAIL 保留） |
+| quorum(2) | FAIL/FAIL/ERROR | FAIL（基础 FAIL 保留） |
 | 任意 | 含 STALE | STALE（遮蔽 FAIL，审计可见） |
 | 任意 | 含 NEUTRALIZED | NEUTRALIZED（最高优先） |
 
@@ -122,7 +129,7 @@ ygl-trees verify tree report|trace|archive ...
 - tree 报告：`tree_contract_version`、`target`、`verdict`（五值）、`nodes[].verdict`（五值）、
   `nodes[].report_verdict`（叶原四值）、`nodes[].stale`、`advisory.round_gap`（不进 digest）、`verdict_digest`。
 - `verdict_digest`：JCS canonical 对固定投影（tree_spec_sha256、root、target、nodes[{id,verdict,aggregate?,pinned?,stale?,report_verdict?}]、pinned）sha256；**不含** audit/时钟/archive 字节。
-- 归档验签失败：子树 NEUTRALIZED；叶 `ERROR` 不进 PASS/FAIL 计票（Q10-B 父至多 INFRA_BLOCKED）。
+- 归档验签失败：子树 NEUTRALIZED；叶 `ERROR` 不进 PASS/FAIL 计票（Q10-B 只封顶基础 PASS）。
 
 ## 6. Q1–Q7 与 provenance 补正
 

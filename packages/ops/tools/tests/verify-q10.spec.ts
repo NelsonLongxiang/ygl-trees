@@ -235,6 +235,7 @@ describe.skipIf(!HAS_BIN)("A1 v1.2 Q10 rework (5-value / STALE / Q11 / JCS)", ()
     const leaf = (r.j.nodes ?? []).find((n: any) => n.node_id === "leaf");
     expect(leaf?.report_verdict).toBe("ERROR"); // 原四值保留
     expect(leaf?.verdict).toBe("INFRA_BLOCKED"); // 五值映射
+    expect(r.j.verdict).toBe("INFRA_BLOCKED");
   }, 120_000);
 
   it("G8: engine_version mismatch → prepare rc2 (runtime validation)", () => {

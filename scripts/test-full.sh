@@ -12,7 +12,7 @@ pnpm build
 node node_modules/vitest/vitest.mjs run --maxWorkers=2 --reporter=default --reporter=json --outputFile.json="$UNIT_RESULT_FILE"
 node node_modules/vitest/vitest.mjs run --config vitest.perf.config.ts
 bash examples/demo.sh
-bash scripts/contract-audit.sh
+YGL_UNIT_RESULT_FILE="$UNIT_RESULT_FILE" bash scripts/contract-audit.sh
 YGL_UNIT_RESULT_FILE="$UNIT_RESULT_FILE" pnpm readme:verify
 rm -f "$UNIT_RESULT_FILE"
 pnpm skills:audit

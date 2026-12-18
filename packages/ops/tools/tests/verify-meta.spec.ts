@@ -7,7 +7,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
 import { initFixtureRepo } from "../../../../tests/support/verification-fixtures";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -453,6 +453,77 @@ describe.skipIf(!HAS_BIN)("verify meta R6 Cordis framework compliance", () => {
     expect(r.j.meta_version).toBe("1.4");
     expect(rule(r, "R6")).toMatchObject({ id: "R6", verdict: "PASS", evidence: { kind: "engine" } });
     expect(r.j.rules.map((x: any) => x.id)).toEqual(["R1", "R2", "R3", "R5a", "R6"]);
+  });
+
+  // #518 S4: a repo may opt into the tree contract ledger check. It is off unless
+  // the index asks for it, so fleet repos and older engine indexes are unaffected.
+  function ledgerRepo(name: string): string {
+    const dir = engineRepo(name);
+    const indexPath = join(dir, "verify", "meta.json");
+    const index = JSON.parse(readFileSync(indexPath, "utf8"));
+    writeFileSync(indexPath, JSON.stringify({ ...index, tree_contract_ledger_required: true }));
+    for (const rel of [
+      "docs/reviews/tree-contract-matrix.json",
+      "docs/reviews/tree-contract-matrix.md",
+      "docs/reviews/verify-tree-run-contract-v1.2.md",
+      "docs/validator-charter.md",
+      "packages/ops/tools/README.md",
+      "skills/ygl-trees-verify/SKILL.md",
+      "packages/ops/tools/tests/verify-tree.spec.ts",
+      "packages/ops/tools/tests/verify-q10.spec.ts",
+      "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+    ]) {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      cpSync(join(REPO, rel), join(dir, rel));
+    }
+    return dir;
+  }
+
+  it("tree contract ledger: opt-in is off by default and passes when the ledger is in sync", () => {
+    // No opt-in key: the ledger files are not even present and R2 still passes.
+    expect(rule(metaRun(engineRepo("tree-ledger-off")), "R2").verdict).toBe("PASS");
+    expect(rule(metaRun(ledgerRepo("tree-ledger-synced")), "R2").verdict).toBe("PASS");
+  });
+
+  it("tree contract ledger: a byte changed in the contract, manifest, a mapped test or the report turns R2 red", () => {
+    const dir = ledgerRepo("tree-ledger-drift");
+    for (const rel of [
+      "docs/reviews/tree-contract-matrix.json",
+      "docs/reviews/verify-tree-run-contract-v1.2.md",
+      "packages/ops/tools/README.md",
+      "packages/ops/tools/tests/verify-tree.spec.ts",
+      "docs/reviews/tree-contract-matrix.md",
+    ]) {
+      const full = join(dir, rel);
+      const original = readFileSync(full);
+      writeFileSync(full, Buffer.concat([original, Buffer.from("\n")]));
+      const r = metaRun(dir);
+      expect(r.rc, rel).toBe(1);
+      expect(r.j.verdict, rel).toBe("FAIL");
+      expect(JSON.stringify(rule(r, "R2").evidence), rel).toContain("tree contract ledger");
+      writeFileSync(full, original);
+    }
+    expect(metaRun(dir).rc).toBe(0);
+  });
+
+  it("tree contract ledger: a hand-written green row without tests, or a stale report, is named", () => {
+    const manifest = "docs/reviews/tree-contract-matrix.json";
+    const report = "docs/reviews/tree-contract-matrix.md";
+    // A row that claims delivery but maps to no test must be refused by name.
+    const noTests = ledgerRepo("tree-ledger-no-tests");
+    const parsed = JSON.parse(readFileSync(join(noTests, manifest), "utf8"));
+    const row = parsed.rows.find((r: any) => r.id === "Q4");
+    delete row.planned;
+    writeFileSync(join(noTests, manifest), JSON.stringify(parsed));
+    let r = metaRun(noTests);
+    expect(r.rc).toBe(1);
+    expect(JSON.stringify(rule(r, "R2").evidence)).toContain("Q4: missing tests");
+    // A report edited by hand no longer equals what the manifest renders.
+    const handEdited = ledgerRepo("tree-ledger-hand-edited");
+    writeFileSync(join(handEdited, report), readFileSync(join(handEdited, report), "utf8").replace(/\*\*planned\*\*/, "**green**"));
+    r = metaRun(handEdited);
+    expect(r.rc).toBe(1);
+    expect(JSON.stringify(rule(r, "R2").evidence)).toContain("stale or modified");
   });
 
   it("R6 engine negatives: bundle order, incoherent range, no anchor, bad version, missing anchor file, missing upstream", () => {
