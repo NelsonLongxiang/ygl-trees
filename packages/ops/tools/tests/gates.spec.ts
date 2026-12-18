@@ -2083,6 +2083,12 @@ process.exit(readFileSync(${JSON.stringify(targetAbs)}, "utf8").includes("x > 0"
         expect(rLeap.status, rLeap.stdout + rLeap.stderr).toBe(0);
         expect(JSON.parse(rLeap.stdout).ok).toBe(true);
       }
+      // Only change the pins field of a genuine full-set run receipt. The
+      // array-shape rejection must stand on its own, with all other fields valid.
+      expect(verifyMutated("missing-pins", (d) => { delete d.pins; })).toEqual(["bad-pins"]);
+      for (const [name, pins] of [["null", null], ["object", {}], ["string", "pins"], ["number", 2], ["boolean", true]] as const) {
+        expect(verifyMutated(`bad-pins-${name}`, (d) => { d.pins = pins; })).toEqual(["bad-pins"]);
+      }
       expect(verifyMutated("not-ok", (d) => { d.ok = false; })).toContain("not-ok");
       expect(verifyMutated("dirty", (d) => { d.worktree_dirty = true; })).toContain("dirty-worktree");
       expect(verifyMutated("dirty-null", (d) => { d.worktree_dirty = null; })).toContain("dirty-worktree");
