@@ -657,7 +657,8 @@ export async function main(argv: string[]): Promise<number> {
   const PG_VERIFY_INSTANCE = group === "verify" && action === "instance" && has("create list show runs retire state rebind cutover-check fleet patrol retention", a2);
   const PG_VERIFY_LEASE = group === "verify" && action === "lease" && has("claim renew release receipt accept publish", a2);
   const PG_VERIFY_PACK = group === "verify" && action === "pack" && has("register list show resolve retire", a2);
-  const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK || PG_VERIFY_RUN;
+  const PG_VERIFY_CHAIN = group === "verify" && (action === "chain" || action === "import");
+  const PG_VERIFY = PG_VERIFY_INSTANCE || PG_VERIFY_LEASE || PG_VERIFY_PACK || PG_VERIFY_RUN || PG_VERIFY_CHAIN;
   // #176 W1-K1/K2: task lifecycle + read-only stale on PG; task add --node links through rel.
   const PG_TASK_WRITES = cw("add doing done todo reopen cancel assign");
   const PG_TASK = group === "task" && ["list", "stale", ...PG_TASK_WRITES].includes(act);
@@ -710,7 +711,7 @@ export async function main(argv: string[]): Promise<number> {
     return runProjectSync(ctx, args, file => createWorkspaceOrm({ dialect: "sqlite", file }));
   }
   // #175 / #205 S2 & S4: I/O-free verify preflight before PG/SQLite session & DB open.
-  if (group === "verify" && (action === "instance" || action === "lease" || action === "pack" || PG_VERIFY_RUN)) {
+  if (group === "verify" && (action === "instance" || action === "lease" || action === "pack" || action === "chain" || PG_VERIFY_RUN)) {
     const { preflightUsage } = await import("../../../packages/ops/tools/src/verify-cmds");
     const usageProblem = preflightUsage(action || "", args._.slice(2), args);
     if (usageProblem) { bad(ctx, usageProblem); return 2; }
@@ -912,7 +913,7 @@ export async function main(argv: string[]): Promise<number> {
             patrol_findings: cw("id check_id row_key severity status first_seen last_seen note"),
           });
         }
-        const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (has("create retire state rebind", a2) || (has("patrol retention", a2) && args.flags?.apply === true))) || (PG_VERIFY_LEASE && has("claim renew release", a2)) || (PG_VERIFY_PACK && has("register retire", a2)) || PG_VERIFY_RUN;
+        const PG_VERIFY_WRITE = (PG_VERIFY_INSTANCE && (has("create retire state rebind", a2) || (has("patrol retention", a2) && args.flags?.apply === true))) || (PG_VERIFY_LEASE && has("claim renew release", a2)) || (PG_VERIFY_PACK && has("register retire", a2)) || PG_VERIFY_RUN || PG_VERIFY_CHAIN;
         const PG_DEFERRED_BIND = PG_RESEARCH && ((action === "source" && args._[2] === "fetch") || (action === "evidence" && args._[2] === "assess"));
         if (PG_DEFERRED_BIND) {
           // Verify any existing binding read-only; defer bindPgWorkspace() until fetch/parse or model assessment actually succeeds so failures and offline fallbacks leave zero DB/file writes.

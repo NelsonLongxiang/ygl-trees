@@ -274,3 +274,7 @@ PG与SQLite旧已支持动作维持原语义；本稿不扩#176覆盖、不修�
 | Ref读取与expected | NativeRef以artifact精确ID/project/target；ExpectedRef用version/content_sha256，本动作二者都需 | 摘要按D4全行schema，不是任意kind通用正文hash；实施前schema黄金冻结 |
 | 提交/收据查询 | artifact.publish→本片append-derived；request.receipt.show→D7 match/key_only两模式提案 | match必须完整expected_request服务规范化后比较原文；key_only found仅历史存在。receipt保原expected_refs和完整意图但不因查询泄露；本片无TTL不产生expired，其他版本expired仍unknown不可not_sent |
 | client/capability/包 | 同包增量ygl-trees/sdk及schema、client argv/受管窄服务 | 旧rc/JSON不变；客户端CommitKnowledge映射D7，公共response按339允许附加字段，本片请求/不可变receipt结果闭合 |
+
+### 与 `verify chain`（#94 第 4 项 / #518 S7）写口边界说明
+
+`verify chain` 按 #94 第 4 项①复用 `command_receipts` 表的独立命名空间（`project_id='_verify'`、`namespace='verify.chain'`、`operation='step.<cmd>'`、`contract_id='ygl-workflow/1'`），用于宿主本地工作流步骤断点续跑。该写口遵循本 ADR D2A A 设计的永久不可变语义：每个意图使用包含 `intent_sha256` 的独立 `request_key`，仅执行 `ON CONFLICT DO NOTHING` 并回读核对 `intent_sha256` 与 `canonical_intent` 一致（冲突报 `ChainReceiptConflictError`，绝不原地 `DO UPDATE` 改写历史回执），且工作区作用域（SQLite `workspace_identity` / PG `workspace_identity` 或 `meta.backend_binding`）缺失时 fail closed。该写口与研究管线 `artifact.append-derived/v1` 及 C3/C4 授权接缝（`appendDerivedWithAuthority` / `lookupReceiptWithAuthority`）相互隔离，不绕过也不替代 C3/C4 授权接缝，亦不开放研究管线在 PG 上的事务回执执行或查询。

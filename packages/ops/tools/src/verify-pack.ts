@@ -80,6 +80,13 @@ export interface PackSpecRef {
   requires?: Record<string, unknown>;
 }
 
+export interface PackTreeRef {
+  name: string;
+  tree_spec_id: string;
+  sha256: string;
+  file?: string;
+}
+
 export interface PackManifest {
   contract: typeof PACK_CONTRACT;
   pack: string;
@@ -92,6 +99,8 @@ export interface PackManifest {
     mode: PackMode[];
   };
   specs: PackSpecRef[];
+  /** #518 S7: pinned tree specs inside a pack (sha256 verified like specs[]). */
+  trees?: PackTreeRef[];
   nodes?: Array<{ id: string; spec: string; binding?: string }>;
   commands?: Record<string, { mode: PackMode; tree?: string }>;
   fixtures?: { good?: string; bad?: string[] };
@@ -112,6 +121,7 @@ export interface PackLintResult {
   manifest_sha256: string;
   tags: { domain: string[]; business: string[]; mode: string[] };
   specs: Array<{ name: string; spec_id: string; spec_version: number; sha256: string; file?: string; digest_checked: boolean }>;
+  trees?: Array<{ name: string; tree_spec_id: string; sha256: string; file?: string; digest_checked: boolean }>;
   signature_status: SignatureStatus;
   problems: string[];
 }
@@ -386,6 +396,44 @@ export function lintPackPath(
     }
   }
 
+  // #518 S7: pack-internal tree SHA pinning (`trees[]`).
+  let treesOut: Array<{ name: string; tree_spec_id: string; sha256: string; file?: string; digest_checked: boolean }> | undefined;
+  if (doc.trees !== undefined) {
+    treesOut = [];
+    if (!Array.isArray(doc.trees)) {
+      problems.push("trees must be an array of { name, tree_spec_id, sha256[, file] }");
+    } else {
+      const treeNames = new Set<string>();
+      for (let i = 0; i < doc.trees.length; i++) {
+        const t = doc.trees[i];
+        if (!t || typeof t !== "object" || Array.isArray(t)) { problems.push(`trees[${i}] must be an object`); continue; }
+        const tName = typeof t.name === "string" ? t.name.trim() : "";
+        const tid = typeof t.tree_spec_id === "string" ? t.tree_spec_id.trim() : "";
+        const sha = typeof t.sha256 === "string" ? t.sha256.trim().toLowerCase() : "";
+        const relFile = typeof t.file === "string" && t.file.trim() ? t.file.trim() : undefined;
+        if (!SLUG_RE.test(tName)) problems.push(`trees[${i}].name "${tName}" must match ${SLUG_RE}`);
+        else if (treeNames.has(tName)) problems.push(`duplicate tree name "${tName}"`);
+        else treeNames.add(tName);
+        if (!tid) problems.push(`trees[${i}].tree_spec_id is required`);
+        if (!SHA256_RE.test(sha)) problems.push(`trees[${i}].sha256 must be 64 lowercase hex chars`);
+        let checked = false;
+        if (relFile !== undefined) {
+          const cf = containedFile(packDir, relFile);
+          if (!cf.ok) problems.push(cf.problem);
+          else if (SHA256_RE.test(sha)) {
+            const raw = readFileSync(cf.abs);
+            const fileSha = createHash("sha256").update(raw).digest("hex");
+            let specSha = "";
+            try { specSha = String(JSON.parse(raw.toString("utf8"))?.tree_spec_sha256 ?? "").toLowerCase(); } catch { /* raw file */ }
+            if (fileSha === sha || specSha === sha) checked = true;
+            else problems.push(`tree "${tName || i}" digest mismatch: manifest ${sha} ≠ file ${fileSha}`);
+          }
+        }
+        treesOut.push({ name: tName, tree_spec_id: tid, sha256: sha, ...(relFile ? { file: relFile } : {}), digest_checked: checked });
+      }
+    }
+  }
+
   if (doc.nodes !== undefined) {
     if (!Array.isArray(doc.nodes)) problems.push("nodes must be an array");
     else {
@@ -427,6 +475,7 @@ export function lintPackPath(
     manifest_sha256: manifestSha,
     tags: tagsOut,
     specs: specsOut,
+    ...(treesOut !== undefined ? { trees: treesOut } : {}),
     signature_status: sigStatus,
     problems,
   };
