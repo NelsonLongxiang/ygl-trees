@@ -3,6 +3,7 @@ import type { DataSource, EntityManager } from "typeorm";
 import { ormDialect } from "../../../core/database/src/orm";
 import { artifactStateToken, canonicalIntent, intentDigest, parseAppendDerivedRequest, IntentError, type AppendDerivedRequest } from "./canonical-intent";
 import { logEvent, runTx } from "./writes";
+import { readParentState, readOutputState } from "./artifact-state";
 
 export const RECEIPT_TABLE = "command_receipts";
 const KEY_COLUMNS = ["workspace_id","database_incarnation","backend","project_id","namespace","operation","request_key"] as const;
@@ -55,29 +56,19 @@ function verifiedResult(row: ReceiptRow, canonical: string, digest: string): App
 }
 
 async function assertPreconditions(mgr: EntityManager, request: AppendDerivedRequest): Promise<void> {
-  const parents = await mgr.query(
-    "SELECT id,project_id,kind,title,format,content,version,created,meta FROM artifacts WHERE id=?",
-    [request.parent.id],
-  ) as Array<Record<string, unknown>>;
-  const parent = parents[0];
-  if (!parent || parent.project_id !== request.project_id || request.parent.project_id !== request.project_id
-    || parent.kind !== request.parent_expected.artifact_kind || String(parent.version) !== request.parent_expected.version
-    || !sameText(artifactStateToken(parent), request.parent_expected.content_sha256)) {
+  const parent = await readParentState(mgr, request.project_id, request.parent.id);
+  if (!parent || request.parent.project_id !== request.project_id
+    || parent.artifact_kind !== request.parent_expected.artifact_kind || parent.version !== request.parent_expected.version
+    || !sameText(parent.content_sha256, request.parent_expected.content_sha256)) {
     throw new IntentError("conflict", "parent identity, version or state token does not match");
   }
-  const heads = await mgr.query(
-    "SELECT id,version,created,meta FROM artifacts WHERE project_id=? AND kind=? AND title=? ORDER BY version DESC LIMIT 1",
-    [request.project_id, request.output.kind, request.output.title],
-  ) as Array<Record<string, unknown>>;
-  const head = heads[0];
+  const head = await readOutputState(mgr, request.project_id, request.output.kind, request.output.title);
   if (request.output_expected.state === "absent") {
-    if (head) throw new IntentError("conflict", "output series is no longer absent");
-  } else {
-    const complete = head ? await mgr.query("SELECT id,project_id,kind,title,format,content,version,created,meta FROM artifacts WHERE id=?", [head.id]) as Array<Record<string, unknown>> : [];
-    if (!head || !complete[0] || head.id !== request.output_expected.head_id || String(head.version) !== request.output_expected.version
-      || !sameText(artifactStateToken(complete[0]), request.output_expected.content_sha256)) {
-      throw new IntentError("conflict", "output head changed; the request was not committed");
-    }
+    if (head.state !== "absent") throw new IntentError("conflict", "output series is no longer absent");
+  } else if (head.state !== "present" || head.head_id !== request.output_expected.head_id
+    || head.version !== request.output_expected.version
+    || !sameText(head.content_sha256, request.output_expected.content_sha256)) {
+    throw new IntentError("conflict", "output head changed; the request was not committed");
   }
 }
 

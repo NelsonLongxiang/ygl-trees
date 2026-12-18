@@ -1,0 +1,12 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`#289 D1 static A manifest fragments > accepts both native output states and rejects mixed, missing and wrong-version requests 1`] = `"f3bea62f63c89109232cc57151e33a8e098ffe645210ea36ad4b6584657ee992"`;
+
+exports[`#289 D1 static A manifest fragments > reserves two actions with the A shape and deterministic schema documents 1`] = `
+[
+  "31f0d1fd0cbf0ef90e507bf35b7618834151e1a79979682010aaf79b2b47e3a0",
+  "00ce82a7d4f831f1374ee5cc1cc6ff8c0ed48a680ab26a08e0062fe041008691",
+  "9da44e96b7e564bdbba996f581bb0bbedef150e1487ed7999351eb3e71ac9044",
+  "a4ea0da4839cc958caf6275efe1e01fc4346f8a3244dc160b8f7343e4fe85148",
+]
+`;

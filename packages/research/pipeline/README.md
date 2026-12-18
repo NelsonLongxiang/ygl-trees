@@ -39,6 +39,10 @@ Ordinary claim duplicates use the unique content-hash lookup, with an indexed pr
 
 Schema v18 adds `command_receipts` with a permanent unique request tuple and no foreign keys to business objects, so deleting an artifact does not erase a successful receipt. The ORM catalog, export, stats and PostgreSQL historical mirror/migration DDL include its 14 columns. This does not enable receipt execution or lookup on PostgreSQL. The helpers are internal and are not re-exported by the package entry point. The current `Target` and `readProject` parameters are fixture/internal inputs, not authority: they do not bind a DataSource to a native owner, establish history continuity, or prove current namespace admission. No CLI, MCP or SDK caller is wired. Before wiring or releasing the feature, review the receipt-retention schema, coordinate the final migration order with #205 S2, and integrate the protected identity and authorization provider specified by the ADR.
 
+## Append-derived expected state (#289 D1)
+
+The internal `readParentState(manager, projectId, artifactId)` returns the exact native kind, decimal version and full-row state token for an artifact in the supplied project, or undefined if absent. `readOutputState(manager, projectId, "note", title)` returns absent or the highest-version native head and token in that project. An ambiguous highest version is a conflict. Both helpers read SQLite only and share the token algorithm and row selection with the writer precondition check. Observations do not reserve a head. The caller must establish project access before invoking the helpers. Public reads need the C protected authorization boundary and D integration.
+
 ## Project replay transactions
 
 `projectSyncStep` is the SQLite-only transaction boundary for a prevalidated project-copy step. Source/evidence FTS and replay audit commit with the base row; claim rows start unverified, links and replacement chains precede the final status/resolve-or-unresolve event. It does not invoke eval or recompute away the supplied ruling. The caller owns locking, conflict/schema checks, progress receipts and final whole-project count/hash verification.
