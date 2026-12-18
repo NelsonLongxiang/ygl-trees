@@ -460,10 +460,10 @@ export function buildTools(env: NodeJS.ProcessEnv = process.env): McpTool[] {
         properties: {
           action: {
             type: "string",
-            enum: ["submit", "prepare", "run", "report", "trace", "archive", "meta", "lint-candidates", "example", "tree-prepare", "tree-run", "tree-report", "tree-trace"],
-            description: "Pipeline verb (archive=verify existing archive; sealing happens automatically during run)",
+            enum: ["submit", "prepare", "run", "report", "trace", "archive", "meta", "lint-candidates", "example", "tree-prepare", "tree-run", "tree-report", "tree-trace", "chain"],
+            description: "Pipeline verb (archive=verify existing archive; chain=execute a D11 ygl-workflow/1 plan)",
           },
-          a: { type: "string", description: "submit: title | prepare: material-id + b/c/db | run: spec-id + b=db | report/archive/meta: run-id/spec-id/repo-path" },
+          a: { type: "string", description: "submit: title | prepare: material-id + b/c/db | run: spec-id + b=db | chain: plan path or workflow name | report/archive/meta: run-id/spec-id/repo-path" },
           b: { type: "string", description: "submit: material text file path | prepare: candidates file | run: snapshot db path" },
           c: { type: "string", description: "prepare: reviews file" },
           db: { type: "string", description: "prepare: snapshot db path (required)" },
@@ -471,6 +471,9 @@ export function buildTools(env: NodeJS.ProcessEnv = process.env): McpTool[] {
           spec_version: { type: "number", description: "trace/tree-trace: kept old spec version N (#242)" },
           checker: { type: "string", description: "example: checker type filter" },
           no_archive: { type: "boolean", description: "run and tree-run: skip archive (--no-archive); default false" },
+          resume: { type: "boolean", description: "chain: resume from command_receipts (--resume)" },
+          until: { type: "string", description: "chain: stop after step id (--until)" },
+          draft: { type: "boolean", description: "chain: dry-run preview without executing (--draft)" },
         },
         required: ["action", "a"],
       },
@@ -492,6 +495,7 @@ export function buildTools(env: NodeJS.ProcessEnv = process.env): McpTool[] {
           case "tree-run": return runCli(["verify", "tree", "run", String(a.a), ...opt("--db", a.db), ...(a.no_archive === true ? ["--no-archive"] : [])]);
           case "tree-report": return runCli(["verify", "tree", "report", String(a.a)]);
           case "tree-trace": return runCli(["verify", "tree", "trace", String(a.a)]);
+          case "chain": return runCli(["verify", "chain", String(a.a), ...(a.resume === true ? ["--resume"] : []), ...opt("--until", a.until), ...(a.draft === true ? ["--draft"] : [])]);
           default: return Promise.reject(new Error(`unknown action: ${String(a.action)}`));
         }
       },

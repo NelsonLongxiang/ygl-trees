@@ -1,4 +1,4 @@
-import { sqliteOrm } from "../../../core/database/src/orm-access";
+import { sqliteOrm, workspaceOrm } from "../../../core/database/src/orm-access";
 /** verify group — spec-validator 命令面（M13-1）.
  *
  * 构造面（submit / prepare / trace）在 ygl 工作区里完成，执行面（run）只碰**库快照副本**，
@@ -67,6 +67,7 @@ import {
   type TreeSpec,
   type TreeSpecNode,
 } from "./verify-tree";
+import { CHAIN_FLAGS, chainPreflight, recordRunAndMaybeDegrade, runVerifyChain, writeGraduatedWorkflowPlan } from "./verify-chain";
 export { aggregateTreeVerdict, toTreeVerdict };
 export type { TreeSpec, TreeSpecNode };
 
@@ -502,6 +503,23 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     // Q11（v1.2 裁定）：删除 run 幂等声明——tree_run_id 每次运行新生成，
     // 不再从 verdict_digest 派生（同输入双跑 digest 仍相等，但 run id 必须不同）。
     const treeRunId = "tr_" + short(sha256(verdictDigest + "|" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)));
+    let instanceRun: Record<string, unknown> | undefined;
+    const instFlag = typeof args.flags.instance === "string" ? args.flags.instance.trim() : "";
+    if (instFlag) {
+      const ds = await workspaceOrm(env);
+      const rootEntry = nodes.find((x) => x.node_id === spec.root);
+      instanceRun = await recordRunAndMaybeDegrade(ds, {
+        instanceId: instFlag,
+        runId: treeRunId,
+        specId: spec.tree_spec_id,
+        specVersion: spec.tree_spec_version,
+        verdict,
+        payloadSha256: verdictDigest,
+        archiveSha256: String(rootEntry?.archive_sha256 ?? ""),
+        engineVersion: String(env.version ?? "unknown"),
+        ...(verdict === "FAIL" ? { degradeOnFail: { to: "stale", reason: `tree run ${treeRunId} reported FAIL` } } : {}),
+      });
+    }
     const treeReport = {
       tree_contract_version: treeContract,
       tree_run_id: treeRunId,
@@ -511,6 +529,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       verdict,
       ...(blockingProjection ? { blocking_projection: blockingProjection } : {}),
       verdict_digest: verdictDigest,
+      ...(instanceRun ? { instance_run: instanceRun } : {}),
       audit: { generated_at: new Date().toISOString(), host: process.platform, duration_ms: 0 },
       nodes,
       pinned: pinnedShas,
@@ -888,8 +907,9 @@ const ACTION_FLAGS: Record<string, string[]> = {
   submit: ["title", "text", "attach", "meta-repo", "require-meta", "no-meta", "clause-pattern"],
   prepare: ["candidates", "reviews", "db", "as-of", "title", "domain", "draft", "run", "submission", "spec-version", "meta-repo", "require-meta", "no-meta", "coverage-exempt", "candidates-author", "reviews-author"],
   run: ["db", "submission", "no-archive", "provenance", "spec-version", ...RUN_INSTANCE_FLAGS], // #242: --spec-version <N> runs a kept old version
-  tree: ["pinned", "no-archive", "target", "provenance"],
-  graduate: ["min-runs", "min-span-days", "every", "schedule", "patrol", "db"],
+  tree: ["pinned", "no-archive", "target", "provenance", "instance"],
+  graduate: ["min-runs", "min-span-days", "every", "schedule", "patrol", "db", "chain", "instance"],
+  chain: CHAIN_FLAGS,
   list: ["unarchived"],
   report: ["out", "keys", "expect-key"],
   trace: ["spec-version"], // #242: read a kept old trace
@@ -970,6 +990,11 @@ export function preflightUsage(action: string, rest: string[], args: any): strin
     const unknown = Object.keys(args.flags ?? {}).filter((k) => !PACK_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
     if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify pack: ${unknown.map((k) => `--${k}`).join(" ")}`;
     return packPreflight(rest, args.flags ?? {});
+  }
+  if (action === "chain") {
+    const unknown = Object.keys(args.flags ?? {}).filter((k) => !CHAIN_FLAGS.includes(k) && !GLOBAL_FLAGS.has(k));
+    if (unknown.length) return `unknown flag${unknown.length > 1 ? "s" : ""} for verify chain: ${unknown.map((k) => `--${k}`).join(" ")}`;
+    return chainPreflight(rest, args.flags ?? {});
   }
   if ((action === "run" || (action === "tree" && rest[0] === "run")) && args.flags.provenance !== undefined && (typeof args.flags.provenance !== "string" || !args.flags.provenance.trim())) return "--provenance needs a JSON file path";
   if (action === "run") return runInstanceUsage(rest, args.flags ?? {}); // #438
@@ -1057,6 +1082,7 @@ export function run(env: Env, action: string, rest: string[], args: any): number
   if (action === "instance") return runInstance(env, rest, args);
   if (action === "lease") return runLease(env, rest, args);
   if (action === "pack") return runPackRegistry(env, rest, args.flags ?? {});
+  if (action === "chain") return runVerifyChain(env, rest, args, run);
   if (action === "run") {
     // #438: lease usage and D1 are decided before anything is created on disk
     const usage = runInstanceUsage(rest, args.flags ?? {});
@@ -1794,7 +1820,24 @@ export function run(env: Env, action: string, rest: string[], args: any): number
       // whitespace is the same as absent.
       const dbOverrideRaw = args.flags.db ? lastDbFlag(args.flags.db).trim() : "";
       const dbOverride = dbOverrideRaw || null;
-      const cmd = jobCommand(specId, el.data_source?.source ?? null, dbOverride);
+      let cmd = jobCommand(specId, el.data_source?.source ?? null, dbOverride);
+      const chainFlag = typeof args.flags.chain === "string" ? args.flags.chain.trim() : "";
+      const gradInstance = typeof args.flags.instance === "string" ? args.flags.instance.trim() : "";
+      let workflowPlan: string | undefined;
+      if (chainFlag) {
+        if (!shellSafePath(chainFlag)) {
+          bad(ctx, "cannot schedule: --chain path contains shell-unsafe characters");
+          return 2;
+        }
+        workflowPlan = chainFlag;
+        cmd = { ...cmd, command: `ygl-trees verify chain "${chainFlag}"`, usable: true, unsafe: false, rejected: null };
+      } else if (gradInstance && cmd.usable) {
+        const planOut = join(p.root, "graduations", `${specId}.workflow.json`);
+        if (shellSafePath(planOut)) {
+          workflowPlan = writeGraduatedWorkflowPlan(planOut, { specId, dbPath: cmd.db, instanceId: gradInstance });
+          cmd = { ...cmd, command: `ygl-trees verify chain "${workflowPlan}"` };
+        }
+      }
       // 来源不可直接执行时不能登记作业——否则作业每分钟 ENOENT 失败（blob 引用），
       // 或者更糟：报告数据经 shell 执行（r26 P1 注入面）。两种都拒绝，且不回显原串。
       if (wantSchedule && !cmd.usable) {
@@ -1828,6 +1871,8 @@ export function run(env: Env, action: string, rest: string[], args: any): number
         job_command_rejected: cmd.rejected,
         // Q2 (r26): --db 只换常驻目标，不改变资格、冻结记录与 patrol 判定。
         db_override: dbOverride ?? null,
+        ...(workflowPlan ? { workflow_plan: workflowPlan } : {}),
+        ...(gradInstance ? { instance_id: gradInstance } : {}),
         patrol: patrol ? "eligible" : "not-requested",
       };
       const emit = (jobRow?: { id?: string; every?: number; retargeted?: boolean }): number => {

@@ -208,11 +208,11 @@ export async function verifierInstanceCreateWithQuota(
 }
 
 /**
- * Transactional lifecycle state transition enforcing §5 matrix, live-lease protection on
- * archive, owner active quota when entering `active`, and PG lease revocation on deactivation.
+ * Execute a lifecycle transition inside an already-open transaction (`runTx`), so callers
+ * such as `recordRunAndMaybeDegrade` can commit run writeback and instance degradation atomically.
  */
-export async function verifierInstanceTransition(
-  ds: DataSource,
+export async function verifierInstanceTransitionInTx(
+  mgr: EntityManager,
   input: VerifierTransitionInput
 ): Promise<VerifierTransitionResult> {
   const target = input.to;
@@ -229,53 +229,62 @@ export async function verifierInstanceTransition(
   const nowMs = Date.parse(nowIso);
   if (!Number.isFinite(nowMs)) throw new VerifierLifecycleError(2, "invalid", `invalid now timestamp: ${nowIso}`);
 
-  return runTx(ds, async (mgr) => {
-    const isPg = isPgMgr(mgr);
-    const rows = await q(mgr, isPg, `SELECT * FROM verifier_instances WHERE id=?${isPg ? " FOR UPDATE" : ""}`, [input.id]);
-    const row = rows[0];
-    if (!row) throw new VerifierLifecycleError(1, "not_found", `verifier instance not found: ${input.id}`);
+  const isPg = isPgMgr(mgr);
+  const rows = await q(mgr, isPg, `SELECT * FROM verifier_instances WHERE id=?${isPg ? " FOR UPDATE" : ""}`, [input.id]);
+  const row = rows[0];
+  if (!row) throw new VerifierLifecycleError(1, "not_found", `verifier instance not found: ${input.id}`);
 
-    const cur = row.state as LifecycleState;
-    if (input.expected_state && cur !== input.expected_state) {
-      throw new VerifierLifecycleError(2, "state_conflict", `instance ${input.id} state changed concurrently (expected ${input.expected_state}, actual ${cur})`);
-    }
-    const nextOwner = input.owner !== undefined ? input.owner.trim() : String(row.owner || "").trim();
-    const ownerChanged = nextOwner !== String(row.owner || "").trim();
+  const cur = row.state as LifecycleState;
+  if (input.expected_state && cur !== input.expected_state) {
+    throw new VerifierLifecycleError(2, "state_conflict", `instance ${input.id} state changed concurrently (expected ${input.expected_state}, actual ${cur})`);
+  }
+  const nextOwner = input.owner !== undefined ? input.owner.trim() : String(row.owner || "").trim();
+  const ownerChanged = nextOwner !== String(row.owner || "").trim();
 
-    if (cur === target && !ownerChanged) {
-      return { row, previous_state: cur, state: target, changed: false, duplicate: true };
-    }
-    const allowed = VALID_STATE_TRANSITIONS[cur] ?? [];
-    if (cur !== target && !allowed.includes(target)) {
-      throw new VerifierLifecycleError(2, "invalid_transition", `cannot transition verifier instance ${input.id} from ${cur} to ${target} (allowed: ${allowed.join("|") || "none"})`);
-    }
-    if (target === "active") {
-      if (!nextOwner) throw new VerifierLifecycleError(2, "invalid", `transition to active requires a non-empty owner`);
-      await assertOwnerActiveQuota(mgr, isPg, nextOwner, limit, row.id);
-    }
-    if (target === "archived" && (await hasLiveLease(mgr, isPg, row.id, nowMs))) {
-      throw new VerifierLifecycleError(2, "lease_active", `cannot archive instance ${input.id}: an active lease is currently held`);
-    }
+  if (cur === target && !ownerChanged) {
+    return { row, previous_state: cur, state: target, changed: false, duplicate: true };
+  }
+  const allowed = VALID_STATE_TRANSITIONS[cur] ?? [];
+  if (cur !== target && !allowed.includes(target)) {
+    throw new VerifierLifecycleError(2, "invalid_transition", `cannot transition verifier instance ${input.id} from ${cur} to ${target} (allowed: ${allowed.join("|") || "none"})`);
+  }
+  if (target === "active") {
+    if (!nextOwner) throw new VerifierLifecycleError(2, "invalid", `transition to active requires a non-empty owner`);
+    await assertOwnerActiveQuota(mgr, isPg, nextOwner, limit, row.id);
+  }
+  if (target === "archived" && (await hasLiveLease(mgr, isPg, row.id, nowMs))) {
+    throw new VerifierLifecycleError(2, "lease_active", `cannot archive instance ${input.id}: an active lease is currently held`);
+  }
 
-    const revBump = ownerChanged ? 1 : 0;
-    await q(
-      mgr,
-      isPg,
-      `UPDATE verifier_instances SET state=?,owner=?,note=?,updated=?,binding_rev=binding_rev+? WHERE id=?`,
-      [target, nextOwner, reason, nowIso, revBump, row.id]
-    );
-    if (isPg && (target !== "active" && target !== "graduated" || ownerChanged)) {
-      await revokeLeasePg(mgr, row.id, nowIso);
-    }
-    await logEvent(mgr, "verifier.instance.transition", "verifier_instance", row.id, {
-      from: cur,
-      to: target,
-      reason,
-      ...(ownerChanged ? { owner: nextOwner } : {}),
-    });
-    const updated = (await q(mgr, isPg, `SELECT * FROM verifier_instances WHERE id=?`, [row.id]))[0];
-    return { row: updated, previous_state: cur, state: target, changed: true, duplicate: false };
+  const revBump = ownerChanged ? 1 : 0;
+  await q(
+    mgr,
+    isPg,
+    `UPDATE verifier_instances SET state=?,owner=?,note=?,updated=?,binding_rev=binding_rev+? WHERE id=?`,
+    [target, nextOwner, reason, nowIso, revBump, row.id]
+  );
+  if (isPg && (target !== "active" && target !== "graduated" || ownerChanged)) {
+    await revokeLeasePg(mgr, row.id, nowIso);
+  }
+  await logEvent(mgr, "verifier.instance.transition", "verifier_instance", row.id, {
+    from: cur,
+    to: target,
+    reason,
+    ...(ownerChanged ? { owner: nextOwner } : {}),
   });
+  const updated = (await q(mgr, isPg, `SELECT * FROM verifier_instances WHERE id=?`, [row.id]))[0];
+  return { row: updated, previous_state: cur, state: target, changed: true, duplicate: false };
+}
+
+/**
+ * Transactional lifecycle state transition enforcing §5 matrix, live-lease protection on
+ * archive, owner active quota when entering `active`, and PG lease revocation on deactivation.
+ */
+export async function verifierInstanceTransition(
+  ds: DataSource,
+  input: VerifierTransitionInput
+): Promise<VerifierTransitionResult> {
+  return runTx(ds, (mgr) => verifierInstanceTransitionInTx(mgr, input));
 }
 
 /**
