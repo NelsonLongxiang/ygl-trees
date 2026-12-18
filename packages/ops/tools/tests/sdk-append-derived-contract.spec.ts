@@ -33,6 +33,7 @@ const result = {
 const success = { ...result, replayed: false, current_preconditions: "not_evaluated", txn_attempts: 1, callback_invocations: 1 };
 const matched = { mode: "match", status: "matched", intent_match: "matched", result, current_preconditions: "not_evaluated" };
 
+
 // Test-only evaluator for the exact JSON Schema keywords used by D1. Refuse
 // an unknown keyword so a changed schema cannot silently bypass this check.
 function accepts(schema: unknown, value: unknown): boolean {
@@ -121,6 +122,57 @@ describe("#289 D1 static A manifest fragments", () => {
     for (const action of [publish, receipt]) {
       expect(accepts(action.response, { error: "not available", category: "unsupported" })).toBe(true);
       expect(accepts(action.response, { error: "not available" })).toBe(false);
+    }
+  });
+
+  // #539 review: an open response object must still refuse the members that
+  // belong to another shape, and never disclose native receipt storage.
+  it("keeps publish success free of query discriminators, at top level and inside result", () => {
+    for (const extra of [
+      { mode: "match" }, { status: "conflict" }, { intent_match: "conflict" },
+      { mode: "match", status: "conflict", intent_match: "conflict" },
+    ]) {
+      expect(accepts(publish.response, { ...success, ...extra })).toBe(false);
+    }
+    const queryDiscriminators = { mode: "match", status: "conflict", intent_match: "conflict" };
+    expect(accepts(receipt.response, { ...matched, result: { ...result, ...queryDiscriminators } })).toBe(false);
+    expect(accepts(receipt.response, { ...matched, result: { ...result, mode: "key_only" } })).toBe(false);
+    expect(accepts(receipt.response, { ...matched, result: { ...result, replayed: true } })).toBe(false);
+    // Additive members stay allowed on success, on replay and inside result.
+    expect(accepts(publish.response, { ...success, replayed: true, future_optional: 1 })).toBe(true);
+    expect(accepts(receipt.response, { ...matched, result: { ...result, future_optional: 1 } })).toBe(true);
+  });
+
+  it("refuses native receipt storage and incompatible members on every query and error shape", () => {
+    const conflict = { mode: "match", status: "conflict", intent_match: "conflict" };
+    const notFound = { mode: "match", status: "not_found", intent_match: "not_found" };
+    const keyFound = { mode: "key_only", status: "found", intent_match: "not_checked", receipt_id: result.receipt_id, intent_schema_id: "artifact.append-derived.intent" };
+    const keyMiss = { mode: "key_only", status: "not_found", intent_match: "not_checked" };
+    const stored = ["canonical_intent", "result_json", "committed_at", "contract_id"];
+    for (const base of [matched, conflict, notFound, keyFound, keyMiss]) {
+      for (const key of stored) {
+        expect(accepts(receipt.response, { ...base, [key]: '{"leak":true}' })).toBe(false);
+      }
+      expect(accepts(receipt.response, base)).toBe(true);
+      // A future optional member is still additive, not a leak.
+      expect(accepts(receipt.response, { ...base, future_optional: 1 })).toBe(true);
+    }
+    // Matched carries its result only through `result`, never flattened.
+    for (const key of ["receipt_id", "intent_schema_id", "canonical_intent", "result_json"]) {
+      expect(accepts(receipt.response, { ...matched, [key]: matched.result[key as keyof typeof result] ?? "x" })).toBe(false);
+    }
+    // An error names a category only: no result, receipt, query or stored member.
+    for (const action of [publish, receipt]) {
+      for (const extra of [
+        { intent_schema_id: "artifact.append-derived.intent" }, { receipt_id: result.receipt_id },
+        { intent_sha256: result.intent_sha256 }, { artifact: result.artifact }, { relation: result.relation },
+        { mode: "match" }, { status: "matched" }, { intent_match: "matched" }, { replayed: true },
+        { txn_attempts: 1 }, { callback_invocations: 1 }, { current_preconditions: "not_evaluated" },
+        { result }, ...stored.map(key => ({ [key]: '{"leak":true}' })),
+      ]) {
+        expect(accepts(action.response, { error: "refused", category: "unsupported", ...extra })).toBe(false);
+      }
+      expect(accepts(action.response, { error: "refused", category: "unsupported", future_optional: 1 })).toBe(true);
     }
   });
 });
