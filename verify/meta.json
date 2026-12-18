@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
+      "sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
       "role": "gate"
     },
     {
@@ -2304,6 +2304,14 @@
       "reason": "#547 regression coverage of real B8 summary emitter",
       "actor": "8ef12279",
       "at": "2026-12-18T12:40:58.340Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
+      "new_sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
+      "reason": "#531: G4 distinguishes real change claims from ancestor-PR carry-over, reference-only mentions and unique-suffix paths; line-anchored citations stay red",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T08:46:34.401Z"
     }
   ],
   "kind": "engine",

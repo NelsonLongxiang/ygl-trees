@@ -9,7 +9,13 @@
  *   ① message 里的 `reads:<path>` 行显式声明「只读不称」——该 path 豁免；
  *   ② 命令行 --allow <path>[,<path>] 显式豁免（发版区间跑批用，须在发布记录注明理由，可重复传入）；
  *   ③ --allow-at <full-sha>:<path> 只豁免指定提交中的该路径，可重复传入；
- *   ④ 不含 / 的普通词不检查（避免英文句子误报）。
+ *   ④ 不含 / 的普通词不检查（避免英文句子误报）；
+ *   ⑤ 仅引用、并非声称本提交改动的路径（#531）——满足下列任一且仅当句措辞明确时，记入 exempted：
+ *      - ancestor-pr：说明里带入的 PR (#NNN) 的合入提交已是本提交第一父的祖先，且其第一父差异含该路径；
+ *      - reference-only：同一句里明确写了无改动（diff 0 行 / byte-identical / untouched / no … changes）、
+ *        只把文件名当工具或依据提及（regenerate … via / already blocks / pinned by）、或只补记校验值（refresh … sha256 … for）；
+ *      - suffix：说明只写了路径尾部简称，且本提交第一父差异里恰好只有一个文件以该简称结尾（零个或多个候选都不猜）。
+ *      其余一律按改动声明判；少改一个文件仍红。
  *
  * 用法：node scripts/commit-claims.mjs <commit-or-range> [--root <repo>] [--allow p1,p2]... [--allow-at <sha>:<path>]... [--allow-empty] [--json] [--record <file>]
  */
@@ -95,6 +101,53 @@ function parseCli(argv) {
     allow: [...new Set(allow)],
     allowAt,
   };
+}
+
+/**
+ * 路径是否由合并说明带入的某个祖先 PR 已实现（仅合并提交调用）。
+ * 要求：该 PR 的合入提交是本提交第一父的祖先，且其第一父差异含此路径（或其目录前缀）。
+ */
+function carriedByAncestorPr(norm, msg, ancestorPrChanged) {
+  if (!ancestorPrChanged.size) return null;
+  const citedHere = [...msg.matchAll(/\(#(\d+)\)(?=\s*(?:\n|$|\*\s|[^\n]*\*\s+\w))/g)].map((m) => m[1]);
+  for (const pr of new Set(citedHere)) {
+    const changed = ancestorPrChanged.get(pr);
+    if (!changed) continue;
+    const hit = [...changed].find((f) => f === norm || f.startsWith(norm + "/") || norm.startsWith(f + "/"));
+    if (hit) return "#" + pr + " " + hit;
+  }
+  return null;
+}
+
+/** 取 token 所在的那一行及其上一行、下一行（句子可能跨行折行），用于判断是不是改动声明。 */
+function contextLines(msg, tok) {
+  const at = msg.indexOf(tok);
+  if (at < 0) return "";
+  const lineStart = msg.lastIndexOf("\n", at - 1) + 1;
+  const nl = msg.indexOf("\n", at);
+  const lineEnd = nl >= 0 ? nl : msg.length;
+  const prevStart = lineStart > 0 ? msg.lastIndexOf("\n", lineStart - 2) + 1 : 0;
+  const nextEnd = nl >= 0 ? msg.indexOf("\n", nl + 1) : -1;
+  return msg.slice(prevStart, nextEnd >= 0 ? nextEnd : undefined);
+}
+
+/**
+ * 这句是不是在「声称本提交改了该路径」？只在措辞明确属于下列情形时返回 false：
+ *   ① 明确的无改动声明（diff 0 行 / byte-identical / untouched / unchanged / no … changes）；
+ *   ② 只把文件名当工具或依据提及（regenerate via / already blocks / pinned by）；
+ *   ③ 只在补记某文件的校验值（refresh … sha256 for …）。
+ * 其余一律按改动声明处理（宁可红）。
+ */
+function claimAssertsChange(tok, msg, changed, firstParent, root) {
+  const line = contextLines(msg, tok);
+  const flat = line.replace(/\s+/g, " ");
+  // 带行号/锚点的引用（path:99 / path#L1-L5 / path:12:5）是对该文件具体内容的精确主张，
+  // 与「整文件没改」的声明不是一回事：即便同一句写了 untouched，也照常判（既有红形态，不许弱化）。
+  if (/(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/.test(tok.trim().replace(/[.,;:)"'\]]+$/, ""))) return true;
+  if (/diff 0 行|\b0 lines?\b|byte-identical|\buntouched\b|\bunchanged\b|\bno (?:unrelated )?[\w/.\- ]*?(?:DDL |schema )?changes?\b|没有改动|无改动/i.test(flat)) return false;
+  if (/\b(?:regenerat\w*|re-?run)\w*\b[^.]*\bvia\b|\balready blocks?\b|\bpinned by\b|\bthe (?:count )?gate \(/i.test(flat)) return false;
+  if (/\brefresh\b.*\bsha-?256\b.*\bfor\b/i.test(flat)) return false;
+  return true;
 }
 
 function matchExemption(norm, rules) {
@@ -202,6 +255,34 @@ for (const rev of revs) {
   }
   const parents = git(["show", "-s", "--format=%P", rev]).trim().split(/\s+/).filter(Boolean);
   const firstParent = parents[0] || null;
+  // 一段提交说明可能并入多个 PR 的说明（合并提交，或像 #416 这样在说明里带上被合分支各
+  // 提交的 squash）。只有当说明引用的 PR 号 (#NNN) 对应的合入提交已是本提交第一父的祖先、
+  // 且该提交第一父差异含此路径时，才把这条路径判为「已在祖先实现」并记入 exempted
+  // （via: ancestor-pr）。本提交自己标题里的 PR 号不参与（它就是本提交）；祖先里找不到
+  // 对应提交的 PR 号、以及祖先差异未覆盖的路径，一律照常判。
+  const ancestorPrChanged = new Map(); // pr number → Set(changed paths of that PR's commit)
+  {
+    const ownTitle = git(["log", "-1", "--format=%s", rev]);
+    const ownPr = /\(#(\d+)\)\s*$/.exec(ownTitle)?.[1] ?? null;
+    // 被带入的 PR 标题形如「* feat(x): … (#412)」或「Merge pull request #412 from …」；
+    // 标题里可能带字面 \n，所以按「以 (#NNN) 结尾的片段」切，而不是按整行。
+    const cited = new Set(
+      [...msg.matchAll(/\(#(\d+)\)(?=\s*(?:\n|$|\*\s|[^\n]*\*\s+\w))/g)]
+        .map((m) => m[1])
+        .filter((pr) => pr !== ownPr),
+    );
+    if (cited.size) {
+      const history = spawnSync("git", ["log", "--format=%H%x09%s", "--first-parent", "-n", "600", firstParent], { cwd: root, encoding: "utf8" });
+      if (history.status === 0) {
+        for (const line of history.stdout.split("\n")) {
+          const m = /^(\w+)\t[\s\S]*\(#(\d+)\)\s*$/.exec(line);
+          if (!m || !cited.has(m[2]) || ancestorPrChanged.has(m[2])) continue;
+          const files = git(["diff", "--name-only", "--no-renames", "-z", m[1] + "^", m[1]]).split("\0").filter(Boolean);
+          ancestorPrChanged.set(m[2], new Set(files));
+        }
+      }
+    }
+  }
   // Compare explicitly against the first parent only (excluding second-parent-only diffs on merges),
   // with --no-renames so both old and new paths of a rename are available for claim matching.
   const stat = firstParent
@@ -251,6 +332,15 @@ for (const rev of revs) {
     if (norm.startsWith("--")) continue;
     const hit = changed.some((f) => f === norm || f.startsWith(norm + "/") || f.startsWith(norm) || norm.startsWith(f + "/"));
     if (hit) continue;
+    // 相对路径简称：说明只写了路径尾部（如 tests/x.rs，实际是 rust/yglverify/tests/x.rs）。
+    // 仅当本提交第一父差异里恰好有一个文件以 "/"+简称 结尾时才消解；零个或多个候选都不猜。
+    if (norm.split("/").length >= 2) {
+      const tail = changed.filter((f) => f.endsWith("/" + norm));
+      if (tail.length === 1) {
+        exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "suffix", matched: tail[0] });
+        continue;
+      }
+    }
     if (allowAt.has(rev + ":" + norm)) {
       exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "allow-at", matched: norm });
       continue;
@@ -263,6 +353,15 @@ for (const rev of revs) {
     const readsHit = matchExemption(norm, readsDeclared);
     if (readsHit) {
       exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "reads", matched: readsHit });
+      continue;
+    }
+    const carried = carriedByAncestorPr(norm, msg, ancestorPrChanged);
+    if (carried) {
+      exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "ancestor-pr", matched: carried });
+      continue;
+    }
+    if (!claimAssertsChange(tok, msg, changed, firstParent, root)) {
+      exempted.push({ commit: rev, short: rev.slice(0, 8), path: norm, via: "reference-only", matched: norm });
       continue;
     }
     misses.push({ commit: rev, short: rev.slice(0, 8), path: norm });
