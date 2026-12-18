@@ -137,15 +137,28 @@ describe("#518 S8 failure distillation rules & policy groups", () => {
   const fallback = "positive-unwritable-retain-switches-to-ephemeral";
   const businessFail = "negative-nondisclosure-violation-short-circuits-tx-chain";
   const infra = "negative-all-strategies-infra-blocked";
+  const primary = "positive-primary-retains-and-skips-fallback";
+  const mergeFail = "negative-merge-conflict-short-circuits-downstream";
 
   const invalidScenarios: Array<{ title: string; file: string; name: string; mutate: (sc: any) => void; detail: string }> = [
     { title: "verdict", file: pg2, name: fallback, mutate: sc => { sc.expect.verdict = "FAIL"; }, detail: "verdict" },
     { title: "blocked", file: pg1, name: warn, mutate: sc => { sc.expect.blocked = true; }, detail: "blocked" },
     { title: "selected", file: pg2, name: fallback, mutate: sc => { sc.expect.selected.snapshot_strategy = "retain_and_judge"; }, detail: "selected mismatch" },
     { title: "warning_nodes", file: pg1, name: warn, mutate: sc => { sc.expect.warning_nodes = []; }, detail: "warning mismatch" },
-    { title: "missing leaf despite matching INFRA_BLOCKED expectation", file: pg2, name: infra, mutate: sc => { delete sc.leaf_verdicts.ephemeral_judge_with_cleanup; }, detail: "ephemeral_judge_with_cleanup" },
-    { title: "misspelled leaf", file: pg2, name: infra, mutate: sc => { delete sc.leaf_verdicts.retain_and_judge; sc.leaf_verdicts.retain_and_judg = "INFRA_BLOCKED"; }, detail: "retain_and_judg" },
-    { title: "invalid verdict", file: pg2, name: infra, mutate: sc => { sc.leaf_verdicts.retain_and_judge = "TYPO"; }, detail: "retain_and_judge" },
+    { title: "missing leaf despite matching INFRA_BLOCKED expectation", file: pg2, name: infra, mutate: sc => { delete sc.leaf_verdicts.ephemeral_judge_with_cleanup; }, detail: "missing or invalid leaf verdicts [ephemeral_judge_with_cleanup]" },
+    // Keep every actual leaf and expectation unchanged, so only the unknown-key guard can reject.
+    { title: "unknown leaf", file: pg2, name: primary, mutate: sc => { sc.leaf_verdicts.unknown_leaf = "PASS"; }, detail: "unknown leaves [unknown_leaf]" },
+    // The fallback leaf is not evaluated in this positive scenario. Only leaf-value validation can reject it.
+    { title: "invalid verdict", file: pg2, name: primary, mutate: sc => { sc.leaf_verdicts.ephemeral_judge_with_cleanup = "TYPO"; }, detail: "missing or invalid leaf verdicts [ephemeral_judge_with_cleanup]" },
+    { title: "skipped nodes", file: pg1, name: mergeFail, mutate: sc => { sc.expect.skipped = []; }, detail: "skipped mismatch" },
+    { title: "blocking nodes", file: pg1, name: mergeFail, mutate: sc => { sc.expect.blocking_nodes = []; }, detail: "blocking mismatch" },
+    { title: "non-failure witness", file: pg1, name: mergeFail, mutate: sc => {
+      sc.negative_witness = { leaf: "advisory_notes", verdict: "PASS" };
+    }, detail: "negative witness mismatch (advisory_notes)" },
+    { title: "unevaluated witness", file: pg1, name: mergeFail, mutate: sc => {
+      sc.leaf_verdicts.derived_sync = "FAIL";
+      sc.negative_witness = { leaf: "derived_sync", verdict: "FAIL" };
+    }, detail: "negative witness was not evaluated" },
     { title: "business FAIL relabelled with a consistent projection", file: pg3, name: businessFail, mutate: sc => {
       sc.leaf_verdicts.union_nondisclosure = "INFRA_BLOCKED";
       sc.expect.verdict = "INFRA_BLOCKED";

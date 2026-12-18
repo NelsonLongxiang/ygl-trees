@@ -126,9 +126,35 @@ describe("#124 B8 release gate wiring",()=>{
   expect(()=>countPgReport({success:true,testResults:[]},[spec])).toThrow();expect(()=>countPgReport({success:false,testResults:[row("passed")]},[spec])).toThrow();
   const offline=row("passed");offline.assertionResults[0].ancestorTitles=["B8 PG primitives"];expect(()=>countPgReport({success:true,testResults:[offline]},[spec])).toThrow();
  });
- it("unconfigured and unreachable PG are errors, never successful skipped gates",()=>{
-  for(const url of ["","postgres://vrfyuser:vrfypass@127.0.0.1:1/no-db"]){const r=spawnSync(process.execPath,[resolve(root,"scripts/dual-backend-matrix.mjs"),"--b8-pg-only"],{cwd:root,env:{...process.env,B8_TEST_PG_ADMIN_URL:url},encoding:"utf8",timeout:10000});expect(r.status).toBe(1);expect(r.stderr).toContain("b8_pg: FAIL");expect(r.stdout+r.stderr).not.toMatch(/vrfyuser|vrfypass/);}
- });
+  it("unconfigured and unreachable PG are errors, never successful skipped gates",()=>{
+   for(const url of ["","postgres://vrfyuser:vrfypass@127.0.0.1:1/no-db"]){const r=spawnSync(process.execPath,[resolve(root,"scripts/dual-backend-matrix.mjs"),"--b8-pg-only"],{cwd:root,env:{...process.env,B8_TEST_PG_ADMIN_URL:url},encoding:"utf8",timeout:10000});expect(r.status).toBe(1);expect(r.stderr).toContain("b8_pg: FAIL");expect(r.stdout+r.stderr).not.toMatch(/vrfyuser|vrfypass/);}
+  });
+  it("#96 B8 child budget covers the measured suite and both children use it",async()=>{
+    const {B8_CHILD_TIMEOUT_MS}=await loadGate();
+    // Measured 2026-12-19 on master 7600f1da: 34 real-PG suites, 1003 s serial with --maxWorkers=1.
+    // The old 15 min budget killed that healthy run at the deadline with no Vitest report.
+    // The budget must clear the measured wall time with real headroom (30 min = ~1.8x measured).
+    expect(B8_CHILD_TIMEOUT_MS).toBeGreaterThanOrEqual(Math.ceil(1003_000 * 1.5));
+    const m=readFileSync(resolve(root,"scripts/dual-backend-matrix.mjs"),"utf8");
+    // Exactly the two B8 Vitest children (real PG + SQLite golden) use the budget...
+    expect(m.match(/timeout: B8_CHILD_TIMEOUT_MS/g)).toHaveLength(2);
+    // ...and the old 15 min literal is gone from both of them. The only two left in the script are
+    // the strict matrix's own `contract` steps (sqlite leg and pg leg), which keep their budget,
+    // so pin that both remaining literals are exactly those steps.
+    expect(m.match(/15 \* 60_000/g)).toHaveLength(2);
+    expect([...m.matchAll(/\["contract", \["bash", "scripts\/contract-audit\.sh"\], \{ timeoutMs: 15 \* 60_000/g)]).toHaveLength(2);
+  });
+  it("#96 a killed or crashed B8 child is reported with its reason and elapsed time",async()=>{
+    const {describeChildFailure}=await loadGate();
+    const t0=Date.now()-90_000;
+    expect(describeChildFailure("run",{status:null,signal:"SIGTERM",error:{code:"ETIMEDOUT"}},t0)).toMatch(/^run failed \(ETIMEDOUT, 90\.0 s\); inspect $/);
+    expect(describeChildFailure("run",{status:null,signal:"SIGTERM"},t0)).toMatch(/^run failed \(signal SIGTERM, 90\.0 s\); inspect $/);
+    expect(describeChildFailure("run",{status:1,signal:null},t0)).toMatch(/^run failed \(exit 1, 90\.0 s\); inspect $/);
+    // The failure path reaches the real message: a timed-out child names the reason, not just "failed".
+    const m=readFileSync(resolve(root,"scripts/dual-backend-matrix.mjs"),"utf8");
+    expect(m).toContain('throw new Error("B8 real PG tests " + describeChildFailure("run", run, startedMs) +');
+    expect(m).toContain('throw new Error("SQLite golden regression " + describeChildFailure("run", run, startedMs) +');
+  });
  it("G7 cannot silently fall back when Docker is absent",()=>{
   const r=spawnSync(process.execPath,[resolve(root,"scripts/run-sh.mjs"),"docker() { return 127; }; export -f docker; bash scripts/pg-gate.sh"],{cwd:root,encoding:"utf8",timeout:10000});expect(r.status).toBe(1);expect(r.stdout+r.stderr).toContain("docker unavailable");
  });

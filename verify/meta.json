@@ -115,7 +115,7 @@
     },
     {
       "path": "scripts/dual-backend-matrix.mjs",
-      "sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "sha256": "bfcf7a9f181f65f2cdcbb24dc41aecc90a2f92f56f7457d91e2afd4d995f763e",
       "role": "gate"
     },
     {
@@ -2370,12 +2370,20 @@
       "at": "2026-12-18T16:25:22.978Z"
     },
     {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "new_sha256": "bfcf7a9f181f65f2cdcbb24dc41aecc90a2f92f56f7457d91e2afd4d995f763e",
+      "reason": "#96 G7: B8 child budget 15->30 min per measured 1003 s suite; failure names reason and elapsed time",
+      "actor": "612d91ad",
+      "at": "2026-12-18T18:27:23.600Z"
+    },
+    {
       "path": "packages/verify/core/corpus/freeze.mjs",
       "old_sha256": "057fc10809e4b2f8300f609af24c730fd5b818244304151f67ac9a3639d7c79e",
       "new_sha256": "900a7c24d38074c8887f17c6927af1d4dae8812c6fc8bfe0c537b39749d4947f",
-      "reason": "#518 S8: freeze corpus/policies/** alongside corpus/cases/** into manifest.json",
-      "actor": "agy-neon",
-      "at": "2026-12-18T09:20:35.034Z"
+      "reason": "#545 S8 policy files join the frozen corpus; re-register against master 65877160 after #554",
+      "actor": "8ef12279",
+      "at": "2026-12-18T21:36:40.609Z"
     }
   ],
   "kind": "engine",
