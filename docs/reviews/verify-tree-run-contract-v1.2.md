@@ -27,7 +27,7 @@ kind: 规范
 | Q10 ERROR | **B（2026-10-25 补正）：ERROR/INFRA_BLOCKED 只封顶基础 PASS**，基础 FAIL 保留 |
 | Q11 幂等 | **删 run 幂等声明**；prepare 幂等（V20）保留 |
 | Q12 V17 | **B：V17 移 run 期**；pinned 必须来自已完成的 run（registry + 验签） |
-| Q13 V8 | **A：仅本 workspace** 归档可作为 pinned；跨 workspace 信任根尚未交付（定稿时预留名为「v1.3」，与后来交付的树契约 1.3 五算子不是同一件事） |
+| Q13 V8 | **A：仅本 workspace** 归档可作为 pinned；跨 workspace 信任根尚未交付（定稿时预留名为「v1.3」，与后来交付的树契约 1.3 五项扩展不同） |
 | G8 | `verdict_digest` 走 **JCS（RFC 8785）** canonical；tree spec 冻结 engine/corpus/contract |
 | G9 | 附件 A 次要项按推荐接（V13 取代 / Q4 ratchet / meta 覆盖；fleet 批量 --db 缓） |
 
@@ -121,7 +121,7 @@ ygl-trees verify tree report|trace|archive ...
 
 - **Q12-B**：pinned 必须来自**已完成 run**（registry 存在 + 验签通过）；V17 移 run 期；
   同轮自引用在 run 期拒绝（pinned created ≥ 本轮 started → rc2）。
-- **Q13-A**：pinned 只解析**本 workspace** registry；外来归档 → rc2（跨 workspace 信任根留 v1.3）。
+- **Q13-A**：pinned 只解析**本 workspace** registry；外来归档 → rc2（跨 workspace 信任根尚未交付）。
 - **Q11**：删除 run 幂等声明；`tree_run_id` 每次运行新生成；prepare 同 canonical tree 幂等（V20）。
 
 ## 5. JSON 形状（新增字段）
@@ -149,7 +149,7 @@ ygl-trees verify tree report|trace|archive ...
 | 事件 | prepare/run/node/archive 只增 |
 | 深度/空组 | 16 / rc2 不变 |
 | Rust parity | tree 面 TS-only，不挂 parity/语料 |
-| 跨 workspace | v1.3（Q13-A） |
+| 跨 workspace | 尚未交付（Q13-A） |
 
 ## 8. Phase 2 顺序（评审席定）
 

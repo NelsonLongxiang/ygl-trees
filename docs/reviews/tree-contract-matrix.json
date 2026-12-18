@@ -187,7 +187,7 @@
     },
     {
       "id": "Q13",
-      "assertion": "V8 限本 workspace；跨 workspace 留 v1.3",
+      "assertion": "V8 限本 workspace；跨 workspace 信任根尚未交付",
       "source": "v1.2 Q13",
       "tests": [
         {
@@ -479,7 +479,7 @@
     },
     {
       "id": "T13-1",
-      "assertion": "1.3 版本门：1.2 拒绝 1.3 特性；1.3 接受五个算子并拒绝畸形输入",
+      "assertion": "1.3 版本门：1.2 拒绝 1.3 特性；1.3 支持五项扩展并拒绝畸形输入",
       "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {
@@ -543,7 +543,7 @@
     },
     {
       "id": "T13-5",
-      "assertion": "first_decisive 按序尝试，取第一个 PASS/FAIL；遇 INFRA_BLOCKED 切换；strategy_trace 留痕",
+      "assertion": "first_decisive 按序尝试，遇 INFRA_BLOCKED 切换；第一个 PASS/FAIL/STALE/NEUTRALIZED 即停，strategy_trace 留痕",
       "source": "ops/tools README §Tree contract 1.3 / #94(3)",
       "tests": [
         {

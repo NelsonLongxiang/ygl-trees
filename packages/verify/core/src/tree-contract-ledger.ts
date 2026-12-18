@@ -68,6 +68,15 @@ export function renderTreeContractLedger(ledger: ReturnType<typeof readTreeContr
   const order = ["green", "partial", "planned"];
   const rows = [...ledger.rows].sort((a, b) => order.indexOf(status(a)) - order.indexOf(status(b)) || a.id.localeCompare(b.id, "en"));
   const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const testSummary = (row: LedgerRow) => {
+    if (!row.tests) return "—";
+    const counts = new Map<string, number>();
+    for (const { file } of row.tests) {
+      const name = file.split("/").at(-1)!;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts].map(([file, count]) => `${file} (${count})`).join("<br>");
+  };
   return [
     "---", "name: tree-contract-matrix",
     "description: A1 tree run 契约对照表（机器生成，禁手改）", "kind: 评审", "---", "",
@@ -76,8 +85,9 @@ export function renderTreeContractLedger(ledger: ReturnType<typeof readTreeContr
     "> 生成：`node scripts/tree-contract-matrix.mjs --results <vitest.json> --force`。完整测试结果必须通过全部映射用例才可生成。",
     "> green=映射用例通过；partial=映射用例通过但断言面未全覆盖；planned=尚未交付。门禁拒绝缺失、重名、失败或跳过的映射用例。",
     "> **不得手改本表**。contract:audit 复查实时测试结果及表格，verify meta 静态核对摘要和渲染内容。", "",
+    "> 测试列列出文件与映射用例数。逐条完整标题及路径见[台账清单](tree-contract-matrix.json)中对应 ID 的 tests。", "",
     "| # | 断言 | 来源 | 状态 | 测试 | 探针 | 证据 |", "|---|---|---|---|---|---|---|",
-    ...rows.map(r => `| ${cell(r.id)} | ${cell(r.assertion)} | ${cell(r.source)} | **${status(r)}** | ${cell(r.tests?.map(t => `${t.file.split("/").at(-1)}: ${t.title}`).join("<br>") ?? "—")} | ${cell(r.probe)} | ${cell(r.evidence)} |`),
+    ...rows.map(r => `| ${cell(r.id)} | ${cell(r.assertion)} | ${cell(r.source)} | **${status(r)}** | ${cell(testSummary(r))} | ${cell(r.probe)} | ${cell(r.evidence)} |`),
     "", "## 汇总", "", ...order.map(s => `- ${s}: **${rows.filter(r => status(r) === s).length}**`), "",
   ].join("\n");
 }
