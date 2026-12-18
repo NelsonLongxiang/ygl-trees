@@ -165,7 +165,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   }
   const dbFlag = args.flags.db;
   const dbArgs: string[] = Array.isArray(dbFlag) ? dbFlag.map(String) : dbFlag ? [String(dbFlag)] : [];
-  const byNode: Record<string, string> = {};
+  const byNode: Record<string, string> = Object.create(null);
   let defaultDb = "";
   for (const d of dbArgs) {
     const i = d.indexOf("=");
@@ -205,6 +205,38 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       markSkippedSubtree(cid, reason);
     }
   };
+  // #518 step 0：运行准备阶段检查所有活叶（包括可能被 1.3 算子短路的叶），
+  // 在任何求值、快照留存或报告写入之前拒绝缺 spec 或无效绑定（rc2）。
+  // pinned 叶从归档获得结果，无需活 spec 或 db。
+  {
+    const missingSpec: string[] = [];
+    const missingDb: string[] = [];
+    const invalidDb: string[] = [];
+    for (const n of spec.nodes) {
+      if (n.kind !== "leaf" || (Object.hasOwn(pinnedShas, n.id) && pinnedShas[n.id])) continue;
+      if (!existsSync(join(p.specs, String(n.spec_id), "spec.json"))) missingSpec.push(n.id + " (" + n.spec_id + ")");
+      const dbFile = byNode[n.id] || n.db || defaultDb;
+      if (!dbFile) {
+        missingDb.push(n.id);
+      } else {
+        try {
+          if (!statSync(dbFile).isFile()) invalidDb.push(`${n.id} (${dbFile})`);
+        } catch {
+          invalidDb.push(`${n.id} (${dbFile})`);
+        }
+      }
+    }
+    if (missingSpec.length || missingDb.length || invalidDb.length) {
+      const problems = [
+        ...(missingSpec.length ? ["spec not found for leaf " + missingSpec.join(", ") + " (prepare it first)"] : []),
+        ...(missingDb.length ? ["no --db binding for leaf " + missingDb.join(", ")
+          + " (pass --db <path> or --db <node>=<path>, or bind the leaf's db in the tree spec)"] : []),
+        ...(invalidDb.length ? ["db binding must point to an existing file for leaf " + invalidDb.join(", ")] : []),
+      ];
+      bad(ctx, "tree run precheck failed, nothing was run or written: " + problems.join("; "));
+      return 2;
+    }
+  }
   const evalNode = async (id: string): Promise<string> => {
     const n = nodeById.get(id);
     if (!n) throw new Error("tree node missing: " + id);
@@ -327,7 +359,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       });
       return verdict;
     }
-    const pinnedShaRaw = pinnedShas[n.id];
+    const pinnedShaRaw = Object.hasOwn(pinnedShas, n.id) ? pinnedShas[n.id] : undefined;
     const pinnedSha = pinnedShaRaw ? (pinnedShaRaw.startsWith("sha256:") ? pinnedShaRaw : "sha256:" + pinnedShaRaw) : "";
     if (pinnedSha) {
       const arcDir = join(p.root, "archives");
@@ -417,7 +449,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     if (!existsSync(specFile)) throw new Error("leaf " + n.id + ": spec not found: " + n.spec_id);
     const leafSpec = readJson<VerifySpec>(specFile);
     const dbFile = byNode[n.id] || n.db || defaultDb;
-    if (!dbFile) throw new Error("leaf " + n.id + ": no --db binding (pass --db <path> or --db " + n.id + "=<path>)");
+    if (!dbFile) throw new Error("leaf " + n.id + ": no --db binding (pass --db <path> or --db " + n.id + "=<path>)"); // unreachable: checked above
     const snap = getSnapshot(dbFile);
     // Q8：叶 data_source 投影（kind+id 恒比；声明 sha256 时才比 sha）。
     // 缺陷②（总工席 direct-085b7275）：id = 被验快照身份（snap.source），不是树内

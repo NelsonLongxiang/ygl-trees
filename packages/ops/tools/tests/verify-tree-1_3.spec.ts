@@ -453,9 +453,14 @@ describe("Tree Contract 1.3 — end-to-end CLI prepare / run / archive verify (#
     expect(prep.rc, prep.error).toBe(0);
     const tid = prep.json.tree_spec_id;
 
-    // Deliberately omit --db for step3_leaf: if seq failed to short-circuit, step3_leaf would throw "no --db binding"!
-    const rStop = await runTreeCmd("tree", ["run", tid], {
+    // All live leaves need a valid binding at precheck, even if seq later skips them.
+    const refused = await runTreeCmd("tree", ["run", tid], {
       db: [`step1=${snaps.good}`, `step2=${snaps.bad}`],
+    });
+    expect(refused.rc, refused.error).toBe(2);
+    expect(refused.error).toContain("no --db binding for leaf step3_leaf");
+    const rStop = await runTreeCmd("tree", ["run", tid], {
+      db: [`step1=${snaps.good}`, `step2=${snaps.bad}`, `step3_leaf=${snaps.good}`],
     });
     expect(rStop.rc, rStop.error).toBe(0);
     expect(rStop.json.verdict).toBe("FAIL");
@@ -469,7 +474,7 @@ describe("Tree Contract 1.3 — end-to-end CLI prepare / run / archive verify (#
 
     // Determinism (V7) & unique run id (Q11) on v1.3
     const rStop2 = await runTreeCmd("tree", ["run", tid], {
-      db: [`step1=${snaps.good}`, `step2=${snaps.bad}`],
+      db: [`step1=${snaps.good}`, `step2=${snaps.bad}`, `step3_leaf=${snaps.good}`],
     });
     expect(rStop2.rc, rStop2.error).toBe(0);
     expect(rStop2.json.tree_run_id).not.toBe(rStop.json.tree_run_id);
@@ -501,9 +506,9 @@ describe("Tree Contract 1.3 — end-to-end CLI prepare / run / archive verify (#
     expect(prep.rc, prep.error).toBe(0);
     const tid = prep.json.tree_spec_id;
 
-    // 1) primary=INFRA_BLOCKED (schema error) -> switches to fallback=PASS -> skips last_resort (no --db bound!)
+    // 1) primary=INFRA_BLOCKED (schema error) -> switches to fallback=PASS -> skips last_resort.
     const rFallbackPass = await runTreeCmd("tree", ["run", tid], {
-      db: [`primary=${snaps.schema}`, `fallback=${snaps.good}`],
+      db: [`primary=${snaps.schema}`, `fallback=${snaps.good}`, `last_resort=${snaps.bad}`],
     });
     expect(rFallbackPass.rc, rFallbackPass.error).toBe(0);
     expect(rFallbackPass.json.verdict).toBe("PASS");
@@ -517,6 +522,7 @@ describe("Tree Contract 1.3 — end-to-end CLI prepare / run / archive verify (#
     ]);
     const lastResort = rFallbackPass.json.nodes.find((n: any) => n.node_id === "last_resort");
     expect(lastResort).toMatchObject({ verdict: "SKIPPED", skipped: true });
+    expect(lastResort.report_id).toBeUndefined();
     // Group archive verifies cleanly and ordinary overall matches selected PASS
     expect(verifyArchiveFile(rootPass.archive_path).ok).toBe(true);
     const groupRep = JSON.parse(readFileSync(join(home, "verify", "reports", `${rootPass.report_id}.json`), "utf8"));
@@ -526,7 +532,7 @@ describe("Tree Contract 1.3 — end-to-end CLI prepare / run / archive verify (#
 
     // 2) primary=FAIL -> decisive! Must NOT switch to fallback (even though fallback would PASS)
     const rPrimaryFail = await runTreeCmd("tree", ["run", tid], {
-      db: [`primary=${snaps.bad}`, `fallback=${snaps.good}`],
+      db: [`primary=${snaps.bad}`, `fallback=${snaps.good}`, `last_resort=${snaps.good}`],
     });
     expect(rPrimaryFail.rc, rPrimaryFail.error).toBe(0);
     expect(rPrimaryFail.json.verdict).toBe("FAIL");
