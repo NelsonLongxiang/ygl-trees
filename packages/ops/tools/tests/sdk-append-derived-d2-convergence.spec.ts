@@ -7,10 +7,8 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DataSource } from "typeorm";
+import type { DataSource } from "typeorm";
 import { DB } from "../../../core/database/src/db";
-import { CORE_ENTITIES } from "../../../core/database/src/entities";
-import { RESEARCH_ENTITIES } from "../../../research/pipeline/src/entities";
 import { artifactAdd } from "../../../research/pipeline/src/writes";
 import {
   APPEND_DERIVED_CONTRACT,
@@ -19,9 +17,8 @@ import {
   type AppendDerivedRequest,
   type ReceiptKeyTuple,
 } from "../../../research/pipeline/src/canonical-intent";
-import type { TransactionAuthority } from "../../../research/pipeline/src/transaction-receipt";
+import { openReceiptFixture, closeReceiptFixture, fixtureReceiptService } from "../../../research/pipeline/tests/managed-receipt-fixture";
 import {
-  UNWIRED_TRANSACTION_AUTHORITY,
   executePublishEntry,
   executeReceiptShowEntry,
   readNativeWorkspaceIdentity,
@@ -77,8 +74,7 @@ describe("#289 D1/D2 single-contract convergence", () => {
       } finally {
         seed.closeStrict();
       }
-      ds = new DataSource({ type: "better-sqlite3", database: file, synchronize: false, entities: [...RESEARCH_ENTITIES, ...CORE_ENTITIES] });
-      await ds.initialize();
+      ds = await openReceiptFixture(file);
       const identity = await readNativeWorkspaceIdentity(ds);
       expect(identity).not.toBeNull();
       await artifactAdd(ds, "p1", "task", "parent", "body", "markdown", '{"status":"todo"}');
@@ -114,46 +110,47 @@ describe("#289 D1/D2 single-contract convergence", () => {
         operation: req.operation,
         request_key: req.request_key,
       };
-      const allowAll: TransactionAuthority = {
-        async verifyWriteAccess() { return { ok: true }; },
-        async verifyReceiptReadAccess() { return { ok: true }; },
-      };
+      expect(identity!.write_capability).toBe("disabled");
+      await ds.query("UPDATE workspace_identity SET write_capability='enabled' WHERE id='default'");
+      const service = fixtureReceiptService(ds, { current: async connection => ({
+        workspace_id: req.workspace_id, database_incarnation: req.database_incarnation,
+        connectionEpoch: connection.epoch, principal: "convergence-fixture", namespace: req.namespace, projectId: req.project_id,
+        maintenanceEpoch: "1", authorizationEpoch: "1", actions: ["append_derived", "read_receipt"],
+      }) })!;
 
       expect(accepts(publishAction.request, req)).toBe(true);
       expect(accepts(receiptAction.request, { mode: "match", expected_request: req })).toBe(true);
       expect(accepts(receiptAction.request, { mode: "key_only", request: key })).toBe(true);
 
       // 1. Real D2 publish refusal corpus (unsupported, usage, version_conflict, intent_conflict) -> all pass D1 publish.response!
-      const pubUnwired = await executePublishEntry(ds, { entry: "cli", authority: UNWIRED_TRANSACTION_AUTHORITY, request: req });
+      const pubUnwired = await executePublishEntry(undefined, { entry: "cli", request: req });
       expect(pubUnwired.ok).toBe(false);
       expect(accepts(publishAction.response, toActionResponsePayload(pubUnwired))).toBe(true);
 
-      const pubUsage = await executePublishEntry(ds, { entry: "cli", authority: allowAll, rawJson: '{"a":1,"a":2}' });
+      const pubUsage = await executePublishEntry(service, { entry: "cli", rawJson: '{"a":1,"a":2}' });
       expect(pubUsage.exit_code).toBe(2);
       expect(accepts(publishAction.response, toActionResponsePayload(pubUsage))).toBe(true);
 
       // 2. Real D2 fresh commit + idempotent replay -> both pass D1 publish.response!
-      const committed = await executePublishEntry(ds, { entry: "cli", authority: allowAll, request: req });
+      const committed = await executePublishEntry(service, { entry: "cli", request: req });
       expect(committed.ok).toBe(true);
       expect(accepts(publishAction.response, toActionResponsePayload(committed))).toBe(true);
 
-      const replayed = await executePublishEntry(ds, { entry: "managed-plugin", authority: allowAll, request: req });
+      const replayed = await executePublishEntry(service, { entry: "managed-plugin", request: req });
       expect(replayed.ok).toBe(true);
       expect(replayed.payload!.replayed).toBe(true);
       expect(accepts(publishAction.response, toActionResponsePayload(replayed))).toBe(true);
 
       // 3. Real D2 intent_conflict & version_conflict refusals -> pass D1 publish.response!
-      const intentConflict = await executePublishEntry(ds, {
+      const intentConflict = await executePublishEntry(service, {
         entry: "cli",
-        authority: allowAll,
         request: { ...req, output: { ...req.output, content: "different" } },
       });
       expect(intentConflict.error?.category).toBe("intent_conflict");
       expect(accepts(publishAction.response, toActionResponsePayload(intentConflict))).toBe(true);
 
-      const versionConflict = await executePublishEntry(ds, {
+      const versionConflict = await executePublishEntry(service, {
         entry: "cli",
-        authority: allowAll,
         request: { ...req, request_key: "conv-2" },
       });
       expect(versionConflict.error?.category).toBe("version_conflict");
@@ -161,13 +158,13 @@ describe("#289 D1/D2 single-contract convergence", () => {
 
       // 4. All 5 real D2 receipt lookup outcomes + error refusals -> all pass D1 receipt.response!
       const receiptOutputs = [
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: allowAll, request: { mode: "match", expected_request: req } }),
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: allowAll, request: { mode: "match", expected_request: { ...req, output: { ...req.output, content: "different" } } } }),
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: allowAll, request: { mode: "match", expected_request: { ...req, request_key: "missing" } } }),
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: allowAll, request: { mode: "key_only", request: key } }),
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: allowAll, request: { mode: "key_only", request: { ...key, request_key: "missing" } } }),
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: UNWIRED_TRANSACTION_AUTHORITY, request: { mode: "key_only", request: key } }),
-        await executeReceiptShowEntry(ds, { entry: "cli", authority: allowAll, request: { mode: "match", expected_request: { ...req, output: { ...req.output, content: "x".repeat(1024 * 1024) } } } }),
+        await executeReceiptShowEntry(service, { entry: "cli", request: { mode: "match", expected_request: req } }),
+        await executeReceiptShowEntry(service, { entry: "cli", request: { mode: "match", expected_request: { ...req, output: { ...req.output, content: "different" } } } }),
+        await executeReceiptShowEntry(service, { entry: "cli", request: { mode: "match", expected_request: { ...req, request_key: "missing" } } }),
+        await executeReceiptShowEntry(service, { entry: "cli", request: { mode: "key_only", request: key } }),
+        await executeReceiptShowEntry(service, { entry: "cli", request: { mode: "key_only", request: { ...key, request_key: "missing" } } }),
+        await executeReceiptShowEntry(undefined, { entry: "cli", request: { mode: "key_only", request: key } }),
+        await executeReceiptShowEntry(service, { entry: "cli", request: { mode: "match", expected_request: { ...req, output: { ...req.output, content: "x".repeat(1024 * 1024) } } } }),
       ];
       for (const env of receiptOutputs) {
         expect(accepts(receiptAction.response, toActionResponsePayload(env))).toBe(true);
@@ -181,7 +178,7 @@ describe("#289 D1/D2 single-contract convergence", () => {
       expect(accepts(receiptAction.response, { mode: "match", status: "conflict", intent_match: "not_found" })).toBe(false);
       expect(accepts(receiptAction.response, { ...toActionResponsePayload(receiptOutputs[0]), replayed: true })).toBe(false);
     } finally {
-      try { if (ds?.isInitialized) await ds.destroy(); }
+      try { if (ds) await closeReceiptFixture(ds); }
       finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
     }
   });

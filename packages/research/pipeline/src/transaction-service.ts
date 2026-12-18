@@ -6,7 +6,7 @@
  * The authoritative A-contract action/schema manifest lives solely in D1
  * (`packages/ops/tools/src/sdk/append-derived-contract.ts` `APPEND_DERIVED_ACTIONS`);
  * this module never duplicates JSON Schema definitions and stays fail-closed
- * (`not_supported` via `UNWIRED_TRANSACTION_AUTHORITY`) until C3/C4 + A wire-up lands.
+ * (`not_supported` without a managed receipt service) until C4 + A wire-up lands.
  */
 import type { DataSource } from "typeorm";
 import { ormDialect } from "../../../core/database/src/orm";
@@ -20,11 +20,10 @@ import {
 } from "./canonical-intent";
 import { readOutputState, readParentState } from "./artifact-state";
 import {
-  appendDerivedWithAuthority,
-  lookupReceiptWithAuthority,
+  isManagedReceiptService,
   type AppendDerivedSuccess,
   type ReceiptLookup,
-  type TransactionAuthority,
+  type ManagedReceiptService,
 } from "./transaction-receipt";
 
 export { readOutputState, readParentState };
@@ -93,15 +92,11 @@ export interface NativeWorkspaceIdentityRow {
   readonly updated_at: string;
 }
 
-/** Fail-closed default authority until C3/C4 delivers protected native capability binding. */
-export const UNWIRED_TRANSACTION_AUTHORITY: TransactionAuthority = {
-  async verifyWriteAccess() {
-    return { ok: false, reason: "native C3/C4 transaction authority is not wired; artifact.publish remains not_supported" };
-  },
-  async verifyReceiptReadAccess() {
-    return { ok: false, reason: "native C3/C4 receipt read authority is not wired; request.receipt.show remains not_supported" };
-  },
-};
+/** Fail closed unless the trusted application composition supplied a genuine managed service. */
+function requireManagedService(service: unknown): ManagedReceiptService {
+  if (!isManagedReceiptService(service)) throw new IntentError("unsupported", "managed receipt service is unavailable", "unsupported", "unknown");
+  return service;
+}
 
 /**
  * Structured error classifier aligned with D1/A `actionErrorCategories` and D rc rules.
@@ -184,7 +179,6 @@ export async function readNativeWorkspaceIdentity(ds: DataSource): Promise<Nativ
 
 export interface PublishEntryOptions {
   readonly entry: ServiceEntry;
-  readonly authority?: TransactionAuthority;
   /** Raw JSON string (strictly rejects duplicate keys) — mutually exclusive with `request`. */
   readonly rawJson?: string;
   /** Structured request object — mutually exclusive with `rawJson`. */
@@ -194,12 +188,11 @@ export interface PublishEntryOptions {
 }
 
 /** Shared execution envelope for `artifact.publish` across CLI, SDK client, and managed-plugin capabilities. */
-export async function executePublishEntry(ds: DataSource, opts: PublishEntryOptions): Promise<PublishEntryEnvelope> {
-  const authority = opts.authority ?? UNWIRED_TRANSACTION_AUTHORITY;
+export async function executePublishEntry(service: ManagedReceiptService | undefined, opts: PublishEntryOptions): Promise<PublishEntryEnvelope> {
   let committedPayload: AppendDerivedSuccess | undefined;
   try {
     const input = opts.rawJson !== undefined ? parseStrictJsonObject(opts.rawJson) : opts.request;
-    committedPayload = await appendDerivedWithAuthority(ds, input, authority);
+    committedPayload = await requireManagedService(service).appendDerived(input);
   } catch (err) {
     const classified = classifyTransactionError(err, "unknown");
     let cleanup: EntryCleanupStatus = { status: "ok" };
@@ -248,19 +241,17 @@ export async function executePublishEntry(ds: DataSource, opts: PublishEntryOpti
 
 export interface ReceiptShowEntryOptions {
   readonly entry: ServiceEntry;
-  readonly authority?: TransactionAuthority;
   readonly rawJson?: string;
   readonly request?: unknown;
   readonly onPostReadCleanup?: () => Promise<void>;
 }
 
 /** Shared execution envelope for `request.receipt.show` across CLI, SDK client, and managed-plugin capabilities. */
-export async function executeReceiptShowEntry(ds: DataSource, opts: ReceiptShowEntryOptions): Promise<ReceiptShowEntryEnvelope> {
-  const authority = opts.authority ?? UNWIRED_TRANSACTION_AUTHORITY;
+export async function executeReceiptShowEntry(service: ManagedReceiptService | undefined, opts: ReceiptShowEntryOptions): Promise<ReceiptShowEntryEnvelope> {
   let lookup: ReceiptLookup | undefined;
   try {
     const input = opts.rawJson !== undefined ? parseStrictJsonObject(opts.rawJson) : opts.request;
-    lookup = await lookupReceiptWithAuthority(ds, input, authority);
+    lookup = await requireManagedService(service).lookupReceipt(input);
   } catch (err) {
     const classified = classifyTransactionError(err, "unknown");
     let cleanup: EntryCleanupStatus = { status: "ok" };

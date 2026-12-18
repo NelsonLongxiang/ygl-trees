@@ -6,11 +6,13 @@ import { InvocationOwner } from "../../../packages/core/database/src/invocation"
 import type { OrmTarget, ScopedOrm } from "../../../packages/core/database/src/scoped-orm";
 import { createWorkspaceOrm } from "./workspace-orm";
 import { createProcessShutdown } from "./process-shutdown";
+import type { createManagedReceiptService, ReceiptMaintenanceProvider } from "../../../packages/research/pipeline/src/transaction-receipt";
 
 export interface WorkspaceInvocation {
   readonly ctx: Ctx;
   readonly invocation: InvocationOwner;
   readonly orm: ScopedOrm;
+  readonly receipts?: ReturnType<typeof createManagedReceiptService>;
   /** Only a long-lived control waiter detaches; its actual requests/jobs stay tracked. */
   detachControl(): void;
   /** Register one publication to run only after successful resource release. */
@@ -21,6 +23,8 @@ interface InvocationOptions {
   stderr?: (message: string) => void;
   signals?: { on(name: string, listener: () => void): unknown; removeListener(name: string, listener: () => void): unknown };
   forceExit?: (code: number) => void;
+  /** Trusted application assembly only. Ordinary CLI invocations have no provider. */
+  receiptMaintenance?: ReceiptMaintenanceProvider;
 }
 export async function runWorkspaceInvocation(
   context: Ctx,
@@ -29,6 +33,8 @@ export async function runWorkspaceInvocation(
   options: InvocationOptions = {},
 ): Promise<number> {
   const invocation = new InvocationOwner(), orm = createWorkspaceOrm(target), result = new InvocationResult();
+  const receipts = options.receiptMaintenance === undefined ? undefined
+    : (await import("../../../packages/research/pipeline/src/transaction-receipt")).createManagedReceiptService(orm, invocation, options.receiptMaintenance);
   const ctx: Ctx = context.json ? { ...context, emitJson: result.emitJson, failJson: result.fail } : { ...context };
   const stdout = options.stdout ?? ((serialized: string) => { console.log(serialized); });
   const stderr = options.stderr ?? ((message: string) => { console.error(message); });
@@ -79,7 +85,7 @@ export async function runWorkspaceInvocation(
   signals.on("SIGINT", interrupt);
   signals.on("SIGTERM", interrupt);
   try {
-    try { code = await invocation.control(detachControl => work(Object.freeze({ ctx, invocation, orm, detachControl, stagePublication }))); }
+    try { code = await invocation.control(detachControl => work(Object.freeze({ ctx, invocation, orm, ...(receipts ? { receipts } : {}), detachControl, stagePublication }))); }
     catch (error: any) {
       code = 1;
       bad(ctx, target.dialect === "postgres" ? "PostgreSQL operation failed; check the selected workspace and server diagnostics" : error?.message || String(error));
