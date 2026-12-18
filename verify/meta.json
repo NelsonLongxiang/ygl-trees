@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "05b7ea73d0dbc7d4650a47ebf39e76453accddf2753f040c2b5208a53ae5c4b9",
+      "sha256": "6f496957284d34c0bc6bcb3c4e98eff5ed46e403c6d1e4c8596ba89bf2d899ce",
       "role": "gate"
     },
     {
@@ -2336,6 +2336,14 @@
       "reason": "#534 round 3: reject exception-qualified no-change claims, require path-shaped slash chains; preserve legitimate lists",
       "actor": "3bfee4b9",
       "at": "2026-12-18T08:47:31.327Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "05b7ea73d0dbc7d4650a47ebf39e76453accddf2753f040c2b5208a53ae5c4b9",
+      "new_sha256": "6f496957284d34c0bc6bcb3c4e98eff5ed46e403c6d1e4c8596ba89bf2d899ce",
+      "reason": "#534 round 4: replace exception blacklist with allowed-tail whitelist; no-change channel binds only its adjacent subject",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T09:17:46.711Z"
     }
   ],
   "kind": "engine",

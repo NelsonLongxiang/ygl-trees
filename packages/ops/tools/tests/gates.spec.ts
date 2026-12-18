@@ -257,6 +257,13 @@ describe("#96 G4 commit-claims", () => {
       ["Chinese 除了", "fix: src/leaked.ts 与 master 一致（除了空值判断）", "src/leaked.ts"],
       ["diff 0 行 以外", "fix: src/leaked.ts diff 0 行以外的逻辑重写", "src/leaked.ts"],
       ["slash chain mixed with prose word", "fix: src/leaked.ts / rewritten / src/keep.ts byte-identical", "src/leaked.ts"],
+      // #534 round-4 review: the exception blacklist is replaced by a tail whitelist; these synonym forms mean a real change.
+      ["byte-identical aside from", "fix: src/leaked.ts byte-identical aside from the guard", "src/leaked.ts"],
+      ["byte-identical excluding", "fix: src/leaked.ts byte-identical excluding the guard", "src/leaked.ts"],
+      ["identical to besides", "fix: src/leaked.ts is identical to master besides the retry loop", "src/leaked.ts"],
+      ["parenthesized aside", "fix: src/leaked.ts byte-identical (the null guard aside)", "src/leaked.ts"],
+      ["Chinese comma 只改", "fix: src/leaked.ts 与 master 一致，只改了空值判断", "src/leaked.ts"],
+      ["Chinese 但 no comma", "fix: src/leaked.ts 与 master 一致但空值判断重写", "src/leaked.ts"],
     ])("reference-only is bound to its object: %s", (_name, msg, path, alsoChanged) => {
       // The one path the message claims without changing must be red, even though the same sentence
       // says something exempting about a different file.

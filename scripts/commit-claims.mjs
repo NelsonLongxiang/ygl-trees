@@ -164,33 +164,35 @@ const cleanPath = (s) => String(s || "").replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").
 
 function referencedOnlyPaths(para) {
   const named = new Set();
-  const flat = para.replace(/\s+/g, " ");
+  const flat = para.replace(/[ \t]+/g, " ");
   const add = (s) => { const c = cleanPath(s); if (c) named.add(c); };
   // ① 明确的无改动声明：只豁免语法上紧挨措辞的主语路径（单个路径，或以 " / " 连接的同主语列表，如
   // 「ratchet-baseline.json / docs/plan.md / verify/meta.json 与 master diff 0 行」），绝不跨逗号、and、
-  // 括号或中间词连带豁免同句里的其他路径。
+  // 括号或中间词连带豁免同句里的其他路径。谓语之后到分句结束（分号/中文句号/换行/右括号；英文句点和逗号不断句，保守偏红）之间，
+  // 只允许空或白名单补语；出现别的词（aside / excluding / besides / 但 / 只改…）即视为确有改动，不豁免。
   // 单独的 untouched / unchanged 不算证据（易与 "cite untouched path:99" 混淆），只认带明确量词/等同词的谓语。
   const NO_CHANGE_TOKEN = String.raw`(?:\x60[^\x60]+\x60|<?[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)*>?)`;
   const NO_CHANGE_SUBJECT = String.raw`(${NO_CHANGE_TOKEN}(?:\s+\/\s+${NO_CHANGE_TOKEN})*)`;
   const NO_CHANGE_PREDICATE = String.raw`(?::\s*(?:diff\s+0\s*行|\b0\s+lines?\b|\bbyte-identical\b|没有改动|无改动)|\s+(?:(?:is|are|stays?|remains?)\s+)?(?:(?:(?:与|和|vs\.?)\s+[^\s,，;；()（）]+\s+)?diff\s+0\s*行|(?:与|和)\s+[^\s,，;；()（）]+\s+(?:完全)?(?:一致|相同)|\b(?:byte-identical|identical\s+to|same\s+as|0\s+lines?)\b|没有改动|无改动))`;
   const NO_CHANGE_RE = new RegExp(NO_CHANGE_SUBJECT + NO_CHANGE_PREDICATE, "gi");
-  const EXCEPTION_RE = /(?:except|apart\s+from|\bbut\b|other\s+than|save\s+for|除了|以外|之外)/i;
+  // 谓语后的补语白名单（同一分句内看；英文句点不断句，宁可误报红）：空、to/with/vs/against master|base|head|this commit、in this commit/pass、as before；
+  // 其余一律按「确有改动」处理（宁可红，不漏判）。
+  const ALLOWED_TAIL_RE = /^(?:\s*(?:to|with|vs\.?|against)\s+(?:master|base|head|this\s+commit)|\s*in\s+this\s+(?:commit|pass)|\s*as\s+before)?\s*$/i;
+  const CLAUSE_BOUNDARY_RE = /[;；。\n)]/;
   for (const m of flat.matchAll(NO_CHANGE_RE)) {
-    // 同一分句内谓语后出现例外限定，说明本提交确实还有改动：不豁免该主语。
-    // 分句边界：逗号/分号/句号/换行，不跨边界找例外。
     const rest = flat.slice(m.index + m[0].length);
-    const boundary = rest.search(/[,，;；。]/);
+    const boundary = rest.search(CLAUSE_BOUNDARY_RE);
     const tail = boundary >= 0 ? rest.slice(0, boundary) : rest;
-    if (EXCEPTION_RE.test(tail)) continue;
+    if (!ALLOWED_TAIL_RE.test(tail)) continue;
     const parts = m[1].split(/\s+\/\s+/).map((part) => part.replace(/^`|`$/g, ""));
     // 斜杠并列链的每一节都必须是路径形：含 / 的仓内路径，或带扩展名的根文件名（如 ratchet-baseline.json）。
     // 混入 prose 词（rewritten 等）就不构成同一主语链，整链不豁免，不能让链首/链中路径借它过关。
-    const isPathShaped = (p) => /^[A-Za-z0-9_.\-/]+$/.test(p) && (p.includes("/") || /\.[A-Za-z0-9]+$/.test(p));
+    const isPathShaped = (p) => /^[A-Za-z0-9_.\-\/]+$/.test(p) && (p.includes("/") || /\.[A-Za-z0-9]+$/.test(p));
     if (!parts.every(isPathShaped)) continue;
     for (const p of parts) add(p);
   }
   // ② 「no [unrelated] … changes」：只豁免被 no … changes 夹住的那一个路径样对象。
-  for (const m of flat.matchAll(/\bno (?:unrelated |other )?((?:[\w.\-]+\/)+[\w.\-]+)(?:\s+(?:DDL|schema))?\s+changes?\b/gi)) add(m[1]);
+  for (const m of flat.matchAll(/\bno\s+(?:(?:unrelated|other)\s+)?((?:[\w.\-]+\/)+[\w.\-]+)(?:\s+(?:DDL|schema))?\s+changes?\b/gi)) add(m[1]);
   // ③ 工具/依据提及：「regenerated via X」「pinned by X」「X already blocks」——X 紧跟在 via / by 之后。
   for (const m of flat.matchAll(/\bvia ([A-Za-z0-9_.\-\/]+)/gi)) add(m[1]);
   for (const m of flat.matchAll(/\bpinned by ([A-Za-z0-9_.\-\/]+)/gi)) add(m[1]);
