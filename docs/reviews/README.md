@@ -55,6 +55,7 @@
 | [sdk-public-contract-adr.md](archive-sdk/sdk-public-contract-adr.md)（ADR方案，已结） | #296 统一公开契约与最小类型化 CLI client | 同包增量子入口、七读取与能力协商；#297 收据/单复合动作接缝；设计合入不使契约生效，运行验收 NOT_RUN |
 
 | [sdk-transaction-receipt-adr.md](archive-sdk/sdk-transaction-receipt-adr.md)（提案，已结） | #297 首片事务与持久请求收据 | SQLite封闭工件+关系+收据，规范intent与原子expected；unknown不重发外部动作、PG新写拒绝；对齐PR339提案，未实施 |
+| `archive-sdk/289-identity-maintenance-contract.md` | 方案：#289 C1 原生工作区身份与维护合同（schema v20 `workspace_identity`） | 登记一次性且不重键；写能力默认 `disabled`，无可信提供者即 unsupported；身份不随导出/镜像走；保身份搬迁与 fork 留 C4 |
 | [adr-336-g7-sqlite-leg-timeouts.md](adr-336-g7-sqlite-leg-timeouts.md)（ADR方案，PROPOSED） | #336 G7 sqlite 腿 `unit` 段两类超时的分工与剩余范围 | 首片 #348、慢测 #357、第二片 #360 均已合入主干；剩余仅方向②（`plugin-args.spec.ts` 真实安装用例，耗时构成待取证）与③（`unit` 段 45 分钟上限，门禁参数待属主裁定）；本页仅设计，不改代码与参数 |
 | [35-recursive-verifier-identity-design.md](35-recursive-verifier-identity-design.md)（设计页，Draft） | #35 递归验证器身份与 Q4 边界句的去向 | Q1 身份判据与 Q4 边界句现状；六条待裁定；不改 charter、不关 #35、不选逐字措辞 |
 | [205-verifier-scale-registry-design.md](205-verifier-scale-registry-design.md)（设计页，Draft） | #205 验证器规模化注册表：S0-S5 各期与已合 PR 的映射及 S5 收仓剩余三步 | S3/S4 已合；S2 部分落地（缺 run --instance 封装）、S4 拒收需显式开启；S5 四片已合；未决：抽包验收口径、双跑预算、编排脚本 sunset |

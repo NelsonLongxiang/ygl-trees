@@ -85,5 +85,18 @@ export class VerifierOpReceipt {
 }
 bind(VerifierOpReceipt, "verifier_op_receipts", "op_id", "instance_id kind actor request_sha256 outcome result_json created", [["generation", "bigint", 0]]);
 
-export const CORE_ENTITY_REGISTRATIONS = registerEntityOwner(CORE_ENTITY_MANIFEST, { Event, PatrolCheck, PatrolFinding, VerifierPack, VerifierInstance, VerifierRun, VerifierLease, VerifierOpReceipt });
+/** #289 C1: the single native identity row of a SQLite workspace. Protected maintenance data: never
+ *  exported with business data and never mirrored, so a copy of the database cannot become a second
+ *  writable authority. write_capability is 'disabled' until a trusted maintenance provider approves it. */
+export class WorkspaceIdentity {
+  declare id: string; declare workspaceId: string; declare databaseIncarnation: string; declare backend: string;
+  declare writeCapability: string; declare origin: string; declare registeredAt: string; declare updatedAt: string;
+}
+// registered_at / updated_at are NOT NULL without a default in the DDL, so they go through the plain
+// text list; only the two defaulted columns use [name, default] pairs, the same way Event.level does.
+bind(WorkspaceIdentity, "workspace_identity", "id", "workspace_id database_incarnation backend registered_at updated_at", [
+  ["write_capability", "disabled"], ["origin", ""],
+]);
+
+export const CORE_ENTITY_REGISTRATIONS = registerEntityOwner(CORE_ENTITY_MANIFEST, { Event, PatrolCheck, PatrolFinding, VerifierPack, VerifierInstance, VerifierRun, VerifierLease, VerifierOpReceipt, WorkspaceIdentity });
 export const CORE_ENTITIES = Object.freeze(CORE_ENTITY_REGISTRATIONS.map(registration => registration.target));

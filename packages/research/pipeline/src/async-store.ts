@@ -376,6 +376,7 @@ export class AsyncResearchStore {
       kb_links: await t("kb_links"),
       relations: await t("relations"),
       artifacts: await t("artifacts"),
+      workspace_identity: await t("workspace_identity"),
       jobs: await t("jobs"),
       runs: await t("runs"),
       events: await t("events"),

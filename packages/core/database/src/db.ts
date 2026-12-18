@@ -19,7 +19,7 @@ function loadNativeDatabase(): any {
   }
 }
 
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 export const SQLITE_ARCHIVE_KEY = "sqlite.pg_archive";
 export const SQLITE_ARCHIVE_MESSAGE = "SQLite source is a read-only archive after PG migration. Open it with a read-only SQLite client or use the migrated PG workspace.";
 
@@ -142,6 +142,21 @@ CREATE TABLE IF NOT EXISTS command_receipts (
   contract_id TEXT NOT NULL,
   receipt_id TEXT NOT NULL UNIQUE,
   PRIMARY KEY (workspace_id, database_incarnation, backend, project_id, namespace, operation, request_key)
+);
+-- #289 C1: native workspace identity and its maintenance state (ADR #297 D2). One row per workspace.
+-- The write capability is OFF until a trusted maintenance provider proves the D2 continuity preconditions;
+-- an upgrade, a backup restore or a path change never turns it on. This is protected maintenance data:
+-- it is deliberately absent from db export dataTables and from the PG mirror, because a copied identity
+-- must not make a second copy of the database a writable authority.
+CREATE TABLE IF NOT EXISTS workspace_identity (
+  id TEXT PRIMARY KEY NOT NULL CHECK (id = 'default'),
+  workspace_id TEXT NOT NULL,
+  database_incarnation TEXT NOT NULL,
+  backend TEXT NOT NULL DEFAULT 'sqlite',
+  write_capability TEXT NOT NULL DEFAULT 'disabled',
+  origin TEXT NOT NULL DEFAULT '',
+  registered_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS relations (id TEXT PRIMARY KEY, src_type TEXT NOT NULL, src_id TEXT NOT NULL, dst_type TEXT NOT NULL, dst_id TEXT NOT NULL, rel TEXT NOT NULL DEFAULT 'related', weight REAL NOT NULL DEFAULT 1, created TEXT NOT NULL DEFAULT '', UNIQUE(src_type, src_id, dst_type, dst_id, rel));
 CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, title TEXT NOT NULL, command TEXT NOT NULL, every_minutes INTEGER DEFAULT 0, at TEXT DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, runs INTEGER NOT NULL DEFAULT 0, last_run TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '');
@@ -530,12 +545,18 @@ export class DB {
           this.addColumns("verifier_runs", ["publish_state"], "TEXT NOT NULL DEFAULT 'ready'");
         }
       }
-      this.db.exec(SCHEMA_SQL);
-      this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
-      this.db.run(
-        `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
-        [SCHEMA_VERSION, nowIso(), "v19: verifier_packs (#205 S4 verifier pack registry) · v18: command_receipts (#297) · v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
-      );
+      // #289 C2: schema DDL, the version stamp, the ledger row and the identity registration are one
+      // transaction. A failed upgrade leaves the file at its previous version with no half-applied structure,
+      // so the outcome is always decidable (ADR #297 D2: an unknown state keeps the write capability off).
+      this.tx(() => {
+        this.db.exec(SCHEMA_SQL);
+        if (this.path !== ":memory:") this.registerWorkspaceIdentity(nowIso());
+        this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
+        this.db.run(
+          `INSERT OR IGNORE INTO schema_migrations(backend,version,applied_at,note) VALUES('sqlite',?,?,?)`,
+          [SCHEMA_VERSION, nowIso(), "v20: workspace_identity (#289 C1 native identity, write capability off by default) · v19: verifier_packs (#205 S4 verifier pack registry) · v18: command_receipts (#297) · v17: verifier_leases/verifier_op_receipts + S2 fencing (#205)"]
+        );
+      });
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_claims_project_text ON claims(project_id, text)");
     // Q3 (r29) hot-path index for the arbitration lookup. Existing workspaces
@@ -547,6 +568,26 @@ export class DB {
     } catch {
       /* non-fatal: the Q3 lookup falls back to the ts index */
     }
+  }
+
+  /**
+   * #289 C1: give this database its native identity, once. The IDs are minted here, by the maintenance
+   * migration, and never derived from a path, an environment variable or anything a caller reports (ADR #297 D2).
+   * An existing row is left exactly as it is: reopening, replaying a dump or upgrading again must not
+   * re-key a workspace, because command_receipts rows are keyed by these values.
+   */
+  private registerWorkspaceIdentity(now: string): void {
+    if (this.get("SELECT 1 AS hit FROM workspace_identity WHERE id='default'")) return;
+    this.db.run(
+      "INSERT INTO workspace_identity(id,workspace_id,database_incarnation,backend,write_capability,origin,registered_at,updated_at) VALUES('default',?,?,?,'disabled','schema-upgrade',?,?)",
+      [randomUUID(), randomUUID(), "sqlite", now, now],
+    );
+  }
+
+  /** #289 C1: local identity data only. A row is not proof of maintenance approval or write authority. */
+  workspaceIdentity(): { workspace_id: string; database_incarnation: string; backend: string; write_capability: string; origin: string; registered_at: string; updated_at: string } | null {
+    if (!this.get("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='workspace_identity'")) return null;
+    return (this.get("SELECT workspace_id,database_incarnation,backend,write_capability,origin,registered_at,updated_at FROM workspace_identity WHERE id='default'") ?? null) as any;
   }
 
   /** Additive columns share existence checks on old databases and dump replays. */

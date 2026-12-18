@@ -550,6 +550,7 @@ export class Store {
       kb_links: t("kb_links"),
       relations: t("relations"),
       command_receipts: t("command_receipts"),
+      workspace_identity: t("workspace_identity"),
       jobs: t("jobs"),
       runs: t("runs"),
       events: t("events"),

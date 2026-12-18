@@ -21,6 +21,8 @@
 | 9 | TypeORM 实体 | packages/research/pipeline/src/entities.ts + packages/core/database/src/entities.ts | schema 的类型化快照，**与 SCHEMA_SQL 同 commit 改**；`synchronize` 永久 false |
 | ✓ | 验收面 | examples/demo.sh | 新行为要有断言；跨库操作加计数审计（对照 `db stats --json`） |
 
+**受保护的维护数据是第 5、6 触点的唯一例外**：标记工作区自身身份、且复制到别处会让副本冒充可写权威的表（现有 `workspace_identity`，#289 C1），**故意不进** `db export dataTables` 与 `MIRROR_TABLES`——先例是 `db export` 本就剥离 `meta.backend_binding`。这类表仍须过其余触点（两端 DDL、schema-parity、ORM 实体、stats）。新增此类表前先在合同文档写明理由，不得把它当作漏登记的借口。见 [原生身份与维护合同](reviews/archive-sdk/289-identity-maintenance-contract.md)。
+
 ## 二、幂等判重决策树
 
 ```

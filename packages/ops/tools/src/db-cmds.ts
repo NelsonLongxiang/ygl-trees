@@ -1145,11 +1145,15 @@ export function replayDumpInto(sql: string, db: DB): void {
     }
     const row = DUMP_INSERT.exec(statement);
     if (!row || !declaredTables.has(row[1])) throw new Error("unsupported dump statement");
+    if (row[1] === "workspace_identity") throw new Error("dump cannot carry workspace identity rows");
     const columns = row[2].split(",");
     const values = dumpValues(row[3]);
     if (columns.length !== values.length) throw new Error("invalid dump row width");
     db.run(`INSERT OR REPLACE INTO "${row[1]}" (${columns.map(c => `"${c}"`).join(",")}) VALUES (${values.map(() => "?").join(",")})`, values);
   }
+  // v19 and earlier dumps predate workspace_identity. All other required tables keep the existing check.
+  expectedTables.delete("workspace_identity");
+  declaredTables.delete("workspace_identity");
   if (!ended || sql.slice(start).trim() || declaredTables.size !== expectedTables.size) {
     throw new Error("incomplete dump");
   }

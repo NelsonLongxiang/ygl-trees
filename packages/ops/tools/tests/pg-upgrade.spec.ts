@@ -40,7 +40,7 @@ describe("#176 W5b PG upgrade track", () => {
       expect(versions, `missing PG step for v${v}`).toContain(v);
     }
     expect(versions.every((v) => v > PG_BASELINE_VERSION && v <= SCHEMA_VERSION)).toBe(true);
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(20);
   });
 
   it("v14 to v15 applies only the two additive grant columns and records version 15", async () => {

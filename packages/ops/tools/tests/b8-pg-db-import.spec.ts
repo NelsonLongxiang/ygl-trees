@@ -132,6 +132,11 @@ Client.prototype.query = function (sql, ...args) {
     expect(q.rc, q.text).toBe(0);
     expect(cli(["tree", "new", "t-s2"]).rc).toBe(0);
     expect(cli(["node", "add", "root", "--cost", "1"]).rc).toBe(0);
+    const Database = require("better-sqlite3");
+    const sqlite = new Database(join(home, "ygl-trees.db"));
+    try {
+      sqlite.prepare("INSERT INTO command_receipts(workspace_id,database_incarnation,backend,project_id,namespace,operation,request_key,intent_schema_id,intent_sha256,canonical_intent,result_json,committed_at,contract_id,receipt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run("legacy-workspace","legacy-incarnation","sqlite","historical-project","fixture","artifact.append-derived/v1","key","intent","hash","{}","{}","old","contract","receipt-289");
+    } finally { sqlite.close(); }
     const dumpSq = join(dir, "sqlite.sql");
     expect(cli(["db", "export", dumpSq]).rc).toBe(0);
     // Import that dump into the empty PG database (W2-S2 itself).
@@ -147,6 +152,14 @@ Client.prototype.query = function (sql, ...args) {
     expect(re.rc, re.text).toBe(0);
     const a = replayTableRows(dumpSq);
     const b = replayTableRows(dumpPg);
+    expect(a.command_receipts).toHaveLength(1);
+    expect(b.command_receipts).toEqual(a.command_receipts);
+    expect(a.workspace_identity).toEqual([]);
+    expect(b.workspace_identity).toEqual([]);
+    const reader = new Client({ connectionString: target });
+    await reader.connect();
+    try { expect((await reader.query("SELECT * FROM workspace_identity")).rows).toEqual([]); }
+    finally { await reader.end(); }
     for (const t of Object.keys(a)) {
       if (t === "schema_migrations") continue;
       const key = (row: any) => JSON.stringify(row);

@@ -115,6 +115,7 @@ ygl-trees db sync pg <url> [--tables a,b] [--json]
 - **索引收敛**：最后重跑一遍 `MIGRATE_INDEXES`（全是 `IF NOT EXISTS`），所以只加索引、不升版本的变更（如 W5a 的 `idx_events_kind_entity`）也能到达已迁移的库；`doctor` 的 `pg_indexes` 项会点名缺失索引。
 - **原子性**：全程一个事务，加 `pg_advisory_xact_lock` 锁，任一步失败整体回滚；重跑幂等（`duplicate: true`）。目标库的 `backend_binding` 若属于别的目标则拒绝。错误信息只含标识符，不回显驱动消息与凭证。
 - **回放验收**：`b8-pg-upgrade.spec.ts`（G7 真 PG）从冻结的 0.119.0 基线 `fixtures/pg-baseline-v12.sql` 升级到当前版本，目录结构（列/约束/索引）必须与全新 `db migrate pg` 逐项相同。
+- **v20 只建结构（#289 C1）**：`workspace_identity` 是 SQLite 原生工作区身份，PG 侧建表只为与 SQLite 共用同一份 schema 并过 `schema-parity`；PG **不写**身份行、不启任何写能力，该表不在 `MIRROR_TABLES` 也不在 `MIGRATE_TABLES`，`db stats` 在 PG 上恒为 0。SQLite 侧的登记、默认关闭与导出/恢复处置见 [原生身份与维护合同](reviews/archive-sdk/289-identity-maintenance-contract.md)。
 
 **PG 只读绑定入口（#176）**：`db migrate pg` 只搬迁表结构与数据，不写 `meta.backend_binding`。纯只读面（或只读验证夹具）无需先跑一次业务写命令，可显式运行 `ygl-trees db bind-pg [--read-only] [--json]`（目标取自 `YGL_DB_URL`，不收位置参数，不要求 `YGL_SESSION`）：在单事务内先校验 `schema_migrations` 版本与生成列 `kb_notes.ngram_tsv`，目标库尚无 `meta.backend_binding` 时插入一条 `mode:pg + url_hash`（不写 `events`/`config`/业务表），已有则校验 hash 一致（不一致即 `rc=1` 拒收且不落本地文件）；事务提交后原子写入 `pg-binding.json`。非 PG 模式、位置参数、未知参数或同 `YGL_HOME` 存在 SQLite 库均在连库前 `rc=2` 拒收。
 
