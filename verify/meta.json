@@ -180,7 +180,7 @@
     },
     {
       "path": "scripts/pack-check.sh",
-      "sha256": "1c76fe867862abb2e3c1ed53331d57fecc10ec0b14635c67f6d8eeb37a678bb2",
+      "sha256": "b3d7019a75e7e76ac37a957bf9a3532153b690cb5a4cd7b64b31bed184a65c4f",
       "role": "release"
     },
     {
@@ -232,6 +232,11 @@
       "path": "scripts/schema-parity.mjs",
       "sha256": "d582f6e95e9dd2b256261a7a0b098ac754bdf7efc832dca2940b49361b4fff3d",
       "role": "gate"
+    },
+    {
+      "path": "scripts/sdk-schemas.mjs",
+      "sha256": "a6c26e5c55e0838b6f4823dbba62707f302cd912124bd25352757ada4c6564a7",
+      "role": "build"
     },
     {
       "path": "scripts/skills-audit.mjs",
@@ -2259,6 +2264,22 @@
       "reason": "#96 G8: skip preflight when the internal release registry is unconfirmed",
       "actor": "8ef12279",
       "at": "2026-12-17T21:08:11.326Z"
+    },
+    {
+      "path": "scripts/pack-check.sh",
+      "old_sha256": "1c76fe867862abb2e3c1ed53331d57fecc10ec0b14635c67f6d8eeb37a678bb2",
+      "new_sha256": "b3d7019a75e7e76ac37a957bf9a3532153b690cb5a4cd7b64b31bed184a65c4f",
+      "reason": "#289 slice A: consumer-side probe resolves ygl-trees/sdk and its schema files through the installed exports map",
+      "actor": "612d91ad",
+      "at": "2026-12-18T03:10:09.188Z"
+    },
+    {
+      "path": "scripts/sdk-schemas.mjs",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "new_sha256": "a6c26e5c55e0838b6f4823dbba62707f302cd912124bd25352757ada4c6564a7",
+      "reason": "initial registration (--add; #37 item 1 anchor)",
+      "actor": "612d91ad",
+      "at": "2026-12-18T03:10:27.871Z"
     }
   ],
   "kind": "engine",

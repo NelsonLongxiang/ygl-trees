@@ -1,0 +1,16 @@
+{
+  "id": "8e7849020f",
+  "project_id": "e56ff88ee1",
+  "url": "https://example.invalid/s1",
+  "title": "Source One",
+  "url_hash": "35bf0e5aa959cbbfd635ee5e355e255554ad4a27",
+  "content_hash": "9008bb9d0911d2d5b12160d56c39f5f6b6d5943b",
+  "abstract": "abstract text",
+  "content": "",
+  "engine": "",
+  "relevance": 4,
+  "confidence": "A",
+  "tags": "a,b",
+  "created": "2026-12-18T02:58:51.197Z",
+  "retrieved_at": "2026-12-18T02:58:51.197Z"
+}

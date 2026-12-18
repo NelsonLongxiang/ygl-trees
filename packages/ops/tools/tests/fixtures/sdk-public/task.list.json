@@ -1,0 +1,13 @@
+[
+  {
+    "id": "4685d37e5f",
+    "title": "A task",
+    "status": "todo",
+    "owner": "alice",
+    "status_at": "2026-12-18T02:59:04.674Z",
+    "status_at_source": "status_at",
+    "done_at": "",
+    "cancel_reason": "",
+    "created": "2026-12-18T02:59:04.675Z"
+  }
+]

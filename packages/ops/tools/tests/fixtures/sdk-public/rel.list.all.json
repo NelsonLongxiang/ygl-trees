@@ -1,0 +1,9 @@
+[
+  {
+    "src": "claim:733750daca",
+    "dst": "claim:f3d675ae83",
+    "rel": "superseded-by",
+    "src_display": "Old claim",
+    "dst_display": "New claim"
+  }
+]
