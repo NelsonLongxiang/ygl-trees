@@ -230,6 +230,24 @@ describe("#96 G4 commit-claims", () => {
         expect(g4()).toMatchObject({ rc: 0, misses: [] });
         expect(g4().exempted).toEqual([expect.objectContaining({ path: "scripts/gen.mjs", via: "reference-only" })]);
 
+        // Positive: every complement the comment promises is reachable — including the ones where the predicate
+        // already consumed the preposition (identical to / same as), which the round-4 note found unreachable.
+        for (const tail of ["is identical to master", "is same as master", "byte-identical to master", "diff 0 行 vs base", "diff 0 行 in this commit"]) {
+          commit(`chore: tail ${tail}\n\nfix: scripts/gen.mjs ${tail}\n- docs/a.md: note`, "docs/a.md");
+          expect(g4(), tail).toMatchObject({ rc: 0, misses: [] });
+          expect(g4().exempted, tail).toEqual([expect.objectContaining({ path: "scripts/gen.mjs", via: "reference-only" })]);
+        }
+        // Positive: a clause boundary that introduces a NEW subject ends the statement; what follows is not its tail.
+        // This is the real 84b63871 / b33f2192 shape (semicolon, then a flattened newline and a path subject).
+        commit("docs(g11): resubmit\n\n守则实测: ratchet-baseline.json / docs/plan.md / README.md / verify/meta.json 与 master diff 0 行；\ndocs/a.md: 收口。 (#415)", "docs/a.md");
+        expect(g4()).toMatchObject({ rc: 0, misses: [] });
+        // The whole same-subject chain is exempt (the real commit exempts all three); the new subject after the
+        // boundary (docs/a.md) is a real change, so it is clean rather than exempt.
+        // Only slash-bearing members are ever judged: root filenames without '/' (ratchet-baseline.json, README.md)
+        // are not extracted at all (header exemption ④), so they never appear as exempted.
+        expect(g4().exempted.map((x: any) => x.path).sort()).toEqual(["docs/plan.md", "verify/meta.json"]);
+        expect(g4().exempted.every((x: any) => x.via === "reference-only")).toBe(true);
+
         // Negative: the same filename in a real change claim (no exempting wording).
         commit("fix: harden scripts/gen.mjs arg validation\n\n- docs/a.md: note only", "docs/a.md");
         expect(g4().misses).toEqual([expect.objectContaining({ path: "scripts/gen.mjs" })]);
@@ -264,6 +282,26 @@ describe("#96 G4 commit-claims", () => {
       ["parenthesized aside", "fix: src/leaked.ts byte-identical (the null guard aside)", "src/leaked.ts"],
       ["Chinese comma 只改", "fix: src/leaked.ts 与 master 一致，只改了空值判断", "src/leaked.ts"],
       ["Chinese 但 no comma", "fix: src/leaked.ts 与 master 一致但空值判断重写", "src/leaked.ts"],
+      // #534 round-5 review: a clause boundary only separates subjects. The same exception wording moved
+      // behind 。/；/a newline/a blank line (or a literal backslash-n left by squash tooling) is still this
+      // subject's continuation and must not exempt it.
+      ["Chinese period 只改", "fix: src/leaked.ts 与 master 一致。只改了空值判断", "src/leaked.ts"],
+      ["Chinese semicolon 但", "fix: src/leaked.ts 与 master 一致；但空值判断重写", "src/leaked.ts"],
+      ["exception in the next paragraph", "fix: src/leaked.ts byte-identical\n\nexcept the null guard", "src/leaked.ts"],
+      ["但 in the next paragraph", "fix: src/leaked.ts 与 master 一致\n\n但空值判断重写", "src/leaked.ts"],
+      ["next-paragraph exception followed by a list item", "fix: src/leaked.ts byte-identical\n\nexcept the null guard\n\n- docs/a.md: note", "src/leaked.ts"],
+      ["newline 只改", "fix: src/leaked.ts 与 master 一致\n只改了空值判断", "src/leaked.ts"],
+      ["literal backslash-n 只改", "fix: src/leaked.ts 与 master 一致。\n只改了空值判断", "src/leaked.ts"],
+      ["English period excluding", "fix: src/leaked.ts byte-identical. excluding the guard", "src/leaked.ts"],
+      ["semicolon then a complement and a real change", "fix: src/leaked.ts is byte-identical; as before, but the guard was rewritten", "src/leaked.ts"],
+      // Guards for the reachable tail whitelist: a whitelisted complement never covers an exception that follows.
+      ["identical to + exception", "fix: src/leaked.ts is identical to master except the null guard", "src/leaked.ts"],
+      ["same as + 但", "fix: src/leaked.ts is same as master but the guard changed", "src/leaked.ts"],
+      ["as before + except", "fix: src/leaked.ts byte-identical as before except the guard", "src/leaked.ts"],
+      ["vs master + rewritten", "fix: src/leaked.ts vs master was rewritten", "src/leaked.ts"],
+      // Same flattened shape as the real 84b63871, but the sentence after the boundary is an exception with a path:
+      // it opens with 但 (not a subject), so the no-change clause must not exempt docs/plan.md.
+      ["flattened ; then 但 + path", "守则实测: ratchet-baseline.json / docs/plan.md 与 master diff 0 行；\n但 docs/plan.md 的验收口径重写", "docs/plan.md"],
     ])("reference-only is bound to its object: %s", (_name, msg, path, alsoChanged) => {
       // The one path the message claims without changing must be red, even though the same sentence
       // says something exempting about a different file.

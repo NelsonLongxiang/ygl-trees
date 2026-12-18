@@ -140,7 +140,8 @@ function carriedByAncestorPr(norm, msg, ancestorPrChanged) {
   return null;
 }
 
-/** token 在说明里的每一次出现所在的「段」：以空行分隔，句子可能在段内折行。 */
+/** token 在说明里的每一次出现所在的「段」：以空行分隔，句子可能在段内折行。
+ *  返回 [段, 其后的各个段]；后续段用于判断无改动声明之后是否还跟着同一主语的补充。 */
 function paragraphsOf(msg, tok) {
   const out = [];
   let from = 0;
@@ -152,7 +153,8 @@ function paragraphsOf(msg, tok) {
     let pEnd = msg.indexOf("\n\n", at);
     if (pEnd < 0) pEnd = msg.length;
     const para = msg.slice(pStart, pEnd);
-    if (out[out.length - 1] !== para) out.push(para);
+    const rest = pEnd < msg.length ? msg.slice(pEnd).split(/\n\n+/).filter((x) => x.length > 0) : [];
+    if (!out.some((x) => x[0] === para)) out.push([para, ...rest]);
     from = at + tok.length;
   }
   return out;
@@ -162,28 +164,65 @@ function paragraphsOf(msg, tok) {
 const LINE_ANCHOR_END_RE = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
 const cleanPath = (s) => String(s || "").replace(/^[.\/]+|[.,;:)\"'\]]+$/g, "").replace(/\s+\(#\d+\).*$/, "").replace(/\/+$/, "");
 
-function referencedOnlyPaths(para) {
+function referencedOnlyPaths(para, followingParagraphs = []) {
   const named = new Set();
   const flat = para.replace(/[ \t]+/g, " ");
   const add = (s) => { const c = cleanPath(s); if (c) named.add(c); };
   // ① 明确的无改动声明：只豁免语法上紧挨措辞的主语路径（单个路径，或以 " / " 连接的同主语列表，如
   // 「ratchet-baseline.json / docs/plan.md / verify/meta.json 与 master diff 0 行」），绝不跨逗号、and、
-  // 括号或中间词连带豁免同句里的其他路径。谓语之后到分句结束（分号/中文句号/换行/右括号；英文句点和逗号不断句，保守偏红）之间，
-  // 只允许空或白名单补语；出现别的词（aside / excluding / besides / 但 / 只改…）即视为确有改动，不豁免。
+  // 括号或中间词连带豁免同句里的其他路径。
+  // 谓语之后的检查范围是「同一主语的全部后续」而不只是第一个分句：从谓语起逐句往后看（以 ; ； 。 或换行分句，
+  // 空行之后的段落也接续看），每一片都必须是空或白名单补语，直到出现**新主语**（以路径形 token 开头的分句或列表项）
+  // 或右括号闭合为止——新主语另起一条陈述，前一条无改动声明成立。
+  // 分句边界只用来区分主语：把例外、转折、只改等话挪到 。/；/换行/下一段之后，仍是同一主语的补充，照样不豁免。
+  // 英文句点和逗号不断句（保守偏红）。出现白名单以外的任何词即视为确有改动，不豁免。
   // 单独的 untouched / unchanged 不算证据（易与 "cite untouched path:99" 混淆），只认带明确量词/等同词的谓语。
   const NO_CHANGE_TOKEN = String.raw`(?:\x60[^\x60]+\x60|<?[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)*>?)`;
   const NO_CHANGE_SUBJECT = String.raw`(${NO_CHANGE_TOKEN}(?:\s+\/\s+${NO_CHANGE_TOKEN})*)`;
   const NO_CHANGE_PREDICATE = String.raw`(?::\s*(?:diff\s+0\s*行|\b0\s+lines?\b|\bbyte-identical\b|没有改动|无改动)|\s+(?:(?:is|are|stays?|remains?)\s+)?(?:(?:(?:与|和|vs\.?)\s+[^\s,，;；()（）]+\s+)?diff\s+0\s*行|(?:与|和)\s+[^\s,，;；()（）]+\s+(?:完全)?(?:一致|相同)|\b(?:byte-identical|identical\s+to|same\s+as|0\s+lines?)\b|没有改动|无改动))`;
   const NO_CHANGE_RE = new RegExp(NO_CHANGE_SUBJECT + NO_CHANGE_PREDICATE, "gi");
-  // 谓语后的补语白名单（同一分句内看；英文句点不断句，宁可误报红）：空、to/with/vs/against master|base|head|this commit、in this commit/pass、as before；
+  // 谓语后的补语白名单：空；可选介词（to / with / vs / against）加可选基准（master|base|head|this commit）——
+  // 介词或基准任一被谓语先吃掉时（identical to / same as / diff 0 行 vs …）剩下的那一半也认；in this commit/pass；as before。
+  // 谓语本身吃掉 to / as 的，补语不得再重复介词（「identical to to master」不是白名单，见 DOUBLED_PREP_RE）。
   // 其余一律按「确有改动」处理（宁可红，不漏判）。
-  const ALLOWED_TAIL_RE = /^(?:\s*(?:to|with|vs\.?|against)\s+(?:master|base|head|this\s+commit)|\s*in\s+this\s+(?:commit|pass)|\s*as\s+before)?\s*$/i;
-  const CLAUSE_BOUNDARY_RE = /[;；。\n)]/;
+  const ALLOWED_TAIL_RE = /^(?:\s*(?:(?:to|with|vs\.?|against)\s*)?(?:master|base|head|this\s+commit)?\s*|\s*in\s+this\s+(?:commit|pass)\s*|\s*as\s+before\s*)$/i;
+  // 介词重复（identical to to master / same as as before）不是任何真实补语形态，显式拒绝，不给白名单留含糊。
+  const DOUBLED_PREP_RE = /\b(to|with|vs\.?|against|as)\s+\1\b/i;
+  const tailAllowed = (piece) => !DOUBLED_PREP_RE.test(piece) && ALLOWED_TAIL_RE.test(piece);
+  const SENTENCE_END_RE = /[;；。]/;
+  // 新主语：以路径形 token 开头（含 / 的路径，或带扩展名的根文件名），可带列表符号。裸词（with / except / 但 / 只改了 …）不是主语。
+  const PATH_SHAPED = String.raw`(?:\x60[^\x60]*[\/.][^\x60]*\x60|<?[A-Za-z0-9_.\-]*(?:\/[A-Za-z0-9_.\-]+)+>?|<?[A-Za-z0-9_.\-]+\.[A-Za-z0-9]+>?)`;
+  const NEW_SUBJECT_RE = new RegExp(String.raw`^\s*(?:[-*•]|\d+[.)])?\s*(?:${PATH_SHAPED})(?:\s*[:：,]|\s|$)`);
+  /** 把谓语之后的文本（含空行后的后续段落）切成句片段；右括号闭合即止，其后不属于这条声明。 */
+  const piecesAfter = (rest, nextParas) => {
+    const close = rest.indexOf(")");
+    const scope = close >= 0 ? rest.slice(0, close) : rest;
+    // 分句界：句末标点、真实换行，以及**字面 \n**（squash 工具会把提交说明压成单行并留下字面的反斜杠 n，如 #415）。
+    // 三者同等对待：之后的句子另起，可能是新主语（到此为止），也可能是同一主语的补充（须过白名单）。
+    const split = (t) => t.replace(/\\n/g, "\n").split(/(?<=[;；。])|\n/).map((x) => x.replace(/^[;；。\s]+/, "").replace(/\s+$/, "")).filter((x) => x.length > 0);
+    const out = split(scope);
+    if (close < 0) {
+      for (const np of nextParas) {
+        const t = np.replace(/[\t]+/g, " ").trim();
+        if (!t) continue;
+        const c2 = t.indexOf(")");
+        out.push(...split(c2 >= 0 ? t.slice(0, c2) : t));
+        if (c2 >= 0) break;
+      }
+    }
+    return out;
+  };
   for (const m of flat.matchAll(NO_CHANGE_RE)) {
     const rest = flat.slice(m.index + m[0].length);
-    const boundary = rest.search(CLAUSE_BOUNDARY_RE);
-    const tail = boundary >= 0 ? rest.slice(0, boundary) : rest;
-    if (!ALLOWED_TAIL_RE.test(tail)) continue;
+    const nextParas = followingParagraphs;
+    let tailOk = true;
+    for (const piece of piecesAfter(rest, nextParas)) {
+      // 新主语另起一条陈述：到此为止，前面这条无改动声明成立。
+      if (NEW_SUBJECT_RE.test(piece)) break;
+      // 同一主语的补充：必须本身是空或白名单补语。
+      if (!tailAllowed(piece)) { tailOk = false; break; }
+    }
+    if (!tailOk) continue;
     const parts = m[1].split(/\s+\/\s+/).map((part) => part.replace(/^`|`$/g, ""));
     // 斜杠并列链的每一节都必须是路径形：含 / 的仓内路径，或带扩展名的根文件名（如 ratchet-baseline.json）。
     // 混入 prose 词（rewritten 等）就不构成同一主语链，整链不豁免，不能让链首/链中路径借它过关。
@@ -207,7 +246,7 @@ function referencedOnlyPaths(para) {
 
 /**
  * 这一段话是不是在「声称本提交改了该路径」？只有当豁免措辞直接指向**这个路径**时才算不算声明：
- *   ① 明确说它无改动（diff 0 行 / byte-identical / untouched / unchanged / no … changes）；
+ *   ① 明确说它无改动（diff 0 行 / byte-identical / no … changes）——且这句话之后没有跟着同一主语的例外、转折或「只改…」；
  *   ② 只把它当工具或依据提及（regenerated via X / X already blocks / pinned by X）；
  *   ③ 只为它补记校验值（refresh … sha256 for X）。
  * 同一段里对别的对象说这些话，不连带豁免本路径。同一 token 多次出现时每次都判，有一次是改动声明就算声明。
@@ -219,8 +258,8 @@ function claimAssertsChange(tok, msg) {
   // 所以不带反引号的 path:99 同样受守卫（既有红形态，不许弱化）。
   if (LINE_ANCHOR_END_RE.test(tok.trim().replace(/[.,;:)"'\]]+$/, ""))) return true;
   tok = cleanPath(tok);
-  for (const para of paragraphsOf(msg, tok)) {
-    if (!referencedOnlyPaths(para).has(tok)) return true;
+  for (const [para, ...followingParagraphs] of paragraphsOf(msg, tok)) {
+    if (!referencedOnlyPaths(para, followingParagraphs).has(tok)) return true;
   }
   return false;
 }

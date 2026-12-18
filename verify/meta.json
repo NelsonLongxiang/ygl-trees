@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/commit-claims.mjs",
-      "sha256": "6f496957284d34c0bc6bcb3c4e98eff5ed46e403c6d1e4c8596ba89bf2d899ce",
+      "sha256": "b226d77ecbe3ecf684f08f5c630cb2001a58ea8b6ae8a0a3a1eea8f85a9e38f1",
       "role": "gate"
     },
     {
@@ -2344,6 +2344,14 @@
       "reason": "#534 round 4: replace exception blacklist with allowed-tail whitelist; no-change channel binds only its adjacent subject",
       "actor": "3bfee4b9",
       "at": "2026-12-18T09:17:46.711Z"
+    },
+    {
+      "path": "scripts/commit-claims.mjs",
+      "old_sha256": "6f496957284d34c0bc6bcb3c4e98eff5ed46e403c6d1e4c8596ba89bf2d899ce",
+      "new_sha256": "b226d77ecbe3ecf684f08f5c630cb2001a58ea8b6ae8a0a3a1eea8f85a9e38f1",
+      "reason": "#534 round 5: a clause boundary only separates subjects; the same subject's continuation after a boundary, a newline, a blank line or a literal backslash-n must pass the tail whitelist; tail complements are reachable",
+      "actor": "3bfee4b9",
+      "at": "2026-12-18T13:27:26.874Z"
     }
   ],
   "kind": "engine",
