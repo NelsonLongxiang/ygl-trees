@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DataSource } from "typeorm";
+import type { DataSource } from "typeorm";
 import { DB } from "../../../core/database/src/db";
-import { CORE_ENTITIES } from "../../../core/database/src/entities";
-import { RESEARCH_ENTITIES } from "../../../research/pipeline/src/entities";
 import { artifactAdd } from "../../../research/pipeline/src/writes";
 import { artifactStateToken, canonicalIntent, intentDigest, parseAppendDerivedRequest } from "../../../research/pipeline/src/canonical-intent";
 import { readOutputState, readParentState } from "../../../research/pipeline/src/artifact-state";
-import { appendDerived, lookupReceipt } from "../../../research/pipeline/src/transaction-receipt";
+import { openReceiptFixture, closeReceiptFixture, fixtureReceiptService } from "../../../research/pipeline/tests/managed-receipt-fixture";
 import { APPEND_DERIVED_ACTIONS, outputExpectedSchema, parentExpectedSchema, type AppendDerivedRequest, type ReceiptShowRequest } from "../src/sdk/append-derived-contract";
 
 const [publish, receipt] = APPEND_DERIVED_ACTIONS;
@@ -186,9 +184,10 @@ describe("#289 D1 native read projections and live schema fixtures", () => {
       const db = new DB(file, { lock: false });
       try {
         for (const id of ["p1", "p2"]) db.run("INSERT INTO projects(id,name,question,inclusion,exclusion,status,created,updated) VALUES(?,?, '', '', '', 'active','2026-01-01','2026-01-01')", [id, id]);
+        db.run("UPDATE workspace_identity SET workspace_id=?,database_incarnation=?,write_capability='enabled' WHERE id='default'", [TARGET.workspace_id, TARGET.database_incarnation]);
       } finally { db.close(); }
-      ds = new DataSource({ type: "better-sqlite3", database: file, synchronize: false, entities: [...RESEARCH_ENTITIES, ...CORE_ENTITIES] });
-      await ds.initialize();
+      ds = await openReceiptFixture(file);
+      const service = fixtureReceiptService(ds, { current: async connection => ({ ...TARGET, connectionEpoch: connection.epoch, principal: "fixture", namespace: "fixture", projectId: "p1", maintenanceEpoch: "1", authorizationEpoch: "1", actions: ["append_derived", "read_receipt"] }) })!;
       await artifactAdd(ds, "p1", "task", "parent title", "parent body", "markdown", '{"status":"todo"}');
       await artifactAdd(ds, "p2", "note", request.output.title, "other project");
       const [row] = await ds.query("SELECT * FROM artifacts WHERE project_id='p1' AND kind='task'");
@@ -203,16 +202,16 @@ describe("#289 D1 native read projections and live schema fixtures", () => {
       expect(absent).toEqual({ state: "absent" }); expect(accepts(outputExpectedSchema, absent)).toBe(true);
       expect(await counts()).toEqual(before);
       const req = { ...request, parent: { ...request.parent, id: row.id }, parent_expected: token!, output_expected: absent };
-      const first = await appendDerived(ds, req, TARGET);
+      const first = await service.appendDerived(req);
       expect(accepts(publish.response, first)).toBe(true);
       const head = await readOutputState(ds.manager, "p1", "note", request.output.title);
       expect(head).toEqual({ state: "present", head_id: first.artifact.id, version: "1", content_sha256: first.artifact.content_sha256 });
       expect(accepts(outputExpectedSchema, head)).toBe(true);
       const committed = await counts(); expect(committed).toEqual(before.map((n, i) => n + [1, 1, 1, 3][i]));
-      const replay = await appendDerived(ds, req, TARGET);
+      const replay = await service.appendDerived(req);
       expect(accepts(publish.response, replay)).toBe(true); expect(replay.replayed).toBe(true);
       const match: ReceiptShowRequest = { mode: "match", expected_request: req };
-      const read = async (input: ReceiptShowRequest) => lookupReceipt(ds!, input, TARGET, async p => p === "p1");
+      const read = async (input: ReceiptShowRequest) => service.lookupReceipt(input);
       const historical = await read(match);
       expect(accepts(receipt.response, historical)).toBe(true);
       expect(historical).toMatchObject({ status: "matched", result: { receipt_id: first.receipt_id, artifact: first.artifact, relation: first.relation } });
@@ -226,14 +225,14 @@ describe("#289 D1 native read projections and live schema fixtures", () => {
       await ds.query("UPDATE artifacts SET meta=? WHERE id=?", ['{"status":"doing"}', row.id]);
       const changed = await readParentState(ds.manager, "p1", row.id);
       expect(changed?.content_sha256).not.toBe(token?.content_sha256);
-      await expect(appendDerived(ds, { ...req, request_key: "fixture:stale", output_expected: head }, TARGET)).rejects.toMatchObject({ code: "conflict" });
-      const second = await appendDerived(ds, { ...req, request_key: "fixture:2", parent_expected: changed, output_expected: head }, TARGET);
+      await expect(service.appendDerived({ ...req, request_key: "fixture:stale", output_expected: head })).rejects.toMatchObject({ code: "conflict" });
+      const second = await service.appendDerived({ ...req, request_key: "fixture:2", parent_expected: changed, output_expected: head });
       expect(second.artifact.version).toBe(2);
       expect(await readOutputState(ds.manager, "p1", "note", request.output.title)).toMatchObject({ head_id: second.artifact.id, version: "2", content_sha256: second.artifact.content_sha256 });
       await ds.query("INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,meta) VALUES(?,?,?,?,?,?,?,?,?)", ["duplicate-head", "p1", "note", request.output.title, "markdown", "other", 2, row.created, ""]);
       await expect(readOutputState(ds.manager, "p1", "note", request.output.title)).rejects.toMatchObject({ code: "conflict" });
     } finally {
-      try { if (ds?.isInitialized) await ds.destroy(); }
+      try { if (ds) await closeReceiptFixture(ds); }
       finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
     }
   });

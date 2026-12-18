@@ -5,11 +5,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DataSource } from "typeorm";
+import type { DataSource } from "typeorm";
 import { DB } from "../../../core/database/src/db";
-import { CORE_ENTITIES } from "../../../core/database/src/entities";
 import { onEvent, type YglEvent } from "../../../core/text/src/eventbus";
-import { RESEARCH_ENTITIES } from "../src/entities";
 import { artifactAdd } from "../src/writes";
 import {
   APPEND_DERIVED_CONTRACT,
@@ -23,12 +21,14 @@ import {
   type AppendDerivedRequest,
   type ReceiptKeyTuple,
 } from "../src/canonical-intent";
-import { type TransactionAuthority } from "../src/transaction-receipt";
+import type { ReceiptMaintenanceProvider, ReceiptRegistration, ManagedReceiptService } from "../src/transaction-receipt";
+import { openReceiptFixture as openDs, closeReceiptFixture, fixtureReceiptService } from "./managed-receipt-fixture";
 import {
-  UNWIRED_TRANSACTION_AUTHORITY,
   classifyTransactionError,
-  executePublishEntry,
-  executeReceiptShowEntry,
+  executePublishEntry as publishManaged,
+  executeReceiptShowEntry as showManaged,
+  type PublishEntryOptions,
+  type ReceiptShowEntryOptions,
   readArtifactStateProjection,
   readNativeWorkspaceIdentity,
   readOutputSeriesHead,
@@ -36,6 +36,13 @@ import {
 } from "../src/transaction-service";
 
 const ROOT = resolve(__dirname, "../../../..");
+// A fixture's trusted maintenance registration is bound by the actual C3 owner.
+function executePublishEntry(ds: DataSource, { authority, ...opts }: PublishEntryOptions & { authority?: ReceiptMaintenanceProvider }) {
+  return publishManaged(fixtureReceiptService(ds, authority), opts);
+}
+function executeReceiptShowEntry(ds: DataSource, { authority, ...opts }: ReceiptShowEntryOptions & { authority?: ReceiptMaintenanceProvider }) {
+  return showManaged(fixtureReceiptService(ds, authority), opts);
+}
 
 interface FixtureCtx {
   ds: DataSource;
@@ -49,25 +56,12 @@ interface FixtureCtx {
     allowWrite?: boolean;
     allowRead?: boolean;
     allowedNamespace?: string;
-    allowedProjects?: string[];
+    projectId?: string;
     expectedEpoch?: number;
     currentEpoch?: () => number;
     onWriteCheck?: () => void;
-    onReadCheck?: () => void;
-  }) => TransactionAuthority;
-}
-
-async function openDs(file: string, busyTimeoutMs = 10_000): Promise<DataSource> {
-  const ds = new DataSource({
-    type: "better-sqlite3",
-    database: file,
-    synchronize: false,
-    entities: [...RESEARCH_ENTITIES, ...CORE_ENTITIES],
-  });
-  await ds.initialize();
-  await ds.query("PRAGMA journal_mode=WAL");
-  await ds.query(`PRAGMA busy_timeout=${busyTimeoutMs}`);
-  return ds;
+    custodian?: boolean;
+  }) => ReceiptMaintenanceProvider;
 }
 
 async function fixture(probe: (ctx: FixtureCtx) => Promise<void>): Promise<void> {
@@ -96,6 +90,8 @@ async function fixture(probe: (ctx: FixtureCtx) => Promise<void>): Promise<void>
     const identity = await readNativeWorkspaceIdentity(ds);
     if (!identity) throw new Error("expected C1/C2 v20 workspace_identity row");
     expect(identity.write_capability).toBe("disabled");
+    // Authorized synthetic maintenance setup. Ordinary workspaces stay disabled.
+    await ds.query("UPDATE workspace_identity SET write_capability='enabled' WHERE id='default'");
     await artifactAdd(ds, "p1", "task", "parent task", "task body", "markdown", '{"status":"todo"}');
     const parentRows = await ds.query("SELECT id FROM artifacts WHERE project_id='p1' AND kind='task'") as Array<{ id: string }>;
     const parentId = parentRows[0].id;
@@ -135,33 +131,21 @@ async function fixture(probe: (ctx: FixtureCtx) => Promise<void>): Promise<void>
       const allowWrite = opts.allowWrite ?? true;
       const allowRead = opts.allowRead ?? true;
       const allowedNamespace = opts.allowedNamespace ?? "research-task";
-      const allowedProjects = opts.allowedProjects ?? ["p1", "p2", "p3"];
+      const projectId = opts.projectId ?? "p1";
       const expectedEpoch = opts.expectedEpoch ?? 1;
       const currentEpoch = opts.currentEpoch ?? (() => 1);
-      return {
-        async verifyWriteAccess(_mgr, req) {
-          opts.onWriteCheck?.();
-          if (!allowWrite) return { ok: false, reason: "write authority revoked or disabled" };
-          if (currentEpoch() !== expectedEpoch) return { ok: false, reason: "owner epoch stale" };
-          if (req.workspace_id !== identity.workspace_id || req.database_incarnation !== identity.database_incarnation) {
-            return { ok: false, reason: "workspace identity or incarnation mismatch" };
-          }
-          if (req.namespace !== allowedNamespace) return { ok: false, reason: "namespace not authorized for publish" };
-          if (!allowedProjects.includes(req.project_id)) return { ok: false, reason: "project not authorized for publish" };
-          return { ok: true };
-        },
-        async verifyReceiptReadAccess(_ds, key) {
-          opts.onReadCheck?.();
-          if (!allowRead) return { ok: false, reason: "receipt read authority missing" };
-          if (currentEpoch() !== expectedEpoch) return { ok: false, reason: "owner epoch stale" };
-          if (key.workspace_id !== identity.workspace_id || key.database_incarnation !== identity.database_incarnation) {
-            return { ok: false, reason: "workspace identity or incarnation mismatch" };
-          }
-          if (key.namespace !== allowedNamespace) return { ok: false, reason: "namespace not authorized for receipt read" };
-          if (!allowedProjects.includes(key.project_id)) return { ok: false, reason: "project not authorized for receipt read" };
-          return { ok: true };
-        },
-      };
+      return { async current(connection, manager): Promise<ReceiptRegistration | undefined> {
+        expect(manager.queryRunner?.isTransactionActive).toBe(true);
+        opts.onWriteCheck?.();
+        if (currentEpoch() !== expectedEpoch) return undefined;
+        return {
+          workspace_id: identity.workspace_id, database_incarnation: identity.database_incarnation,
+          connectionEpoch: connection.epoch, principal: "d2-fixture", namespace: allowedNamespace, projectId,
+          maintenanceEpoch: "1", authorizationEpoch: String(expectedEpoch),
+          actions: [...(allowWrite ? ["append_derived" as const] : []), ...(allowRead ? ["read_receipt" as const] : [])],
+          custodian: opts.custodian,
+        };
+      } };
     };
 
     await probe({
@@ -175,7 +159,7 @@ async function fixture(probe: (ctx: FixtureCtx) => Promise<void>): Promise<void>
       makeAuthority,
     });
   } finally {
-    try { if (ds?.isInitialized) await ds.destroy(); }
+    try { if (ds) await closeReceiptFixture(ds); }
     finally {
       try { other?.close(); }
       finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
@@ -407,7 +391,7 @@ describe("#289 D2: V10 fault injection at every transaction write point & reopen
         relation: committed.payload!.relation,
       };
       const committedCounts = countsOf(other);
-      await ds.destroy();
+      await closeReceiptFixture(ds);
       other.closeStrict();
 
       const reopened = await openDs(file);
@@ -440,7 +424,7 @@ describe("#289 D2: V10 fault injection at every transaction write point & reopen
         try { expect(countsOf(checkDb)).toEqual(committedCounts); }
         finally { checkDb.closeStrict(); }
       } finally {
-        await reopened.destroy();
+        await closeReceiptFixture(reopened);
       }
     }));
 });
@@ -514,13 +498,12 @@ describe("#289 D2: V07 receipt lookup modes, cleanup failure & no auto-retry", (
       const inFlightGate = new Promise<void>((r) => { releaseWrite = r; });
       let entered!: () => void;
       const enteredP = new Promise<void>((r) => { entered = r; });
-      const gatedAuth: TransactionAuthority = {
-        async verifyWriteAccess(mgr, r) {
+      const gatedAuth: ReceiptMaintenanceProvider = {
+        async current(connection, manager) {
           entered();
           await inFlightGate;
-          return baseAuth.verifyWriteAccess(mgr, r);
+          return baseAuth.current(connection, manager);
         },
-        verifyReceiptReadAccess: (d, k) => baseAuth.verifyReceiptReadAccess(d, k),
       };
 
       const reader = await openDs(file);
@@ -553,7 +536,8 @@ describe("#289 D2: V07 receipt lookup modes, cleanup failure & no auto-retry", (
           payload: { mode: "match", status: "matched", result: { receipt_id: committed.payload!.receipt_id } },
         });
       } finally {
-        await reader.destroy();
+        releaseWrite();
+        await closeReceiptFixture(reader);
       }
     }));
 
@@ -599,7 +583,7 @@ describe("#289 D2: V07 receipt lookup modes, cleanup failure & no auto-retry", (
         expect(winners[0].payload!.artifact.version).toBe(2);
         expect(losers[0]).toMatchObject({ exit_code: 1, commit_knowledge: "not_committed", error: { category: "version_conflict" } });
       } finally {
-        await second.destroy();
+        await closeReceiptFixture(second);
       }
     }));
 });
@@ -806,6 +790,15 @@ describe("#289 D2: V11 real SQLite busy-lock retry & PG unsupported", () => {
 });
 
 describe("#289 D2: C3/C4 authority seam (fail-closed default, epoch/revocation/scope, historical read)", () => {
+  it("rejects a structural service lookalike before invoking either method", async () => {
+    const appendDerived = vi.fn(), lookupReceipt = vi.fn();
+    const forged = { appendDerived, lookupReceipt } as unknown as ManagedReceiptService;
+    expect(await publishManaged(forged, { entry: "cli", request: {} })).toMatchObject({ ok: false, exit_code: 1, commit_knowledge: "unknown", error: { category: "unsupported" } });
+    expect(await showManaged(forged, { entry: "managed-plugin", request: {} })).toMatchObject({ ok: false, exit_code: 1, commit_knowledge: "unknown", error: { category: "unsupported" } });
+    expect(appendDerived).not.toHaveBeenCalled();
+    expect(lookupReceipt).not.toHaveBeenCalled();
+  });
+
   it("fails closed when authority is unwired, and enforces epoch, namespace, project, and historical custodian read independently", () =>
     fixture(async ({ ds, other, makeRequest, makeAuthority }) => {
       const before = countsOf(other);
@@ -816,7 +809,6 @@ describe("#289 D2: C3/C4 authority seam (fail-closed default, epoch/revocation/s
       expect(unwiredPub).toMatchObject({ ok: false, exit_code: 1, commit_knowledge: "unknown", error: { category: "unsupported" } });
       const unwiredRead = await executeReceiptShowEntry(ds, {
         entry: "cli",
-        authority: UNWIRED_TRANSACTION_AUTHORITY,
         request: { mode: "key_only", request: keyTupleOf(req) },
       });
       expect(unwiredRead).toMatchObject({ ok: false, exit_code: 1, commit_knowledge: "unknown", error: { category: "unsupported" } });
@@ -842,14 +834,15 @@ describe("#289 D2: C3/C4 authority seam (fail-closed default, epoch/revocation/s
       try {
         const staleRead = await executeReceiptShowEntry(ds, { entry: "cli", authority: epochAuth, request: { mode: "key_only", request: keyTupleOf(req) } });
         expect(staleRead).toMatchObject({ ok: false, exit_code: 1, error: { category: "unsupported" } });
-        expect(querySpy).not.toHaveBeenCalled();
+        // C3 verifies native connection identity before granting access to the receipt table.
+        expect(querySpy.mock.calls.every(([sql]) => !/command_receipts/i.test(String(sql)))).toBe(true);
       } finally {
         querySpy.mockRestore();
       }
 
       // Delete project p1: write is refused, while authorized custodian read authority still recovers historical receipt!
       await ds.query("DELETE FROM projects WHERE id='p1'");
-      const custodianAuth = makeAuthority({ allowWrite: true, allowRead: true, expectedEpoch: 2, currentEpoch: () => 2 });
+      const custodianAuth = makeAuthority({ allowWrite: true, allowRead: true, custodian: true, expectedEpoch: 2, currentEpoch: () => 2 });
       const writeAfterDelete = await executePublishEntry(ds, {
         entry: "cli",
         authority: custodianAuth,
