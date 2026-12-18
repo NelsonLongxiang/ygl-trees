@@ -263,6 +263,41 @@ describe("#96 G2 full-diff-gate", () => {
     expect(JSON.parse(vUnrelated.out).findings.some((f: any) => f.kind === "base-mismatch")).toBe(true);
   });
 
+  it("rejects a receipt whose structure is not a G2 receipt, and extra or duplicate file rows, in --verify (rc=1)", () => {
+    // #96 coverage audit on 101b7ed5: these six --verify refusals existed in the script but no test
+    // asserted them (each one could be removed with all 13 cases still green).
+    const recPath = join(sandbox, "receipts/structure-check.json");
+    expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "r2", "--record", recPath, "--json"]).rc).toBe(0);
+    const genuine = JSON.parse(readFileSync(recPath, "utf8"));
+
+    const tamper = (name: string, mutate: (r: Record<string, any>) => void, expectKind: string, verifyArgs: string[] = []) => {
+      const forged = JSON.parse(JSON.stringify(genuine));
+      mutate(forged);
+      const forgedPath = join(sandbox, "receipts", `structure-${name}.json`);
+      writeFileSync(forgedPath, JSON.stringify(forged, null, 2));
+      const v = gate(["--verify", forgedPath, ...verifyArgs, "--json"]);
+      expect(v.rc, `${name}: ${v.raw}`).toBe(1);
+      const kinds = JSON.parse(v.out).findings.map((f: any) => f.kind);
+      expect(kinds, name).toContain(expectKind);
+    };
+
+    // Receipt identity: a JSON file that does not declare this schema and gate must not be accepted as a G2 receipt.
+    tamper("gate", (r) => { r.gate = "G5"; }, "bad-schema");
+    tamper("schema", (r) => { r.schema = "some-other-schema/9"; }, "bad-schema");
+
+    // Shape of the recorded identifiers and file list.
+    tamper("sha", (r) => { r.head_sha = "not-a-sha"; }, "bad-sha");
+    tamper("files-not-array", (r) => { r.files = { not: "an array" }; }, "bad-files");
+
+    // The recorded commits must exist in the repository being verified.
+    tamper("missing-commit", (r) => { r.base_sha = "0".repeat(40); }, "missing-commit");
+
+    // File rows must match the diff in both directions: an invented row and a repeated row are refusals,
+    // exactly like an omitted one (missing-files above).
+    tamper("extra-file", (r) => { r.files.push({ ...r.files[0], path: "invented.txt", status: "M" }); }, "extra-files");
+    tamper("duplicate-file", (r) => { r.files.push(JSON.parse(JSON.stringify(r.files[0]))); }, "duplicate-files");
+  });
+
   it("produces identical patch hashes and passes --verify across differing host git diff configs", () => {
     const recPath = join(sandbox, "receipts/git-cfg.json");
     expect(gate([`${cBase}..${cFeat1}`, "--reviewer", "node-a", "--record", recPath, "--json"]).rc).toBe(0);
