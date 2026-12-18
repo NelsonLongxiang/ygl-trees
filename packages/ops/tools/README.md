@@ -71,6 +71,16 @@ MCP `read kb list/search`, `read skill list` and `read library list` (claim/note
 
 Tree group reports use ordinary four-value VUs: tree-only `STALE`, `INFRA_BLOCKED` and `NEUTRALIZED` project to `ERROR`. Their summary and overall share the archive verifier’s existing `foldSummary`/`foldOverall` implementation. The tree envelope retains its original five-value verdict, leaf `report_verdict` is unchanged, and business FAIL keeps its precedence. Old report/archive bytes are never rewritten; inconsistent historical archives still fail verification.
 
+## Tree contract 1.3 strategy groups
+
+Trees default to `tree_contract_version: "1.2"` when omitted, preserving historical canonical hashes and v1.2 rejection semantics. Setting `tree_contract_version: "1.3"` enables five TS-only additions in `src/verify-tree.ts` without changing the five-value total order (`NEUTRALIZED > STALE > FAIL > INFRA_BLOCKED > PASS`):
+
+- **`quorum(N)` decidability**: infrastructure blockage (`ERROR` / `INFRA_BLOCKED`) is never counted as business `FAIL`; `quorum(N)` yields `FAIL` only when `pass + blocked < N`, `INFRA_BLOCKED` when `pass < N` and `pass + blocked >= N` (or when `pass >= N` with `blocked > 0` under Q10-B cap-on-PASS), and `PASS` only when `pass >= N` and `blocked === 0`.
+- **`count_fail(k)`** (`0 <= k < children.length`): yields `FAIL` when `fail > k`, `INFRA_BLOCKED` when `fail <= k` and `blocked > 0`, and `PASS` when `fail <= k` and `blocked === 0`.
+- **`seq`**: executes children in declared order and short-circuits on the first non-`PASS` verdict, recording remaining descendants as `skipped: true` (`verdict: "SKIPPED"`) without running them.
+- **`first_decisive`**: requires a 1:1 `strategies[]` array (`node_id`, `precondition`, `success_when`, `switch_on`) matching `children`, tries children in order, switches on `INFRA_BLOCKED`, stops on the first decisive (`PASS`/`FAIL`) or higher-precedence (`STALE`/`NEUTRALIZED`) child, marks remaining children skipped, and records `selected_child` and `strategy_trace`.
+- **`severity: "block" | "warn"`**: projection-only metadata producing `blocking_projection` (`blocked`, `root_severity`, `blocking_nodes`, `warning_nodes`) plus per-node `severity`/`blocking` while leaving every five-value `verdict` unchanged.
+
 ## Verifier CLI list counts
 
 `verify list` counts every report for each spec while reading the latest report without removing it from the in-memory list. `last_run` and `last_overall` keep the existing finished-time ordering and stable file-order tie behavior; no-report rows return zero runs and empty latest fields. Listing does not rewrite spec/report bytes. The CLI count fix does not change the HTTP paging/index contract.
