@@ -11,6 +11,10 @@
   2. `VerifyUnit` 增可选 `tags: string[]`（小写 slug `^[a-z0-9][a-z0-9._-]{0,63}$`，只定语法，词表待真实数据）与 `owner: string`（非空）。二者只在 `contract_version: "1.5"` 下允许：1.1–1.4 的 spec 携带它们由 `version_shape` 拒绝，并点名「bump the spec to 1.5」。
   3. 报告 `vu[]` 逐字投影 `tags` 与 `owner`：声明则出现、未声明则不出现（不要多出键），**不进 `verdict`，不进 `overall`，不进 `summary`**。
   4. `prepare` 沿用「盖最小够用版本」：只有 spec 真带 `tags`/`owner` 时才盖 1.5，否则仍是 1.2/1.3。
+  5. `tags` 的形状也是契约的一部分：非数组（字符串、`null`、对象）先按数组形状拒绝，不再被逐字符迭代或原样写进报告（评审返修，#572）。
+  6. **Rust 端同批补上 tag 语法与 owner 非空校验**，错误文案与 TS 一致，同一份 spec 两个引擎拒得一样。
+- **1.5 继承 1.3 / 1.4 的保证**（有测试钉住）：1.5 spec 用 `glob` 照跑；1.5 下空扫描域照判 `NEEDS-MATERIAL`。
+- **设计提醒**：版本号是线性的，spec 一升到 1.5 就同时带上 1.4 的空扫描域语义。所以给 count/exists 谓词的 VU 加 `tags`（必须升 1.5）可能间接改变判词。
 - **语料差异（只增不改，67 例 → 69 例）**：新增 `vu-metadata-1_5`（1.5 带 tags/owner 正例）与 `red-vu-metadata-1_4`（1.4 带 tags/owner → `version_shape` 反例）；既有 67 例历史语料字节零变更。digest `8944fc3b247983c5…`（268 文件）→ `8cb17a6558038a94…`（275 文件）。
 
 ## contract_version 1.4 + corpus_version 1.6（2026-12-18，#518 S8：失败沉淀规则与策略组入语料）

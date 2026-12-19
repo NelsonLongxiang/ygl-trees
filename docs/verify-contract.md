@@ -9,17 +9,11 @@ kind: 规范
 > M13-1 的第一步：契约先行。三个 JSON 是唯一接口真相——TS 参考实现、Rust 二进制、黄金语料都只认这三个形状。
 > **冻结条件**：①评审席 direct-30389fca（fdc757f6）与 direct-7510b90f（302cb119）两份意见收敛；②**七型 checker 形状齐**（sql / sql-pair / count / exists / file / command / agent，corpus 每型 ≥1 案例）；③`contract_version` 钉为 `1.0` 并在 CHANGELOG 记。冻结后任何变更走 `contract_version` 自增。
 
-## 0c. 契约 1.5 增量（2026-12-19，#518 优先 4，#94 选 A）
-
-- VU 新增可选 `tags` / `owner`，规则见 §1 字段铁律；1.1–1.4 行为零变化。
-- 不改 `verify list` 的列与筛选。
-- 语料冻结至 `1.7`（67 → 69 例）：`vu-metadata-1_5`、`red-vu-metadata-1_4`。
-
 ## 0b. 契约 1.4 增量（2026-12-18，#518 第二片）
 
 - **已落地：`count`/`exists` 谓词形态的空扫描域一致性**（见 §2.1）。TS 与 Rust 两端统一先按同一 `renderScan` 产出的 `predicate.scan` 计算扫描域行数作为 `witness.rows_scanned`（`predicate.where` 不进 scope），`witness.rows_matched` 记实际命中行数。
 - **判定与错误优先级**：`ERROR > NEEDS-MATERIAL > PASS/FAIL`。构造错、查询错、`count.against` 右值为 NULL 或非有限数等均先判 `ERROR`；其后只要扫描域为空（`rows_scanned === 0`），直接判 `NEEDS-MATERIAL`（无论 `op`/`value`/`against` 或 `expect=true/false`）；非空扫描域再按声明条件判 `PASS`/`FAIL`。
-- **版本门与向后兼容**：引擎支持 `1.1 / 1.2 / 1.3 / 1.4`（1.5 自 §0c 起），未知版本（如 `1.6`）入口拒跑 `unsupported contract_version`。`1.1 / 1.2 / 1.3` 既有契约保持原扫描口径和既有冻结报告逐字节不变；`1.4` 继承 `1.3` 全部形态与安全守卫（`glob`/`not-glob`、pragma、derived、views、`isolationRefusal`、`snapshot_views`、`input_errors`）。
+- **版本门与向后兼容**：引擎支持 `1.1–1.5`，未知版本（如 `1.6`）入口拒跑 `unsupported contract_version`。`1.1 / 1.2 / 1.3` 既有契约保持原扫描口径和既有冻结报告逐字节不变；`1.4` 继承 `1.3` 全部形态与安全守卫（`glob`/`not-glob`、pragma、derived、views、`isolationRefusal`、`snapshot_views`、`input_errors`）。
 - **增量语料**：语料冻结至 `1.5`（47 → 53 例，已有 47 例零改动），新增覆盖 `count`/`exists` 空扫描域、非空域零命中/有命中、`count.against` NULL 错误优先级与 `1.3` 向后兼容。
 
 ## 0a. 契约 1.3 增量（2026-11-11，属主「批准 1.3 范围」，#80 / #232）
@@ -113,7 +107,7 @@ kind: 规范
 
 - `role`：`assert` 参与总判定；`source` **不参与折叠**（PASS-by-construction；取数失败=ERROR 级联到引用它的下游）、不进 summary 分母，且必须被至少一个下游 `$vu:<id>.out` 引用（否则空转，构造拒绝）。管线引用统一命名空间 **`$vu:<vu-id>`**（r3 意见 b：避免 PG 占位符 `$1`/`$$`、金额 `$50` 被误认）。
 - `severity` ∈ `S1|S2|S3`：构造阶段按判据语气赋值（必须/不得→S1，应→S2，建议→S3），自审只可上调；**不改变 overall 数学**，只影响呈现顺序与处置优先级（**NEEDS-MATERIAL 自动开 task**；首版 FAIL 只进报告例外清单、不自动开——与 md 决策表 E 一致，R9）。
-- `tags` / `owner`（**契约 1.5**，可选）：`tags` 为小写 slug 数组（`^[a-z0-9][a-z0-9._-]{0,63}$`，只定语法），`owner` 为非空字符串。仅 1.5 允许，1.1–1.4 携带即 `version_shape` 拒跑并点名升版。报告 `vu[]` 逐字投影（未声明不出现）；与 `severity` 同侧，不进 `verdict`/`overall`/`summary`。
+- `tags` / `owner`（**契约 1.5**，可选）：`tags` 为小写 slug 数组（`^[a-z0-9][a-z0-9._-]{0,63}$`），`owner` 为非空字符串；仅 1.5 允许，1.1–1.4 携带即 `version_shape` 拒跑。报告 `vu[]` 逐字投影，不进 `verdict`/`overall`。
 - **checker 形状互斥**：`checker` 是**标签联合**——`type` 决定其余键。`sql-pair` 的每一侧是 **`from`（rowset 引用）或 `table`（基表）二选一，不得并存**（fdc757f6 ①）；`from` 在位时 `key`/`value` 指 rowset 列名，`table` 无意义。
 - **count 形状闭合**（评审 R2）：`count` 的集合来源 **`from`（上游 `$Vx` 行集）或 `sql`（业务数据源单语句）二选一，不得并存、不得缺失**；`from` 在位时 `scanned = 上游行数`、`matched = 计数`；`sql` 在位时 `scanned = 源表行数`。占位绑定语法：`from` 写 `"$vu:V1"`（行集）或 `"$vu:V1.rows"`（同义），引擎按 `$vu:` 命名空间解析；`sql` 文本内不支持占位展开。
 - **`scope_sql`**（评审 r3 追补，已反灌契约）：`sql` 型找违规时用于证明「扫的是本批范围」的旁路查询——必须返回**单行单列非负整数**（通常是 `select count(*) …`），引擎取其值作为 `rows_scanned`；多行/多列/非整数 → **ERROR**（N1）。无 `scope_sql` 时回退源表行数，且要求 `sql` 自带 WHERE。
