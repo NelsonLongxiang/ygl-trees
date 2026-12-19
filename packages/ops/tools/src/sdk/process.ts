@@ -157,7 +157,8 @@ export async function observeProcess(executable: string, argv: readonly string[]
         if (settled) return;
         if (groupGone()) { finish(rc, exitSignal, decode); return; }
         if (Date.now() - terminateAt < TERM_GRACE_MS + KILL_CONFIRM_MS) { setTimeout(poll, 50); return; }
-        try { killGroup("SIGKILL"); } catch { /* already gone */ }
+        // The grace timer sends the one SIGKILL. If the group is still here after
+        // the confirmation beat, record the residue rather than kill it a second time.
         setTimeout(() => {
           if (settled) return;
           if (!groupGone()) observation.group_residue = true;
