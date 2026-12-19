@@ -82,7 +82,7 @@ kind: 规范
 |---|---|
 | spec 唯一来源 = prepare（P0–P5 盲审/红队/守卫门） | prepare 管线；手工 spec 仅限元规格且标 `origin: "meta"`（归档走 spec-only 通道，1.2 批裁定） |
 | 契约纪律：升版 = 形状/语义变化；digest 血统（同版本内 digest 变必须带取代记录，理由限表示层） | freeze.mjs + CHANGELOG 血统表 + corpus-freeze 守卫 |
-| 双实现 parity：TS/Rust 整份报告逐字节相等才算实现完成 | rust-parity 门禁（44 例，随语料增长） |
+| 判定权威 = TS 引擎；Rust 非权威、继续排队，判定规则升级先只改 TS（#94 裁定第 2 项，2026-12-18；本行只对齐账面，不改规则集版本） | `corpus.spec.ts` 与 self-check 语料环必过；`rust-parity` / `seal-parity` 无二进制时 skip（`YGL_REQUIRE_RUST=1` 变红），`test:rust` 手工执行；四向 parity 是待恢复项，恢复条件见 verify-contract §3 |
 | 新检查器能力 → 先契约草案（两席裁定）后实现 | verify-contract-vN.md 草案流 |
 | 元规格规则集（验证器仓库准入）：见 §4.4（R1–R3 首版，v1.1 修订 R2/R3 并增 R5；R4 缓行） | `verify meta`（v1 排 0.111.0；v2 挂 submit/prepare 接受面，FAIL=拒收） |
 | 提交前全门禁绿 + demo/单测覆盖新行为 | pnpm test 全门禁 |

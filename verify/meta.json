@@ -235,7 +235,7 @@
     },
     {
       "path": "scripts/sdk-schemas.mjs",
-      "sha256": "a6c26e5c55e0838b6f4823dbba62707f302cd912124bd25352757ada4c6564a7",
+      "sha256": "b8c92933985ad9ecee912c1fa9cd43c8d790a509770c07d3de78b2b9e952dd1b",
       "role": "build"
     },
     {
@@ -2376,6 +2376,14 @@
       "reason": "#96 G7: B8 child budget 15->30 min per measured 1003 s suite; failure names reason and elapsed time",
       "actor": "612d91ad",
       "at": "2026-12-18T18:27:23.600Z"
+    },
+    {
+      "path": "scripts/sdk-schemas.mjs",
+      "old_sha256": "a6c26e5c55e0838b6f4823dbba62707f302cd912124bd25352757ada4c6564a7",
+      "new_sha256": "b8c92933985ad9ecee912c1fa9cd43c8d790a509770c07d3de78b2b9e952dd1b",
+      "reason": "#289 slice B: derive and check typed request and response declarations with JSON Schema generation",
+      "actor": "612d91ad",
+      "at": "2026-12-18T20:43:56.079Z"
     },
     {
       "path": "packages/verify/core/corpus/freeze.mjs",

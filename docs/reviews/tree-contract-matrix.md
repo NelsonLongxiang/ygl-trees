@@ -6,7 +6,7 @@ kind: 评审
 
 # A1 tree run 契约对照表（机器生成）
 
-> 契约、清单及所列测试源码摘要 sha256: 1f57300f1e058ebb20b1a7f3019e001fbec7f79dd4d128e1797c9cb85331911f
+> 契约、清单及所列测试源码摘要 sha256: 35616803450d2be97dcfb3f1ff6a099af9e4d2448c0049d3b9bcef5a7b04bc23
 > 生成：`node scripts/tree-contract-matrix.mjs --results <vitest.json> --force`。完整测试结果必须通过全部映射用例才可生成。
 > green=映射用例通过；partial=映射用例通过但断言面未全覆盖；planned=尚未交付。门禁拒绝缺失、重名、失败或跳过的映射用例。
 > **不得手改本表**。contract:audit 复查实时测试结果及表格，verify meta 静态核对摘要和渲染内容。
