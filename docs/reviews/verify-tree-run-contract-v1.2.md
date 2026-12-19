@@ -121,7 +121,9 @@ ygl-trees verify tree report|trace|archive ...
 
 - tree 报告：`tree_contract_version`、`target`、`verdict`（五值）、`nodes[].verdict`（五值）、
   `nodes[].report_verdict`（叶原四值）、`nodes[].stale`、`advisory.round_gap`（不进 digest）、`verdict_digest`。
-- `verdict_digest`：JCS canonical 对固定投影（tree_spec_sha256、root、target、nodes[{id,verdict,aggregate?,pinned?,stale?,report_verdict?}]、pinned）sha256；**不含** audit/时钟/archive 字节。
+- `target` 为本轮实际使用的 target（run 的 `--target` 优先于冻结 spec 的 target），未声明即 `null`；报告与 digest 使用同一对象。
+- `advisory.round_gap`（[#94 裁定 A](https://github.com/NelsonLongxiang/ygl-trees/issues/94#issuecomment-7859166733)）：仅实际求值的 pinned 叶参与。`basis=pinned_report_finished`、`unit=ms`；以 `audit.round_started_at` 减去已通过归档核验的原报告 `finished`，接受合法且带时区的非负差。`measured` 按 node_id 列出 `{node_id,gap_ms}`，`unknown` 列出缺失、非法、未来时间或归档未核验的节点 ID。`max` 为有效差的最大值，无有效差为 null；`status` 为 `measured`（全可量测）、`partial`（部分可量测）、`unknown`（全未知）或 `not_applicable`（无实际 pinned 叶）。无默认阈值。历史报告原字节保留，缺字段解读为未知。
+- `verdict_digest`：JCS canonical 对固定投影（tree_spec_sha256、root、target、nodes[{id,verdict,aggregate?,pinned?,stale?,report_verdict?}]、pinned）sha256；**不含** audit/时钟/archive 字节/advisory。
 - 归档验签失败：子树 NEUTRALIZED；叶 `ERROR` 不进 PASS/FAIL 计票（Q10-B 父至多 INFRA_BLOCKED）。
 
 ## 6. Q1–Q7 与 provenance 补正

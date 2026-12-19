@@ -114,6 +114,8 @@ Reports and archives retain the normalized `data_source.producer` and a `data_so
 
 CLI `verify run` (plain and `--instance` leased hand-back), `verify tree run` non-pinned leaves, and HTTP `runViaHttp` execute through one shared `executeSpecJudgment` pipeline in `src/verify-judge.ts`: snapshot working-copy lifecycle and retention, `SqliteRunner` + `runVerify`, `data_source`/provenance attachment, `payload_sha256` hashing, atomic report and `submission-scans` sidecar persistence, and optional archiving. Caller-owned reusable snapshots (tree rounds) stay intact until the caller cleans them up; owned single-run copies are always closed and unlinked on success and failure paths alike.
 
+Tree run reports carry the effective `target` (run override, frozen target, or null) and `advisory.round_gap`. The advisory measures elapsed milliseconds from verified pinned leaf report completion to `audit.round_started_at`. It includes the maximum, measured and unknown nodes, and a measurement status. No threshold applies, and the advisory is outside the verdict and digest projection. Historical reports retain their original bytes.
+
 Intentional alignments with the unified core:
 - **`verify tree run` best-effort snapshot retention**: the shared working snapshot is registered for round-end cleanup before best-effort `retainSnapshot`, matching CLI `verify run` and HTTP `runViaHttp` so an unwritable `verify/snapshots` directory neither aborts the tree verdict nor leaks the working copy.
 - **SQLite open failure wrapping**: failures opening a copied working snapshot wrap into `JudgeExecutionError` (CLI emits `run failed: …` with rc 1; HTTP returns `422 run rejected: …`), always cleaning up owned working copies.

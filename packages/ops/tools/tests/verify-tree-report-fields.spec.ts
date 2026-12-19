@@ -1,37 +1,15 @@
-/**
- * #518 S10 · Tree Contract v1.2 §2.3 / §5 报告字段的测试骨架（S3 验收余项）。
- *
- * 对应 #550 账面的两行 planned：`REPORT-TARGET`（tree 报告顶层带 target）与
- * `REPORT-ADVISORY`（tree 报告带 advisory.round_gap，不进 digest）。
- *
- * 本文件分两层：
- *
- * 1. **守护（现在就跑、必须绿）**：契约已经定死、实现已经满足的部分——
- *    声明 target 而叶子 data_source 失配时判 STALE、沿父链阻 PASS；匹配的完整 target 不误判 STALE。
- *    「字段是否进 verdict_digest」在 CLI 黑盒下无法单独判定（见下方守护块的说明），本文件不冒充覆盖。
- *    后续实现片补报告字段时，这些既有语义不得被改坏。
- *
- * 2. **骨架（`it.todo`，明示待办）**：master `f6fa77c4` 实测报告顶层既无 `target`
- *    也无 `advisory`（见 #518 S10 认领回帖）。两处待办的性质不同，不要混为一谈：
- *
- *    - `target`：空值口径契约已写明（未声明即 `null`，与 digest 投影一致），
- *      **不需要裁定**；实现片落地时把对应 `it.todo` 改成真断言即可。
- *    - `advisory.round_gap`：契约只写「定名、不进 digest/verdict」，**没有写 gap 的判据**；
- *      而 `round_id` 是一次性时间戳（`"r" + Date.now()`），报告里没有可比较的前序 round。
- *      **判据待属主裁定**（建议入 #94）。裁定前不得编造阈值或度量。
- *
- * `it.todo` 不计为通过，也不染红默认门禁（仓库纪律：提交前 pnpm test 全绿）。
- * 实现片不得用删掉 todo 的方式「转绿」；应逐条换成会跑的断言。
- *
- * 驱动发布产物 `dist/bundle/bin.cjs`（无产物时整文件 skip，与 verify-tree.spec.ts 同口径）。
- */
+/** #518 S10: report target and Q9-A advisory, driven through the published CLI. */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { neutralCwd } from "../../../../tests/support/verification-fixtures";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import { jcsCanonical } from "../src/jcs";
+import { buildArchive, appendRegistry, verifyArchiveFile } from "../src/archive";
+import { payloadHash } from "../../../verify/core/src/engine";
 
 const REPO = resolve(__dirname, "../../../..");
 const BIN = resolve(REPO, "dist/bundle/bin.cjs");
@@ -54,7 +32,7 @@ type Target = { kind: string; id: string; sha256?: string };
 
 let n = 0;
 /** Submits and prepares one single-leaf tree, optionally with a frozen `target`. */
-function prepareTree(target?: Target) {
+function prepareTree(target?: Target, extra: Record<string, unknown> = {}) {
   const file = join(HOME, `tree-${++n}.json`);
   writeFileSync(file, JSON.stringify({
     tree_spec_version: 1, root: "root",
@@ -63,6 +41,7 @@ function prepareTree(target?: Target) {
       { id: "a", kind: "leaf", spec_id: "spec_pass" },
     ],
     ...(target ? { target } : {}),
+    ...extra,
   }));
   const sub = run(["verify", "submit", "--title", `树 ${n}`, "--text", file]);
   expect(sub.rc, sub.out + sub.err).toBe(0);
@@ -74,6 +53,7 @@ function prepareTree(target?: Target) {
 describe.skipIf(!HAS_BIN)("#518 S10 tree report fields (v1.2 §5): target and advisory.round_gap", () => {
   let snap = "";
   let snapSha = "";
+  let originalReport: any;
 
   beforeAll(() => {
     HOME = mkdtempSync(join(tmpdir(), "ygl-tree-report-fields-"));
@@ -98,7 +78,9 @@ describe.skipIf(!HAS_BIN)("#518 S10 tree report fields (v1.2 §5): target and ad
     db.close();
     const leaf = run(["verify", "tree", "run", prepareTree(), "--db", snap]);
     expect(leaf.rc, leaf.out + leaf.err).toBe(0);
-    snapSha = leaf.j.nodes.find((x: any) => x.node_id === "a").data_source.sha256;
+    const leafNode = leaf.j.nodes.find((x: any) => x.node_id === "a");
+    snapSha = leafNode.data_source.sha256;
+    originalReport = JSON.parse(readFileSync(join(HOME, "verify", "reports", leafNode.report_id + ".json"), "utf8"));
     expect(snapSha).toMatch(/^sha256:[0-9a-f]{64}$/);
   });
 
@@ -132,15 +114,149 @@ describe.skipIf(!HAS_BIN)("#518 S10 tree report fields (v1.2 §5): target and ad
     });
   });
 
-  // ── 2. 骨架：待实现 / 待裁定 ─────────────────────────────────────────
-  describe("skeleton: REPORT-TARGET (no ruling needed)", () => {
-    it.todo("the report carries `target` at the top level when the tree declares one (equal to the frozen target)");
-    it.todo("the report carries `target: null` when the tree declares none (the digest projection's value)");
-    it.todo("the report's `target` equals the target inside the verdict_digest projection, byte for byte");
+  // Independently reconstruct the frozen v1.2 verdict projection from report fields.
+  function expectDigest(report: any, root = "root") {
+    expect(report.verdict_digest).toBe(createHash("sha256").update(jcsCanonical({
+      tree_spec_sha256: report.tree_spec_sha256,
+      root,
+      target: report.target,
+      nodes: report.nodes.slice().sort((a: any, b: any) => a.node_id.localeCompare(b.node_id)).map((node: any) => ({
+        id: node.node_id, verdict: node.verdict, aggregate: node.aggregate ?? null,
+        pinned: node.pinned === true, stale: node.stale === true, report_verdict: node.report_verdict ?? null,
+      })),
+      pinned: report.pinned,
+    })).digest("hex"));
+  }
+
+  function treeRun(id: string, ...flags: string[]) {
+    const result = run(["verify", "tree", "run", id, ...flags]);
+    expect(result.rc, result.out + result.err).toBe(0);
+    return result.j;
+  }
+
+  it("REPORT-TARGET carries the frozen target and persists it verbatim", () => {
+    const target = { kind: "sqlite-snapshot", id: "snap.db", sha256: snapSha };
+    const report = treeRun(prepareTree(target), "--db", snap);
+    expect(report.target).toEqual(target);
+    const stored = run(["verify", "tree", "report", report.tree_run_id]);
+    expect(stored.rc).toBe(0);
+    expect(stored.j.target).toEqual(target);
+    expect(stored.j.advisory).toEqual(report.advisory);
+    expectDigest(report);
   });
 
-  describe("skeleton: REPORT-ADVISORY (criterion pending an owner ruling)", () => {
-    it.todo("the report carries `advisory.round_gap` (contract v1.2 §5) — criterion pending; see #518 S10 claim");
-    it.todo("`advisory.round_gap` never changes `verdict_digest` or `verdict` (v1.2 §2.3: advisory is outside the digest)");
+  it("REPORT-TARGET is explicitly null when not declared", () => {
+    const report = treeRun(prepareTree(), "--db", snap);
+    expect(report.target).toBeNull();
+    expectDigest(report);
+  });
+
+  it("REPORT-TARGET agrees with the actual run override and digest projection", () => {
+    const id = prepareTree({ kind: "sqlite-snapshot", id: "unmatched" });
+    const report = treeRun(id, "--db", snap, "--target", "sqlite-snapshot:snap.db#" + snapSha);
+    expect(report.verdict).toBe("PASS");
+    expect(report.target).toEqual({ kind: "sqlite-snapshot", id: "snap.db", sha256: snapSha });
+    expectDigest(report);
+  });
+
+  // Re-seal synthetic historic report fixtures with the real archive builder.
+  // The archive creation timestamp deliberately differs from report.finished.
+  function pin(label: string, finished?: string) {
+    const verifyRoot = join(HOME, "verify");
+    const rep = { ...originalReport, run_id: "run_" + createHash("sha256").update(label).digest("hex").slice(0, 12), finished };
+    rep.payload_sha256 = payloadHash(rep);
+    writeFileSync(join(verifyRoot, "reports", rep.run_id + ".json"), JSON.stringify(rep));
+    const built = buildArchive({ verifyRoot, runId: rep.run_id, created: "2021-01-01T00:00:00Z", skipMaterials: true });
+    expect(verifyArchiveFile(built.path).ok).toBe(true);
+    appendRegistry(verifyRoot, rep.run_id, { id: rep.spec_id, version: rep.verifier.spec_version }, {
+      archive_id: built.manifest.archive_id, archive_sha256: built.manifest.archive_sha256,
+      zip_sha256: built.zip_sha256, filename: built.filename, path: built.path,
+      created: built.manifest.created, with: built.manifest.with,
+    });
+    return built;
+  }
+  function pinnedTree(pins: Record<string, string>) {
+    const ids = Object.keys(pins);
+    return prepareTree(undefined, {
+      nodes: [{ id: "root", kind: "group", aggregate: "all_pass", children: ids },
+        ...ids.map(id => ({ id, kind: "leaf", spec_id: "spec_pass" }))],
+      pinned: pins,
+    });
+  }
+
+  it("REPORT-ADVISORY is not_applicable for live leaves", () => {
+    const report = treeRun(prepareTree(), "--db", snap);
+    expect(report.advisory.round_gap).toEqual({ basis: "pinned_report_finished", unit: "ms", status: "not_applicable", max: null, measured: [], unknown: [] });
+  });
+
+  it("REPORT-ADVISORY measures verified pinned completion, takes the maximum and stays outside verdict/digest", () => {
+    const early = "2020-01-01T00:00:00Z", late = "2020-01-02T00:00:00Z";
+    const a = pin("early", early), b = pin("late", late);
+    const id = pinnedTree({ z: b.manifest.archive_sha256, a: a.manifest.archive_sha256 });
+    const first = treeRun(id);
+    const start = Date.parse(first.audit.round_started_at);
+    expect(first.advisory.round_gap).toEqual({
+      basis: "pinned_report_finished", unit: "ms", status: "measured", max: start - Date.parse(early),
+      measured: [{ node_id: "a", gap_ms: start - Date.parse(early) }, { node_id: "z", gap_ms: start - Date.parse(late) }], unknown: [],
+    });
+    expect(first.verdict).toBe("PASS");
+    expectDigest(first);
+    const second = treeRun(id);
+    expect(second.advisory.round_gap.max).toBeGreaterThan(first.advisory.round_gap.max);
+    expect(second.verdict_digest).toBe(first.verdict_digest);
+    expect(second.verdict).toBe(first.verdict);
+    expect(second.nodes.map((x: any) => x.verdict)).toEqual(first.nodes.map((x: any) => x.verdict));
+    const stored = run(["verify", "tree", "report", first.tree_run_id]);
+    expect(stored.rc).toBe(0);
+    expect(stored.j.advisory).toEqual(first.advisory);
+  });
+
+  it("missing, invalid and future completion timestamps stay unknown, with partial values preserved", () => {
+    const known = pin("known", "2020-01-01T00:00:00Z");
+    const missing = pin("missing");
+    const invalid = pin("invalid", "2020-02-30T00:00:00Z");
+    const future = pin("future", "9999-01-01T00:00:00Z");
+    const pins = { missing: missing.manifest.archive_sha256, invalid: invalid.manifest.archive_sha256, future: future.manifest.archive_sha256 };
+    const partial = treeRun(pinnedTree({ ...pins, known: known.manifest.archive_sha256 }));
+    expect(partial.advisory.round_gap).toMatchObject({ status: "partial", max: Date.parse(partial.audit.round_started_at) - Date.parse("2020-01-01T00:00:00Z"), unknown: ["future", "invalid", "missing"] });
+    expect(partial.verdict).toBe("PASS");
+    const allUnknown = treeRun(pinnedTree(pins));
+    expect(allUnknown.advisory.round_gap).toMatchObject({ status: "unknown", max: null, measured: [], unknown: ["future", "invalid", "missing"] });
+    expect(allUnknown.verdict).toBe("PASS");
+  });
+
+  it("tampered pinned archives remain neutralized and supply no measured timestamp", () => {
+    const built = pin("tampered", "2020-01-01T00:00:00Z");
+    const id = pinnedTree({ a: built.manifest.archive_sha256 });
+    writeFileSync(built.path, Buffer.concat([readFileSync(built.path), Buffer.from("tampered")]));
+    const report = treeRun(id);
+    expect(report.verdict).toBe("NEUTRALIZED");
+    expect(report.advisory.round_gap).toMatchObject({ status: "unknown", max: null, measured: [], unknown: ["a"] });
+  });
+
+  it("skipped pinned leaves do not contribute to round_gap", () => {
+    const first = pin("first", "2020-01-02T00:00:00Z");
+    const skipped = pin("skipped", "2020-01-01T00:00:00Z");
+    const id = prepareTree({ kind: "sqlite-snapshot", id: "mismatch" }, {
+      tree_contract_version: "1.3",
+      nodes: [{ id: "root", kind: "group", aggregate: "seq", children: ["a", "b"] },
+        { id: "a", kind: "leaf", spec_id: "spec_pass" }, { id: "b", kind: "leaf", spec_id: "spec_pass" }],
+      pinned: { a: first.manifest.archive_sha256, b: skipped.manifest.archive_sha256 },
+    });
+    const report = treeRun(id);
+    expect(report.nodes.find((x: any) => x.node_id === "b").skipped).toBe(true);
+    expect(report.advisory.round_gap).toMatchObject({ status: "measured", measured: [{ node_id: "a", gap_ms: Date.parse(report.audit.round_started_at) - Date.parse("2020-01-02T00:00:00Z") }], unknown: [] });
+  });
+
+  it("legacy tree reports stay readable and byte-identical", () => {
+    const report = treeRun(prepareTree(), "--db", snap);
+    const { advisory, report_path, ...legacy } = report;
+    const file = join(HOME, "verify", "tree-reports", "tr_legacy.json");
+    writeFileSync(file, JSON.stringify({ ...legacy, tree_run_id: "tr_legacy" }));
+    const bytes = readFileSync(file);
+    const read = run(["verify", "tree", "report", "tr_legacy"]);
+    expect(read.rc).toBe(0);
+    expect(read.j.advisory).toBeUndefined();
+    expect(readFileSync(file)).toEqual(bytes);
   });
 });
