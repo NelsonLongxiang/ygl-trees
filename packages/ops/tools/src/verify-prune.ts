@@ -664,7 +664,14 @@ function stillReclaimable(plan: PrunePlan, kind: (typeof EVIDENCE_KINDS)[number]
   if (kind === "reports") return true;
   const liveReports = new Set<string>();
   const cited = new Set<string>();
-  for (const n of names(join(root, "reports"))) {
+  let reportNames: string[];
+  try {
+    reportNames = readdirSync(join(root, "reports"));
+  } catch (e: any) {
+    // An unreadable reports directory is not an empty one. Keep every planned sidecar, ZIP and snapshot.
+    throw Object.assign(new Error("cannot enumerate surviving reports"), { code: "PRUNE_ENUM", enumerationError: e, listed: join(root, "reports") });
+  }
+  for (const n of reportNames) {
     if (!n.endsWith(".json")) continue;
     liveReports.add(basename(n, ".json"));
     const report = join(root, "reports", n);
@@ -676,7 +683,13 @@ function stillReclaimable(plan: PrunePlan, kind: (typeof EVIDENCE_KINDS)[number]
   }
   if (kind === "sidecars") return !liveReports.has(basename(file, ".json"));
   if (kind === "snapshots") return !cited.has(resolve(file));
-  for (const n of names(join(root, "archives"))) {
+  let archiveNames: string[];
+  try {
+    archiveNames = readdirSync(join(root, "archives"));
+  } catch (e: any) {
+    throw Object.assign(new Error("cannot enumerate surviving archives"), { code: "PRUNE_ENUM", enumerationError: e, listed: join(root, "archives") });
+  }
+  for (const n of archiveNames) {
     if (!n.endsWith(".json")) continue;
     const p = join(root, "archives", n);
     try {
@@ -704,10 +717,38 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, now
   const { path: log, storage_before, files } = journal;
   const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
   const failed: string[] = [];
+  const enumerationFailed = new Set<string>();
+  let reportsUnreadable = false;
+  const noteReportsUnreadable = (e: any) => {
+    reportsUnreadable = true;
+    const error = String(e?.code || e?.message || e);
+    const failure = join(root, "reports") + ": " + error;
+    if (!failed.includes(failure)) failed.push(failure);
+  };
   const results = history && selfcheckResults(history.repo);
   for (const kind of EVIDENCE_KINDS) {
     for (const file of files[kind]) {
-      if (!stillReclaimable(plan, kind, file)) {
+      if (!reportsUnreadable) {
+        try { readdirSync(join(root, "reports")); }
+        catch (e: any) { noteReportsUnreadable(e); }
+      }
+      if (reportsUnreadable) { writePruneRecord(journal, { event: "kept", kind, path: file, reason: "enumeration failed" }); continue; }
+      let reclaimable: boolean;
+      try {
+        reclaimable = stillReclaimable(plan, kind, file);
+      } catch (e: any) {
+        if (e?.code !== "PRUNE_ENUM") throw e;
+        const error = String(e.enumerationError?.code || e.enumerationError?.message || e.message);
+        const listed = e.listed;
+        const failure = listed + ": " + error;
+        if (!enumerationFailed.has(failure)) {
+          enumerationFailed.add(failure);
+          failed.push(failure);
+        }
+        writePruneRecord(journal, { event: "kept", kind, path: file, reason: "enumeration failed: " + error });
+        continue;
+      }
+      if (!reclaimable) {
         writePruneRecord(journal, { event: "kept", kind, path: file, reason: "cited after planning" });
         continue;
       }
@@ -752,7 +793,15 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, now
       writeFileSync(join(root, ".list-index-dirty"), process.pid + ":" + Date.now() + ":" + Math.random(), { mode: 0o600 });
     } catch { /* no index was ever built here, or the root is read-only: nothing to reconcile */ }
   }
-  const storage_after = snapshotVerifyStorage(root);
+  let storage_after: VerifyStorageSnapshot;
+  try {
+    const storageUnread = new Set<string>();
+    storage_after = snapshotVerifyStorage(root, storageUnread);
+    for (const line of storageUnread) if (!failed.includes(line)) failed.push(line);
+  } catch (e: any) {
+    failed.push(root + ": " + String(e?.code || e?.message || e));
+    storage_after = storage_before;
+  }
   // Keep the cleaning delta comparable to earlier summaries by excluding this attempt's log growth.
   storage_after.verify_bytes -= journal.bytesWritten;
   writePruneRecord(journal, {
