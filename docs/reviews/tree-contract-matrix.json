@@ -592,17 +592,51 @@
       "id": "REPORT-TARGET",
       "assertion": "tree 报告顶层带 target",
       "source": "verify-tree-run-contract-v1.2 §5",
-      "planned": true,
       "probe": "读取报告顶层字段",
-      "evidence": "target 已进冻结 spec 与 digest 投影，报告顶层未输出"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "REPORT-TARGET carries the frozen target and persists it verbatim"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "REPORT-TARGET is explicitly null when not declared"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "REPORT-TARGET agrees with the actual run override and digest projection"
+        }
+      ],
+      "evidence": "verify-tree-report-fields.spec CLI 用例断言：声明即逐字持久化冻结 target，未声明为 null，与运行覆盖及 digest 投影一致（#556，3c112ec7）"
     },
     {
       "id": "REPORT-ADVISORY",
       "assertion": "tree 报告带 advisory.round_gap，不进 digest",
       "source": "verify-tree-run-contract-v1.2 §2.3 · §5",
-      "planned": true,
       "probe": "读取报告 advisory 字段",
-      "evidence": "树运行尚未产出 advisory"
+      "tests": [
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "REPORT-ADVISORY is not_applicable for live leaves"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "REPORT-ADVISORY measures verified pinned completion, takes the maximum and stays outside verdict/digest"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "missing, invalid and future completion timestamps stay unknown, with partial values preserved"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "tampered pinned archives remain neutralized and supply no measured timestamp"
+        },
+        {
+          "file": "packages/ops/tools/tests/verify-tree-report-fields.spec.ts",
+          "title": "skipped pinned leaves do not contribute to round_gap"
+        }
+      ],
+      "evidence": "verify-tree-report-fields.spec CLI 用例断言：活叶为 not_applicable；已核验 pinned 完成时间取最大毫秒差且不进 verdict/digest；缺失、非法、未来时间戳记 unknown；篡改归档不供数；跳过的 pinned 叶不计入（#556，3c112ec7；口径为 #94 裁定 A）"
     }
   ]
 }

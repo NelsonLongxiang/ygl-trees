@@ -462,6 +462,11 @@ describe.skipIf(!HAS_BIN)("verify meta R6 Cordis framework compliance", () => {
     const indexPath = join(dir, "verify", "meta.json");
     const index = JSON.parse(readFileSync(indexPath, "utf8"));
     writeFileSync(indexPath, JSON.stringify({ ...index, tree_contract_ledger_required: true }));
+    // The contract files are fixed; the mapped test files are whatever the manifest
+    // lists. Hardcoding them here let this fixture go stale when #518 S17 added a
+    // mapping: the "in sync" repo then missed a mapped file and failed R2.
+    const manifest = JSON.parse(readFileSync(join(REPO, "docs/reviews/tree-contract-matrix.json"), "utf8"));
+    const mapped = [...new Set<string>(manifest.rows.flatMap((row: any) => (row.tests ?? []).map((t: any) => t.file)))].sort();
     for (const rel of [
       "docs/reviews/tree-contract-matrix.json",
       "docs/reviews/tree-contract-matrix.md",
@@ -469,9 +474,7 @@ describe.skipIf(!HAS_BIN)("verify meta R6 Cordis framework compliance", () => {
       "docs/validator-charter.md",
       "packages/ops/tools/README.md",
       "skills/ygl-trees-verify/SKILL.md",
-      "packages/ops/tools/tests/verify-tree.spec.ts",
-      "packages/ops/tools/tests/verify-q10.spec.ts",
-      "packages/ops/tools/tests/verify-tree-1_3.spec.ts",
+      ...mapped,
     ]) {
       mkdirSync(join(dir, rel, ".."), { recursive: true });
       cpSync(join(REPO, rel), join(dir, rel));
