@@ -8,7 +8,7 @@ kind: "package-reference"
 M13 **spec-validator** 的 TS 参考实现：把「业务专家的一段话 + 附件」冻结成可重放的验证规范（spec），
 在数据源上跑出可审计的报告（report），零人工确认。
 
-契约真相在 [`docs/verify-contract.md`](../../../docs/verify-contract.md)（现行契约 1.3，语料版本以 `corpus/manifest.json` 为准，经 `src/contract.ts` 的 `CORPUS_VERSION` 提供）；
+契约真相在 [`docs/verify-contract.md`](../../../docs/verify-contract.md)（现行契约 1.4，语料版本以 `corpus/manifest.json` 为准，经 `src/contract.ts` 的 `CORPUS_VERSION` 提供）；
 设计叙事在 [`docs/spec-validator.md`](../../../docs/spec-validator.md)。
 
 ## 这是什么
@@ -42,11 +42,12 @@ console.log(report.overall, report.summary);        // 判定在报告里，不�
 `corpus/run.ts` 逐例物化数据库、跑引擎、与期望投影比对——七型各有至少一例，
 `tests/corpus.spec.ts` 把这条门禁钉住。
 
-> 跨实现 parity：Rust 引擎 [`rust/yglverify`](../../../rust/yglverify/README.md) 对同一份语料逐例比对报告投影（`cargo test --test corpus_parity`），canonical 向量 `corpus/canonical/vectors.json` 两边逐字节一致。
+> 判定权威：本包的 TS 引擎是唯一判定权威（#94 裁定第 2 项，2026-12-18）；Rust 引擎 [`rust/yglverify`](../../../rust/yglverify/README.md) 当前非权威，其结果不作判定依据，判定规则升级先只改 TS。
+> 跨实现 parity 是待恢复项，不是必过门禁：`tests/rust-parity.spec.ts` / `tests/seal-parity.spec.ts` 无 Rust 二进制时 skip（`YGL_REQUIRE_RUST=1` 可把缺二进制变红），`pnpm test:rust`（`cargo test`，含 `corpus_parity`）需手工执行；canonical 向量 `corpus/canonical/vectors.json` 仍是两边的共享输入。恢复条件见 [docs/verify-contract.md §3](../../../docs/verify-contract.md)。
 
 ## 状态
 
 - 契约 1.4；语料版本与冻结文件清单见 `corpus/manifest.json`，`ygl-trees verify self-check` 的 `corpus-cases` 与 `corpus-policies` 环逐例实跑。
 - 引擎 + SQLite runner（`src/engine.ts`、`src/sqlite-runner.ts`）、canonical JSON（JCS 子集，`src/canonical.ts`）、prepare 流水线（P0–P5，`src/prepare.ts`）、封包与签名（`src/signature.ts`，见 [docs/verify-signing.md](../../../docs/verify-signing.md)）、仓库准入（`src/meta.ts`）。
 - 命令面在 CLI 的 `verify` 命令组（submit / prepare / run / report / trace / archive / meta / self-check 等），MCP 经 `verify` 工具调用同一条管线。
-- Rust 二进制在 [`rust/yglverify`](../../../rust/yglverify/README.md)。
+- Rust 二进制在 [`rust/yglverify`](../../../rust/yglverify/README.md)：非权威实现，继续排队（#94 裁定第 2 项）。

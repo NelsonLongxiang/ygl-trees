@@ -329,7 +329,11 @@ ygl-trees verify self-check --no-cases       # 只跑前四环（无内核环境
 ```
 
 **SKIP ≠ OK**：跳过的环在输出里写 `skip` 并给原因，绝不冒充通过。语料摘要（`corpus_version`）与
-`contract_version` 是跨实现一致性的钉：改判据形状/封包形状就要 bump 版本，TS 与 Rust 同时改。
+`contract_version` 是跨实现一致性的钉：改判据形状/封包形状就要 bump 版本。**判定权威是 TS 引擎**（#94 裁定第 2 项，
+2026-12-18）：判定规则升级先只改 TS，Rust（`rust/yglverify`）当前非权威、其结果不作判定依据，不要求同提交对齐。
+`rust-parity` / `seal-parity` 在无 Rust 二进制时 skip；需 Rust 真值时显式设 `YGL_REQUIRE_RUST=1` 并先
+`cargo build --release --manifest-path rust/yglverify/Cargo.toml`，或手工跑 `pnpm test:rust`（不在 `pnpm test` 链内）。
+恢复 parity 必过门禁的条件见 [docs/verify-contract.md §3](../../docs/verify-contract.md)。
 
 ## 7. WebUI 三视图（0.100+）
 

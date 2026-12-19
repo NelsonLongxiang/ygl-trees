@@ -189,11 +189,11 @@ export const READ_ACTIONS: readonly ReadAction[] = [
 ];
 
 /**
- * Entries a caller can reach today. `client` (the typed read client) joins in
- * slice B, with its own tests; listing it here before it exists would tell a
- * consumer that an entry is available when it is not (review of #535).
+ * Entries a caller can reach in this package. `client` is the typed read
+ * client of `ygl-trees/sdk` (slice B, ADR D3/D4); it exists only together with
+ * its tests, and is never advertised ahead of them (review of #535).
  */
-export const READ_ENTRIES: readonly Entry[] = ["cli"];
+export const READ_ENTRIES: readonly Entry[] = ["cli", "client"];
 
 /** Actions whose public slot is reserved but not wired in this release. */
 export const RESERVED_ACTIONS: readonly { readonly id: string; readonly version: string; readonly summary: string; readonly stability: "not_supported"; readonly entries: readonly Entry[]; readonly backends: readonly Backend[]; readonly reason: string }[] = [
@@ -236,6 +236,15 @@ export function schemaFor(action: string, kind: "request" | "response"): SchemaD
   if (!hit) throw new Error(`ygl-public/1.0 has no ${kind} schema for ${action}`);
   return clone(hit.document);
 }
+
+// Descriptors are shared with the client. Keep the command and schema data immutable.
+function freezeData(value: unknown): void {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) freezeData(child);
+    Object.freeze(value);
+  }
+}
+for (const value of [READ_ACTIONS, SCHEMAS, READ_ENTRIES, RESERVED_ACTIONS]) freezeData(value);
 
 /** Static capability description. It states what this package contains, not what any workspace allows. */
 export function describeContract(packageVersion: string): Record<string, unknown> {

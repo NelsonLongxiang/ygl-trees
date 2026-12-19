@@ -324,7 +324,15 @@ corpus/
     expected-report.json  # 期望报告（除 started/finished/run_id/binary_sha256/payload_sha256 外逐字比对；浮点 canonical 化）
 ```
 
-**parity 门禁**：`{SQLite, PG} × {TS, Rust}` 四向逐字一致；任一不一致 → 门禁红，先改语料再改实现。
+**判定权威（契约 1.4 起，2026-12-18，[#94 属主裁定第 2 项](https://github.com/NelsonLongxiang/ygl-trees/issues/94#issuecomment-7833211438)）**：**TS 引擎（`packages/verify/core`）是唯一判定权威**；报告、语料期望投影、封包与 canonical 向量都以 TS 产出为准。**Rust 引擎（`rust/yglverify`）当前非权威，其结果不作判定依据**，继续排队。因此判定规则的升级（新契约版本、新算子、扫描域收紧等）**先只改 TS**，不要求同提交对齐 Rust。
+
+> 上述裁定之前的目标仍是四向 parity（`{SQLite, PG} × {TS, Rust}` 逐字一致），现降为**待恢复项**，不再是必过门禁。当前实际门禁如实如下，本段与代码一致：
+>
+> - `packages/verify/core/tests/corpus.spec.ts`（TS 引擎对冻结语料逐例比对期望投影）与 `verify self-check` 的 `corpus-cases` / `corpus-policies` 环在 `pnpm test` 链内，**必过**。
+> - `packages/verify/core/tests/rust-parity.spec.ts`、`seal-parity.spec.ts` 在无 `rust/yglverify/target/release/yglverify` 时 **skip**（SKIP ≠ OK，不计为通过）；只有显式设 `YGL_REQUIRE_RUST=1` 才把缺二进制变成红灯。`pnpm test:rust`（`cargo test`，含 `corpus_parity`）**不在 `pnpm test` 链内**，需手工执行。
+> - 语料外已知 TS/Rust 分歧四处待修（`engine.ts` ↔ `engine.rs` 三处、`compare.ts` ↔ `compare.rs` 一处，清单见 #518 现状评估第 3 项），在 Rust 专项排期内核实并修复。
+> - **恢复为必过门禁的条件**：轮到 Rust 专项时，① 先在相同冻结输入上修完上述分歧，② 执行完整 `pnpm test:rust` 与 `YGL_REQUIRE_RUST=1` 的 parity 全绿，③ 再把 parity 接进 `pnpm test` 必过门禁并回改本段。在此之前任何文档、评审或验收不得以 Rust 产出作为判定依据，也不得因 Rust 未对齐而阻塞已批准的 TS 契约升级。
+
 **矩阵门禁（G2）**：七型 × 七域边界（空表/空集/全 NULL/重复键/容差边界/负值/大数/Unicode/时区窗口）至少各一条案例。
 **红队门禁（G3）**：≥8 例故意松弛/错误规格必须 100% 被拒（恒真谓词、错列、同源期望、无 WHERE、全匹配 glob、含税误读）。
 
