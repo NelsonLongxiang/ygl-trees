@@ -332,6 +332,7 @@ corpus/
 > - `packages/verify/core/tests/rust-parity.spec.ts`、`seal-parity.spec.ts` 在无 `rust/yglverify/target/release/yglverify` 时 **skip**（SKIP ≠ OK，不计为通过）；只有显式设 `YGL_REQUIRE_RUST=1` 才把缺二进制变成红灯。`pnpm test:rust`（`cargo test`，含 `corpus_parity`）**不在 `pnpm test` 链内**，需手工执行。
 > - 语料外已知 TS/Rust 分歧四处待修（`engine.ts` ↔ `engine.rs` 三处、`compare.ts` ↔ `compare.rs` 一处，清单见 #518 现状评估第 3 项），在 Rust 专项排期内核实并修复。
 > - **恢复为必过门禁的条件**：轮到 Rust 专项时，① 先在相同冻结输入上修完上述分歧，② 执行完整 `pnpm test:rust` 与 `YGL_REQUIRE_RUST=1` 的 parity 全绿，③ 再把 parity 接进 `pnpm test` 必过门禁并回改本段。在此之前任何文档、评审或验收不得以 Rust 产出作为判定依据，也不得因 Rust 未对齐而阻塞已批准的 TS 契约升级。
+
 **矩阵门禁（G2）**：七型 × 七域边界（空表/空集/全 NULL/重复键/容差边界/负值/大数/Unicode/时区窗口）至少各一条案例。
 **红队门禁（G3）**：≥8 例故意松弛/错误规格必须 100% 被拒（恒真谓词、错列、同源期望、无 WHERE、全匹配 glob、含税误读）。
 
