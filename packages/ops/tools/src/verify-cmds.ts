@@ -54,6 +54,7 @@ import { LEASE_FLAGS, leasePreflight, runLease } from "./verify-lease";
 import { RUN_INSTANCE_FLAGS, runInstanceUsage, runLeased } from "./verify-run-instance";
 import { validateReportArtifact } from "./verify-report-validate";
 import { AsOfError, normalizeAsOf } from "./as-of";
+import { roundGap } from "./tree-round-gap";
 import { PRUNE_FLAGS, prunePreflight, runPruneCommand } from "./verify-prune";
 import { PACK_FLAGS, packPreflight } from "./verify-pack";
 import { runPackRegistry } from "./verify-pack-registry";
@@ -190,6 +191,8 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
   };
   const nodes: any[] = [];
   const pinnedShas: Record<string, string> = { ...spec.pinned };
+  // Only visited pinned leaves participate. A failed archive check leaves its observation unknown.
+  const pinnedFinished = new Map<string, unknown>();
   const markSkippedSubtree = (skipId: string, reason: string): void => {
     const sn = nodeById.get(skipId);
     if (!sn) return;
@@ -364,6 +367,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
     const pinnedShaRaw = Object.hasOwn(pinnedShas, n.id) ? pinnedShas[n.id] : undefined;
     const pinnedSha = pinnedShaRaw ? (pinnedShaRaw.startsWith("sha256:") ? pinnedShaRaw : "sha256:" + pinnedShaRaw) : "";
     if (pinnedSha) {
+      pinnedFinished.set(n.id, undefined);
       const arcDir = join(p.root, "archives");
       let entryPath = "";
       let entryZip = "";
@@ -412,6 +416,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
         return "NEUTRALIZED";
       }
       const rep = readArchiveReport(entryPath);
+      pinnedFinished.set(n.id, rep.finished);
       // Q9（语义主体在 pinned）：pinned report 的 target/spec_version 也要与冻结面比对；
       // 缺被比字段 fail-closed 判 stale。
       let pinnedStale = rep.data_source?.provenance?.status === "changed";
@@ -521,7 +526,7 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       ...(is13 ? { tree_contract_version: "1.3", blocking_projection: blockingProjection } : {}),
       tree_spec_sha256: spec.tree_spec_sha256,
       root: spec.root,
-      target: (spec as any).target ?? null,
+      target,
       nodes: sortedNodes.map((n) => ({
         id: n.node_id,
         verdict: n.verdict,
@@ -559,11 +564,13 @@ async function treeRun(env: Env, ctx: any, spec: TreeSpec, args: any): Promise<n
       tree_spec_id: spec.tree_spec_id,
       tree_spec_sha256: spec.tree_spec_sha256,
       round_id: roundId,
+      target,
+      advisory: { round_gap: roundGap(roundStartedAt, pinnedFinished) },
       verdict,
       ...(blockingProjection ? { blocking_projection: blockingProjection } : {}),
       verdict_digest: verdictDigest,
       ...(instanceRun ? { instance_run: instanceRun } : {}),
-      audit: { generated_at: new Date().toISOString(), host: process.platform, duration_ms: 0 },
+      audit: { round_started_at: roundStartedAt, generated_at: new Date().toISOString(), host: process.platform, duration_ms: 0 },
       nodes,
       pinned: pinnedShas,
     };
