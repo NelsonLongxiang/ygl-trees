@@ -4,6 +4,21 @@
 本文件记录 **契约版本** 与 **语料版本** 的演进差异。ygl-trees 主仓 CHANGELOG 记产品版本；这里只记「验证器语义」的变更，
 因为报告的可重放性依赖这两个版本号，而它们与产品版本不是同一根时间轴。
 
+## contract_version 1.6 + corpus_version 1.8（2026-12-19，#518 S19：VU 依赖与短路；#94 优先 5 选 A）
+
+- **新增形态 `vu[].requires?: { vu, when }[]`（只改 TS；Rust 未跟，按 #94「Rust 非权威」继续排队）**：
+  1. 一条 `requires` 指向本 spec 里另一个 VU 及其须给出的结论（四值闭集之一）。任一条不满足 → **本单元不执行**。
+  2. 被短路的单元判 **`NEEDS-MATERIAL`**（不新增第五个 verdict）：它是「本次无法给出结论」而非「不通过」，所以不会把一次没跑的验证报成 FAIL。`evidence.short_circuited = { by, expected, got, all_unmet }` 点名是哪个上游触发的；链式短路逐级传播。`witness` 如实为零扫描面。
+  3. `requires` 同时是排序边：被依赖者先执行（`topoOrder`）。不带 `requires` 的 spec 不加任何边，排序逐项不变。
+  4. 形状校验逐条点名：引用未知单元 / 自依赖 / `when` 不在闭集 / `requires` 成环 / 非数组。
+- **版本门（fail-closed）**：1.1–1.4 的 spec 携带 `requires` → `version_shape` 入口拒跑，点名出问题的 VU 与「bump the spec to 1.6」。这一半必须先于语义落地：引擎对 VU 的未知键不设防，只加字段不设门会让新形态被静默冻结进旧版本的字节。
+- **版本序与合并前提**：1.5 是 #518 S18（VU 标签与负责人，#572）的增量，另片合入；S18 先把语料升到 `1.7`（67 → 69 例），所以本片取 **`1.8`**。S18 认领与开 PR 在先，本片在其后合入；合并时须：① 在 `KNOWN_CONTRACT_VERSIONS` 与各 `isContractAtLeastN` 补 `"1.5"`；② 在两片用例的并集（71 例）上重新 `freeze.mjs --write`——上面的 digest 只覆盖本片独立冻结的结果。
+- **向后兼容**：不带 `requires` 的 1.1–1.4 spec 结论与字节不变；既有 67 例历史语料字节零变更。
+- **语料差异（只增不改，67 例 → 69 例，digest `8944fc3b…` → `45a472bb…`）**：
+  - 新增 `requires-short-circuit-1_6`（FAIL：V1 违规行 FAIL → V2 短路 NEEDS-MATERIAL → V3 链式短路；overall 仍 FAIL）；
+  - 新增 `red-requires-1_4`（THROW：declared 1.4 携带 `vu[].requires`）。
+- **参数化（同属优先 5 第二片的另一半）本版不做**：它改的是「冻结」这一核心性质，有四个决定须先定（参数来源、是否进 `payload_sha256`、防被检方选参数绕过、只能进字面量位置），建议拆成独立一片评审。
+
 ## contract_version 1.4 + corpus_version 1.6（2026-12-18，#518 S8：失败沉淀规则与策略组入语料）
 
 - **只改 TS（契约 1.4 语义不变，所有既有 53 例历史语料字节零变更）**：

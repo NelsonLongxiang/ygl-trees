@@ -75,9 +75,11 @@ describe("contract 1.4 (#518 S2): count/exists predicate scan scope & version ga
     `,
   );
 
-  it("advertises 1.4 in CONTRACT_VERSION/KNOWN_CONTRACT_VERSIONS and rejects 1.5", async () => {
-    expect(CONTRACT_VERSION).toBe("1.4");
-    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4"]);
+  // #518 S19 raised CONTRACT_VERSION to 1.6 (vu[].requires). 1.5 is #518 S18's increment (#572), not merged:
+  // it stays unadvertised and refused here until that PR lands and updates this very line.
+  it("advertises 1.6 in CONTRACT_VERSION/KNOWN_CONTRACT_VERSIONS and rejects 1.5", async () => {
+    expect(CONTRACT_VERSION).toBe("1.6");
+    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4", "1.6"]);
     await expect(
       exec(dbPath, mkSpec("1.5", [unit("V1", { type: "exists", predicate: { from: "orders", select: ["id"] }, expect: true })])),
     ).rejects.toThrow("unsupported contract_version 1.5");

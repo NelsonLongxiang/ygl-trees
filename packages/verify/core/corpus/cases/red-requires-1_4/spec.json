@@ -1,0 +1,61 @@
+{
+  "contract_version": "1.4",
+  "spec_id": "spec_red_requires_1_4",
+  "spec_version": 1,
+  "title": "a 1.4 spec must not carry vu[].requires",
+  "domain": "contract-1.6",
+  "created": "2026-12-19T00:00:00.000Z",
+  "runtime_min": "1",
+  "verifier": {
+    "engine_version": "0.1.0",
+    "corpus_version": "1.8"
+  },
+  "as_of": {
+    "kind": "snapshot",
+    "value": "2026-12-19T00:00:00.000Z"
+  },
+  "attachments": [],
+  "sealed": {
+    "review": false
+  },
+  "vu": [
+    {
+      "id": "V1",
+      "role": "assert",
+      "title": "V1",
+      "severity": "S1",
+      "source_clause": "1.4 spec 不得携带 1.6 形态",
+      "expected_from": {
+        "kind": "explicit",
+        "note": "fixture"
+      },
+      "checker": {
+        "type": "sql",
+        "sql": "SELECT id FROM orders WHERE amount > 1000",
+        "fail_when": "rows>0"
+      }
+    },
+    {
+      "id": "V2",
+      "role": "assert",
+      "title": "V2",
+      "severity": "S1",
+      "source_clause": "1.4 spec 不得携带 1.6 形态",
+      "expected_from": {
+        "kind": "explicit",
+        "note": "fixture"
+      },
+      "requires": [
+        {
+          "vu": "V1",
+          "when": "PASS"
+        }
+      ],
+      "checker": {
+        "type": "sql",
+        "sql": "SELECT id FROM orders WHERE amount > 5",
+        "fail_when": "rows>0"
+      }
+    }
+  ]
+}

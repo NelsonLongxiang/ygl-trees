@@ -64,10 +64,11 @@ describe("contract 1.3 version gate", () => {
     finally { runner.close(); }
   };
 
-  it("the engine runs 1.1, 1.2, 1.3 and 1.4; prepare's baseline stamp stays 1.2", () => {
-    expect(CONTRACT_VERSION).toBe("1.4");
+  // #518 S19 added 1.6; 1.5 (#518 S18, #572) is not merged and is not advertised here yet.
+  it("the engine runs 1.1, 1.2, 1.3, 1.4 and 1.6; prepare's baseline stamp stays 1.2", () => {
+    expect(CONTRACT_VERSION).toBe("1.6");
     expect(BASELINE_CONTRACT_VERSION).toBe("1.2");
-    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4"]);
+    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4", "1.6"]);
   });
 
   it("a 1.3 spec with not-glob runs: no entry outside package/ → PASS, with the rendered SQL in the witness", async () => {
