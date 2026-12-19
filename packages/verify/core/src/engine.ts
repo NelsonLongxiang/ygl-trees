@@ -1362,6 +1362,11 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
   // 1.5 tags: syntax only (lower-case slug, the same token form pack tags use); the vocabulary is deliberately open.
   if (isContractAtLeast15(spec.contract_version)) {
     for (const vu of spec.vu ?? []) {
+      // The shape is part of the contract: `tags` is `string[]`, so a string or a null is refused
+      // here rather than iterated or written into the report as it is.
+      if (vu.tags !== undefined && !Array.isArray(vu.tags)) {
+        throw new Error(`${vu.id}: VU tags must be an array of lower-case slugs (contract 1.5)`);
+      }
       for (const tag of vu.tags ?? []) {
         if (typeof tag !== "string" || !VU_TAG_RE.test(tag)) {
           throw new Error(`${vu.id}: VU tag ${JSON.stringify(tag)} is not a lower-case slug (contract 1.5) — expected ${String(VU_TAG_RE)}`);

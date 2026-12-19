@@ -118,7 +118,78 @@ describe("contract 1.5 (#518 优先 4): VU tags & owner", () => {
     for (const bad of ["SDK", "has space", "-lead", "a/b"]) {
       await expect(exec(mkSpec("1.5", [unit("V1", { tags: [bad] })]))).rejects.toThrow(/V1: VU tag .* is not a lower-case slug/);
     }
+    // The length bound is part of the syntax: 64 chars passes, 65 does not.
+    expect(await exec(mkSpec("1.5", [unit("V1", { tags: ["a".repeat(64)] })]))).toBeTruthy();
+    await expect(exec(mkSpec("1.5", [unit("V1", { tags: ["a".repeat(65)] })]))).rejects.toThrow(/V1: VU tag .* is not a lower-case slug/);
     await expect(exec(mkSpec("1.5", [unit("V1", { owner: "   " })]))).rejects.toThrow(/V1: VU owner must be a non-empty string/);
     await expect(exec(mkSpec("1.5", [unit("V1", { owner: "" })]))).rejects.toThrow(/V1: VU owner must be a non-empty string/);
+  });
+
+  // Review round 2 (#572, node-a): the shape is part of the contract. A string was iterated
+  // character by character and accepted, a null was written out as null, and {} threw a raw
+  // TypeError — all under a 1.5 spec that should have refused them.
+  it("refuses a tags value that is not an array, in the same voice as the owner rule", async () => {
+    for (const bad of ["abc", null, {}]) {
+      await expect(exec(mkSpec("1.5", [unit("V1", { tags: bad })]))).rejects.toThrow(
+        /V1: VU tags must be an array of lower-case slugs \(contract 1\.5\)/,
+      );
+    }
+    // A non-array is refused under 1.1-1.4 by the version gate first, not by the shape check.
+    for (const version of ["1.1", "1.2", "1.3", "1.4"]) {
+      await expect(exec(mkSpec(version, [unit("V1", { tags: "abc" })]))).rejects.toThrow(/version_shape/);
+    }
+  });
+
+  // Review round 2: a 1.5 spec keeps the 1.3 guarantees. Removing 1.5 from isContractAtLeast13
+  // used to survive the whole suite, so a 1.5 spec using glob was never exercised.
+  it("a 1.5 spec still uses glob: the 1.3 shape stays available under 1.5", async () => {
+    const globSpec = mkSpec("1.5", [
+      unit("V1", {
+        tags: ["sdk"],
+        checker: {
+          type: "sql",
+          predicate: {
+            from: "orders",
+            select: ["id"],
+            where: { op: "and", conditions: [{ col: "status", op: "glob", value: "o*" }] },
+          },
+          fail_when: "rows>0",
+        },
+      }),
+    ]);
+    const report = await exec(globSpec);
+    expect(report.contract_version).toBe("1.5");
+    // Two rows match 'o*' (both status values are 'ok' except row 2 which is 'bad').
+    expect(report.vu[0].verdict).toBe("FAIL");
+    expect(report.vu[0].tags).toEqual(["sdk"]);
+  });
+
+  // Review round 2: a 1.5 spec keeps the 1.4 guarantee too — an empty scan scope is NEEDS-MATERIAL.
+  it("a 1.5 spec still judges an empty scan scope NEEDS-MATERIAL", async () => {
+    const emptyScan = { op: "and", conditions: [{ col: "batch", op: "=", value: "never-a-batch" }] };
+    const report = await exec(
+      mkSpec("1.5", [
+        unit("V1", {
+          tags: ["sdk"],
+          checker: {
+            type: "count",
+            predicate: {
+              from: "orders",
+              select: ["id"],
+              scan: emptyScan,
+              where: { op: "and", conditions: [{ col: "status", op: "=", value: "bad" }] },
+            },
+            op: ">=",
+            value: 1,
+          },
+        }),
+      ]),
+    );
+    expect(report.contract_version).toBe("1.5");
+    expect(report.vu[0].verdict).toBe("NEEDS-MATERIAL");
+    expect(report.vu[0].witness?.rows_scanned).toBe(0);
+    expect(report.vu[0].witness?.rows_matched).toBe(0);
+    expect(report.overall).toBe("NEEDS-MATERIAL");
+    expect(report.vu[0].tags).toEqual(["sdk"]);
   });
 });
