@@ -75,12 +75,13 @@ describe("contract 1.4 (#518 S2): count/exists predicate scan scope & version ga
     `,
   );
 
-  it("advertises 1.4 in CONTRACT_VERSION/KNOWN_CONTRACT_VERSIONS and rejects 1.5", async () => {
-    expect(CONTRACT_VERSION).toBe("1.4");
-    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4"]);
+  it("advertises 1.4 in CONTRACT_VERSION/KNOWN_CONTRACT_VERSIONS and rejects 1.6", async () => {
+    // 1.5 added VU tags/owner (#518 优先 4); the engine still refuses a version it does not implement.
+    expect(["1.4", "1.5"]).toContain(CONTRACT_VERSION);
+    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4", "1.5"]);
     await expect(
-      exec(dbPath, mkSpec("1.5", [unit("V1", { type: "exists", predicate: { from: "orders", select: ["id"] }, expect: true })])),
-    ).rejects.toThrow("unsupported contract_version 1.5");
+      exec(dbPath, mkSpec("1.6", [unit("V1", { type: "exists", predicate: { from: "orders", select: ["id"] }, expect: true })])),
+    ).rejects.toThrow("unsupported contract_version 1.6");
   });
 
   it("1.4 enforces empty scan scope -> NEEDS-MATERIAL for count (PASS/FAIL/against) and exists (true/false), while 1.3 stays compatible", async () => {

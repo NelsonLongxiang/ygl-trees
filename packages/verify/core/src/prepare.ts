@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 
 import { validateCompareSpec } from "./compare";
 import { BASELINE_CONTRACT_VERSION, CORPUS_VERSION, PRAGMA_SOURCES } from "./contract";
-import { containsVerbatim, outputColumnsOf, renderPredicate, renderScan, renderViews, uses13Shapes } from "./engine";
+import { containsVerbatim, outputColumnsOf, renderPredicate, renderScan, renderViews, uses13Shapes, uses15Shapes } from "./engine";
 import type {
   Checker,
   DerivedSource,
@@ -1011,6 +1011,8 @@ export async function prepareSpec(materialText: string, opts: PrepareOptions): P
   } as VerifySpec;
   if (opts.views !== undefined && opts.views.length > 0) spec.views = opts.views;
   if (uses13Shapes(spec)) spec.contract_version = "1.3";
+  // 1.5: stamp the higher version only when the spec actually carries VU tags / owner.
+  if (uses15Shapes(spec)) spec.contract_version = "1.5";
 
   // P4：红队门禁（调用方注入；未注入 = 未验证，不得落 ready）
   if (!opts.redteam) {

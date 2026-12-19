@@ -1,0 +1,15 @@
+{
+  "checker": "sql",
+  "domain": "contract-1.5",
+  "tags": [
+    "pass",
+    "vu-metadata",
+    "tags",
+    "owner"
+  ],
+  "expects": "PASS：1.5 VU 的 tags/owner 逐字进报告 vu[]；未声明则不出现；verdict/overall 不变",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS"
+  }
+}
