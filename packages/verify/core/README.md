@@ -36,8 +36,9 @@ console.log(report.overall, report.summary);        // 判定在报告里，不�
 
 红队案例用 `case.json` 的 `expect_throw: "<regex>"` 表达「必须被拒绝」（不写期望报告）；每条红队案例各自钉住拒绝理由，门禁不做 join 匹配。
 
-`corpus/cases/<case>/` 每例含 `case.json`（元数据/标签）、`db.sql`（SQLite 种子，文本可 review）、
+`corpus/cases/<case>/` 每例含 `case.json`（元数据/标签/失败沉淀 `rule_id` 与 `origin`）、`db.sql`（SQLite 种子，文本可 review）、
 `spec.json`、`expected-report.json`（**期望投影**：overall/summary/verdict/witness 口径）。
+`corpus/policies/<policy>.json` 存放 Tree Contract 1.3 策略组语料（`policy_id`、`rule_ids`、`provenance`、`tree_spec` 与正反 `scenarios`），随 `corpus/cases/**` 一并冻结进 `corpus/manifest.json`。每个场景显式提供全部叶子的五值判定，负例以 `negative_witness`（`leaf`、`verdict`）钉住实际执行的失败或基础设施阻塞叶子。
 `corpus/run.ts` 逐例物化数据库、跑引擎、与期望投影比对——七型各有至少一例，
 `tests/corpus.spec.ts` 把这条门禁钉住。
 
@@ -45,7 +46,7 @@ console.log(report.overall, report.summary);        // 判定在报告里，不�
 
 ## 状态
 
-- 契约 1.3；语料版本与冻结文件清单见 `corpus/manifest.json`，`ygl-trees verify self-check` 的 corpus-cases 环逐例实跑。
+- 契约 1.4；语料版本与冻结文件清单见 `corpus/manifest.json`，`ygl-trees verify self-check` 的 `corpus-cases` 与 `corpus-policies` 环逐例实跑。
 - 引擎 + SQLite runner（`src/engine.ts`、`src/sqlite-runner.ts`）、canonical JSON（JCS 子集，`src/canonical.ts`）、prepare 流水线（P0–P5，`src/prepare.ts`）、封包与签名（`src/signature.ts`，见 [docs/verify-signing.md](../../../docs/verify-signing.md)）、仓库准入（`src/meta.ts`）。
 - 命令面在 CLI 的 `verify` 命令组（submit / prepare / run / report / trace / archive / meta / self-check 等），MCP 经 `verify` 工具调用同一条管线。
 - Rust 二进制在 [`rust/yglverify`](../../../rust/yglverify/README.md)。

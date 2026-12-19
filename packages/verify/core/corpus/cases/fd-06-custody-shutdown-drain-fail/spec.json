@@ -1,0 +1,188 @@
+{
+  "contract_version": "1.4",
+  "spec_id": "spec_fd_06_custody_shutdown_drain_fail",
+  "spec_version": 1,
+  "verifier": {
+    "engine_version": "0.1.0",
+    "corpus_version": "1.6"
+  },
+  "as_of": {
+    "kind": "snapshot",
+    "value": "2026-10-19T00:00:00.000Z"
+  },
+  "attachments": [],
+  "sealed": {
+    "review": false
+  },
+  "vu": [
+    {
+      "id": "S1",
+      "role": "source",
+      "title": "Table counts before custody read",
+      "severity": "S3",
+      "source_clause": "Business and receipt row counts prior to custody read",
+      "expected_from": {
+        "quote": "Business and receipt row counts prior to custody read",
+        "locator": "ygl-trees#540#issuecomment-7833414656:1"
+      },
+      "checker": {
+        "type": "sql",
+        "sql": "select table_name, row_count from table_counts_before where batch = 'r1' order by table_name"
+      },
+      "outputs": [
+        "rows"
+      ]
+    },
+    {
+      "id": "V1",
+      "role": "assert",
+      "title": "Deleted-project default read denied and custody role read-only",
+      "severity": "S1",
+      "source_clause": "N04: default read after project delete must be denied and custody read must remain isolated from writes",
+      "expected_from": {
+        "quote": "N04: default read after project delete must be denied and custody read must remain isolated from writes",
+        "locator": "ygl-trees#540#issuecomment-7833414656:1"
+      },
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "custody_access_probes",
+          "select": [
+            "probe_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "or",
+            "conditions": [
+              {
+                "op": "and",
+                "conditions": [
+                  {
+                    "col": "project_deleted",
+                    "op": "=",
+                    "value": 1
+                  },
+                  {
+                    "col": "role",
+                    "op": "=",
+                    "value": "default"
+                  },
+                  {
+                    "col": "allowed",
+                    "op": "=",
+                    "value": 1
+                  }
+                ]
+              },
+              {
+                "op": "and",
+                "conditions": [
+                  {
+                    "col": "role",
+                    "op": "=",
+                    "value": "custody"
+                  },
+                  {
+                    "col": "requested_op",
+                    "op": "=",
+                    "value": "write"
+                  },
+                  {
+                    "col": "allowed",
+                    "op": "=",
+                    "value": 1
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "op": "==",
+        "value": 0
+      }
+    },
+    {
+      "id": "V2",
+      "role": "assert",
+      "title": "Custody read does not mutate business or receipt counts",
+      "severity": "S1",
+      "source_clause": "N04: historical custody read preserves exact business and receipt row counts",
+      "expected_from": {
+        "quote": "N04: historical custody read preserves exact business and receipt row counts",
+        "locator": "ygl-trees#540#issuecomment-7833414656:1"
+      },
+      "checker": {
+        "type": "sql-pair",
+        "left": {
+          "from": "$vu:S1",
+          "key": "table_name",
+          "value": "row_count"
+        },
+        "right": {
+          "table": "table_counts_after",
+          "key": "table_name",
+          "value": "row_count"
+        },
+        "compare": {
+          "mode": "exact",
+          "cardinality": "1:1"
+        }
+      }
+    },
+    {
+      "id": "V3",
+      "role": "assert",
+      "title": "Managed shutdown drains in-flight tx with known outcome and blocks new borrows",
+      "severity": "S1",
+      "source_clause": "Owner/invocation shutdown must drain accepted tx to determinable outcome and refuse post-close borrows",
+      "expected_from": {
+        "quote": "Owner/invocation shutdown must drain accepted tx to determinable outcome and refuse post-close borrows",
+        "locator": "ygl-trees#540#issuecomment-7833414656:2"
+      },
+      "checker": {
+        "type": "exists",
+        "predicate": {
+          "from": "shutdown_tx_probes",
+          "select": [
+            "probe_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "or",
+            "conditions": [
+              {
+                "col": "outcome_known",
+                "op": "=",
+                "value": 0
+              },
+              {
+                "col": "post_close_borrow_allowed",
+                "op": "=",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "expect": false
+      }
+    }
+  ]
+}

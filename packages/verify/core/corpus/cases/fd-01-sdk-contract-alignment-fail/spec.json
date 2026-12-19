@@ -1,0 +1,149 @@
+{
+  "contract_version": "1.4",
+  "spec_id": "spec_fd_01_sdk_contract_alignment_fail",
+  "spec_version": 1,
+  "verifier": {
+    "engine_version": "0.1.0",
+    "corpus_version": "1.6"
+  },
+  "as_of": {
+    "kind": "snapshot",
+    "value": "2026-10-19T00:00:00.000Z"
+  },
+  "attachments": [],
+  "sealed": {
+    "review": false
+  },
+  "vu": [
+    {
+      "id": "V1",
+      "role": "assert",
+      "title": "Narrow-request action declares endpoint guard",
+      "severity": "S1",
+      "source_clause": "D2: every narrow-request action must guard at least one endpoint",
+      "expected_from": {
+        "quote": "D2: every narrow-request action must guard at least one endpoint",
+        "locator": "ygl-trees#535#issuecomment-7830367675:1"
+      },
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "sdk_actions",
+          "select": [
+            "action_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "narrow_required",
+                "op": "=",
+                "value": 1
+              },
+              {
+                "col": "endpoint_guarded",
+                "op": "=",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "op": "==",
+        "value": 0
+      }
+    },
+    {
+      "id": "V2",
+      "role": "assert",
+      "title": "Real CLI relation endpoints accepted by response schema",
+      "severity": "S1",
+      "source_clause": "V05: response schema must accept valid mixed CLI endpoints",
+      "expected_from": {
+        "quote": "V05: response schema must accept valid mixed CLI endpoints",
+        "locator": "ygl-trees#535#issuecomment-7830367675:2"
+      },
+      "checker": {
+        "type": "exists",
+        "predicate": {
+          "from": "cli_response_samples",
+          "select": [
+            "sample_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "schema_accepted",
+                "op": "=",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "expect": false
+      }
+    },
+    {
+      "id": "V3",
+      "role": "assert",
+      "title": "Advertised capability entries are implemented",
+      "severity": "S1",
+      "source_clause": "D4: advertised capability matrix must match shipped entries",
+      "expected_from": {
+        "quote": "D4: advertised capability matrix must match shipped entries",
+        "locator": "ygl-trees#535#issuecomment-7830367675:3"
+      },
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "sdk_actions",
+          "select": [
+            "action_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "entry_implemented",
+                "op": "=",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "op": "==",
+        "value": 0
+      }
+    }
+  ]
+}

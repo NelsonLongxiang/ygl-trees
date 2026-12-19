@@ -1,0 +1,27 @@
+{
+  "rule_id": "FD-02",
+  "polarity": "positive",
+  "checker": "sql-pair",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#537,ygl-trees#540",
+    "comment": "ygl-trees#537#issuecomment-7835070848,ygl-trees#540#issuecomment-7835528972",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "node-a,8ef12279",
+    "failure_class": "unrebased-integration-conflict-and-derived-artifact-drift"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-02",
+    "ygl#537",
+    "ygl#540",
+    "integration",
+    "positive"
+  ],
+  "expects": "PASS：合成树零冲突且生成产物（types.generated.ts / verify/meta.json）哈希与合并后契约一致",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS"
+  }
+}

@@ -1,0 +1,114 @@
+{
+  "contract_version": "1.4",
+  "spec_id": "spec_fd_04_commit_knowledge_precheck_pass",
+  "spec_version": 1,
+  "verifier": {
+    "engine_version": "0.1.0",
+    "corpus_version": "1.6"
+  },
+  "as_of": {
+    "kind": "snapshot",
+    "value": "2026-10-19T00:00:00.000Z"
+  },
+  "attachments": [],
+  "sealed": {
+    "review": false
+  },
+  "vu": [
+    {
+      "id": "V1",
+      "role": "assert",
+      "title": "Admission rejection never claims not_committed over prior receipt",
+      "severity": "S1",
+      "source_clause": "V07: rejecting a retry must not report commit_knowledge=not_committed when prior receipt exists",
+      "expected_from": {
+        "quote": "V07: rejecting a retry must not report commit_knowledge=not_committed when prior receipt exists",
+        "locator": "ygl-trees#538#issuecomment-7833034517:3"
+      },
+      "checker": {
+        "type": "exists",
+        "predicate": {
+          "from": "admission_rejections",
+          "select": [
+            "call_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "prior_committed_receipts",
+                "op": ">",
+                "value": 0
+              },
+              {
+                "col": "commit_knowledge",
+                "op": "=",
+                "value": "not_committed"
+              }
+            ]
+          }
+        },
+        "expect": false
+      }
+    },
+    {
+      "id": "V2",
+      "role": "assert",
+      "title": "Oversized match requests consistently fail rc=2 before lookup",
+      "severity": "S1",
+      "source_clause": "V07/D3: canonical intent byte limit must reject rc=2 regardless of receipt existence",
+      "expected_from": {
+        "quote": "V07/D3: canonical intent byte limit must reject rc=2 regardless of receipt existence",
+        "locator": "ygl-trees#538#issuecomment-7833034517:4"
+      },
+      "checker": {
+        "type": "count",
+        "predicate": {
+          "from": "oversize_match_probes",
+          "select": [
+            "probe_id"
+          ],
+          "scan": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "batch",
+                "op": "=",
+                "value": "r1"
+              }
+            ]
+          },
+          "where": {
+            "op": "and",
+            "conditions": [
+              {
+                "col": "payload_bytes",
+                "op": ">",
+                "value": {
+                  "col": "limit_bytes"
+                }
+              },
+              {
+                "col": "exit_code",
+                "op": "!=",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "op": "==",
+        "value": 0
+      }
+    }
+  ]
+}

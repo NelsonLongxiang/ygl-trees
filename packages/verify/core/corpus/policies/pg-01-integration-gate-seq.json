@@ -1,0 +1,131 @@
+{
+  "policy_id": "PG-01",
+  "title": "Merge-first sequential integration gate with non-blocking advisory lint",
+  "rule_ids": [
+    "FD-02",
+    "FD-03"
+  ],
+  "provenance": {
+    "date": "2026-12-18",
+    "sources": [
+      "ygl-trees#537#issuecomment-7835070848",
+      "ygl-trees#538#issuecomment-7833034517",
+      "ygl-trees#540#issuecomment-7835528972"
+    ],
+    "summary": "Unrebased merge conflicts must short-circuit downstream generated-artifact and schema-SSOT checks via seq so unmerged heads never claim integration PASS; advisory doc sync warns without blocking."
+  },
+  "tree_spec": {
+    "tree_spec_version": 1,
+    "tree_contract_version": "1.3",
+    "root": "integration_gate",
+    "nodes": [
+      {
+        "id": "integration_gate",
+        "kind": "group",
+        "aggregate": "all_pass",
+        "children": [
+          "merge_chain",
+          "advisory_notes"
+        ]
+      },
+      {
+        "id": "merge_chain",
+        "kind": "group",
+        "aggregate": "seq",
+        "severity": "block",
+        "children": [
+          "merge_clean",
+          "derived_sync",
+          "schema_ssot"
+        ]
+      },
+      {
+        "id": "merge_clean",
+        "kind": "leaf",
+        "spec_id": "spec_fd_02_integration_artifact_sync_pass"
+      },
+      {
+        "id": "derived_sync",
+        "kind": "leaf",
+        "spec_id": "spec_fd_02_integration_artifact_sync_pass"
+      },
+      {
+        "id": "schema_ssot",
+        "kind": "leaf",
+        "spec_id": "spec_fd_03_schema_ssot_head_conflict_pass"
+      },
+      {
+        "id": "advisory_notes",
+        "kind": "leaf",
+        "severity": "warn",
+        "spec_id": "spec_fd_03_schema_ssot_head_conflict_pass"
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "positive-clean-merge-all-pass",
+      "polarity": "positive",
+      "leaf_verdicts": {
+        "merge_clean": "PASS",
+        "derived_sync": "PASS",
+        "schema_ssot": "PASS",
+        "advisory_notes": "PASS"
+      },
+      "expect": {
+        "verdict": "PASS",
+        "blocked": false,
+        "skipped": [],
+        "blocking_nodes": [],
+        "warning_nodes": []
+      }
+    },
+    {
+      "name": "positive-advisory-warn-does-not-block",
+      "polarity": "positive",
+      "leaf_verdicts": {
+        "merge_clean": "PASS",
+        "derived_sync": "PASS",
+        "schema_ssot": "PASS",
+        "advisory_notes": "FAIL"
+      },
+      "expect": {
+        "verdict": "FAIL",
+        "blocked": false,
+        "skipped": [],
+        "blocking_nodes": [],
+        "warning_nodes": [
+          "advisory_notes"
+        ]
+      }
+    },
+    {
+      "name": "negative-merge-conflict-short-circuits-downstream",
+      "polarity": "negative",
+      "leaf_verdicts": {
+        "merge_clean": "FAIL",
+        "derived_sync": "PASS",
+        "schema_ssot": "PASS",
+        "advisory_notes": "PASS"
+      },
+      "expect": {
+        "verdict": "FAIL",
+        "blocked": true,
+        "skipped": [
+          "derived_sync",
+          "schema_ssot"
+        ],
+        "blocking_nodes": [
+          "integration_gate",
+          "merge_chain",
+          "merge_clean"
+        ],
+        "warning_nodes": []
+      },
+      "negative_witness": {
+        "leaf": "merge_clean",
+        "verdict": "FAIL"
+      }
+    }
+  ]
+}

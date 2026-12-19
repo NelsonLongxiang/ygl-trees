@@ -1,0 +1,26 @@
+{
+  "rule_id": "FD-03",
+  "polarity": "positive",
+  "checker": "sql-pair",
+  "domain": "failure-distillation",
+  "origin": {
+    "pr": "ygl-trees#538",
+    "comment": "ygl-trees#538#issuecomment-7833034517",
+    "issue": "ygl-trees#289",
+    "date": "2026-12-18",
+    "reviewer": "8ef12279",
+    "failure_class": "duplicate-schema-divergence-and-ambiguous-output-head"
+  },
+  "tags": [
+    "#518-s8",
+    "FD-03",
+    "ygl#538",
+    "schema-ssot",
+    "positive"
+  ],
+  "expects": "PASS：D1/D2 同名 schema 哈希完全一致且最高版本并列时统一判 conflict",
+  "expect_verdicts": {
+    "V1": "PASS",
+    "V2": "PASS"
+  }
+}
