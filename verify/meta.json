@@ -205,7 +205,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "5d0dd94108823bba82438c79c526c2e2c305c511cf71f95eb109f05f81de13c3",
+      "sha256": "a1ec3d99cc2ab942e2b7cf99c460c404dc1ebb707c9c071fc286f4f07fd5c48e",
       "role": "gate"
     },
     {
@@ -2424,6 +2424,22 @@
       "reason": "Q4 axis seeds when CLI unavailable (#518 S15)",
       "actor": "8ef12279",
       "at": "2026-12-19T07:15:06.982Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "5d0dd94108823bba82438c79c526c2e2c305c511cf71f95eb109f05f81de13c3",
+      "new_sha256": "8fa5ed70bd1596f3090aa86c3a4fd9b32039739450787509c95415f725a9cf30",
+      "reason": "Q4 tree-run axis: neutral cwd, baseline-aware unavailable, fixture-pinned sampling (#518 S15 rework)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T08:53:46.285Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "8fa5ed70bd1596f3090aa86c3a4fd9b32039739450787509c95415f725a9cf30",
+      "new_sha256": "a1ec3d99cc2ab942e2b7cf99c460c404dc1ebb707c9c071fc286f4f07fd5c48e",
+      "reason": "Q4 tree-run axis: writable TMPDIR inside fixture home (#518 S15 rework)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T08:54:48.140Z"
     }
   ],
   "kind": "engine",

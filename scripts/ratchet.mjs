@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ const VALID_METRIC_KEYS = ["bundle_bytes", "web_dist_bytes", "cold_start_ms", "t
 const VALID_METRIC_SET = new Set(VALID_METRIC_KEYS);
 const platformFormat = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64})[ \t]*:[ \t]*\S/i;
+const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64}|统筹裁定\([0-9]{1,2}-[0-9]{1,2}\))[ \t]*:[ \t]*\S/i;
 
 const args = process.argv.slice(2);
 let writeCount = 0;
@@ -220,16 +220,33 @@ const TREE_RUN_UNAVAILABLE = -1;
 function treeRunMs() {
   // The axis needs a real CLI. Isolated fixtures (G6 byte-count tests) replace bin.cjs with a stub;
   // probing first lets them skip this axis instead of failing on a tree they cannot run.
-  const probe = spawnSync(process.execPath, [BIN, "--version"], { encoding: "utf8", timeout: 30_000 });
-  if (probe.status !== 0 || !/^\d+\.\d+\.\d+/.test(probe.stdout.trim())) return TREE_RUN_UNAVAILABLE;
+  // Everything runs with a cwd outside any repository: the CLI never discovers an enclosing
+  // repository, so the meta gate is not part of the measurement and a pending re-registration
+  // of a registered tool cannot break the sample.
   const home = mkdtempSync(join(tmpdir(), "ygl-ratchet-tree-"));
-  const env = { ...process.env, YGL_HOME: home, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
-  const cli = (args) => {
-    const r = spawnSync(process.execPath, [BIN, ...args, "--json"], { encoding: "utf8", env, timeout: 120_000 });
-    if (r.status !== 0) throw new Error("tree-run fixture failed (" + args.slice(0, 3).join(" ") + "): " + (r.stderr || r.stdout || r.status));
-    return JSON.parse(r.stdout);
-  };
+  // cwd must be outside any repository: with cwd inside one the CLI walks up to its .git and
+  // runs the meta gate (failing on the fixture home, and folding gate cost into the sample).
+  // Same rule as the tests' neutralCwd(): the filesystem root, refused if it carries any marker.
+  const cwd = parse(resolve(home)).root;
+  for (const marker of [".git", "AGENTS.md", "verify/meta.json", "verify/specs"]) {
+    if (existsSync(join(cwd, marker))) throw new Error("tree-run measurement cwd is not neutral: " + cwd);
+  }
+  // `verify tree run` writes its working copy under TMPDIR||TEMP||"."; give it a writable
+  // directory inside the fixture home so the neutral cwd stays read-only and nothing lands in
+  // the enclosing checkout (vitest points TMPDIR there).
+  const scratch = join(home, "scratch");
+  mkdirSync(scratch, { recursive: true });
+  const env = { ...process.env, YGL_HOME: home, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1", TMPDIR: scratch, TEMP: scratch, TMP: scratch };
+  const run = (args, opts = {}) =>
+    spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", env, cwd, timeout: 120_000, ...opts });
   try {
+    const probe = run(["--version"], { timeout: 30_000 });
+    if (probe.status !== 0 || !/^\d+\.\d+\.\d+/.test(probe.stdout.trim())) return TREE_RUN_UNAVAILABLE;
+    const cli = (args) => {
+      const r = run([...args, "--json"]);
+      if (r.status !== 0) throw new Error("tree-run fixture failed (" + args.slice(0, 3).join(" ") + "): " + (r.stderr || r.stdout || r.status));
+      return JSON.parse(r.stdout);
+    };
     cli(["db", "init"]);
     cli(["project", "new", "ratchet"]);
     const specId = "spec_ratchet";
@@ -262,7 +279,7 @@ function treeRunMs() {
     const treeId = cli(["verify", "tree", "prepare", submitted.material_id]).tree_spec_id;
     const sample = () => {
       const t0 = process.hrtime.bigint();
-      const r = spawnSync(process.execPath, [BIN, "verify", "tree", "run", treeId, "--db", snap, "--json"], { encoding: "utf8", env, timeout: 120_000 });
+      const r = run(["verify", "tree", "run", treeId, "--db", snap, "--json"]);
       const dt = Number(process.hrtime.bigint() - t0) / 1e6;
       if (r.status !== 0) throw new Error("tree run probe failed: " + (r.stderr || r.status));
       return dt;
@@ -378,12 +395,19 @@ for (const m of selectedMetric ? [selectedMetric] : METRICS) {
   const { base, baseSource } = resolveBaseline(metrics[m.key], m, platform);
   const tolerance = base === undefined ? 0 : Math.max(0, Math.round(base * m.toleranceRel));
   const platMeta = m.perPlatform ? { platform, base_source: baseSource } : {};
+  const rowMeta = { method: m.method, tolerance_rel: m.toleranceRel, ...platMeta };
   let value = m.measure();
   let retried = false;
   if (value === TREE_RUN_UNAVAILABLE) {
-    // No real CLI here (isolated byte-count fixtures stub bin.cjs). Report the axis as seeded with a
-    // null value so a missing baseline stays a seed, not a crash, and the reason says why it was not timed.
-    report.push({ metric: m.key, label: m.label, value: null, base: null, status: "seeded", reason: "cli-unavailable", ...platMeta });
+    // No real CLI here (isolated byte-count fixtures stub bin.cjs). With no baseline the axis seeds
+    // with a null value and says why it was not timed; with a baseline an unmeasurable axis must
+    // fail, otherwise a changed version string would quietly switch the gate off.
+    if (base !== undefined) {
+      failed = true;
+      report.push({ metric: m.key, label: m.label, value: null, base, tolerance, status: "unavailable", reason: "cli-unavailable", ...rowMeta });
+    } else {
+      report.push({ metric: m.key, label: m.label, value: null, base: null, status: "seeded", reason: "cli-unavailable", ...rowMeta });
+    }
     continue;
   }
 
@@ -398,7 +422,7 @@ for (const m of selectedMetric ? [selectedMetric] : METRICS) {
   const now = new Date().toISOString();
   if (base === undefined) {
     metrics[m.key] = writeMetricEntry(metrics[m.key], m, value, platform, now);
-    report.push({ metric: m.key, label: m.label, value, base: null, status: "seeded", ...platMeta });
+    report.push({ metric: m.key, label: m.label, value, base: null, status: "seeded", ...rowMeta });
     continue;
   }
 
@@ -409,23 +433,23 @@ for (const m of selectedMetric ? [selectedMetric] : METRICS) {
     // 按平台度量的指标只更新当前平台（by_platform[platform]），不覆盖其他平台基线。
     const status = value > base + tolerance ? "accepted" : value < base ? "tightened" : "rebaked";
     metrics[m.key] = writeMetricEntry(metrics[m.key], m, value, platform, now);
-    report.push({ metric: m.key, label: m.label, value, base, tolerance, status, ...platMeta });
+    report.push({ metric: m.key, label: m.label, value, base, tolerance, status, ...rowMeta, retried });
     continue;
   }
 
   if (value > base + tolerance) {
     failed = true;
-    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "regressed", retried, ...platMeta });
+    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "regressed", retried, ...rowMeta });
     continue;
   }
 
   if (value < base) {
     metrics[m.key] = writeMetricEntry(metrics[m.key], m, value, platform, now);
-    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "tightened", retried, ...platMeta });
+    report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "tightened", retried, ...rowMeta });
     continue;
   }
 
-  report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "held", retried, ...platMeta });
+  report.push({ metric: m.key, label: m.label, value, base, tolerance, status: "held", retried, ...rowMeta });
 }
 
 const next = selectedMetric ? { ...previous, _attribution: reason, metrics } : {
@@ -485,7 +509,7 @@ if (asJson) {
     console.log(`ratchet: ${seeded} metric(s) had no baseline — run \`node scripts/ratchet.mjs --write --reason "<ruling>: <why>"\` to seed the ratchet`);
   }
   for (const r of report) {
-    const mark = r.status === "regressed" ? "✗" : r.status === "held" ? "·" : r.status === "accepted" ? "!" : r.status === "rebaked" ? "~" : "✓";
+    const mark = r.status === "regressed" || r.status === "unavailable" ? "✗" : r.status === "held" ? "·" : r.status === "accepted" ? "!" : r.status === "rebaked" ? "~" : "✓";
     const delta = r.base === null ? "seed" : r.status === "tightened" ? `${r.base} → ${r.value}` : r.status === "regressed" ? `${r.base} → ${r.value} (tolerance +${r.tolerance})` : r.status === "accepted" ? `${r.base} → ${r.value} (accepted)` : String(r.value);
     const displayLabel = r.platform ? `${r.label} [${r.platform}]` : r.label;
     console.log(`  ${mark} ${displayLabel.padEnd(48)} ${delta}  [${r.status}]`);
