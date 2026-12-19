@@ -4,7 +4,7 @@
  * bring it to the same structure as a fresh `db migrate pg`, be idempotent, and the business face must refuse
  * a PG schema whose ledger version differs from this engine's SCHEMA_VERSION.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { assertNoPgPassword } from "./fixtures/pg-output-guard";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -98,6 +98,62 @@ describe.skipIf(!adminUrl)("#176 W5b PG upgrade replay (real PG)", () => {
     expect(JSON.parse(r.out)).toMatchObject({ steps: [], indexes_created: [], duplicate: true });
     expect(await structure(baseline)).toEqual(before);
   }, 60000);
+
+  it("#557 fresh replaces the v20 schema without copying workspace identity", async () => {
+    const target = await newDb("fresh20");
+    const seed = new DB(join(dir, "seed-fresh20.sqlite"), { lock: false });
+    try {
+      expect(seed.all("SELECT * FROM workspace_identity")).toHaveLength(1);
+      await migrateToPg(seed, target);
+      await withClient(target, async c => {
+        expect((await c.query("SELECT * FROM workspace_identity")).rows).toEqual([]);
+        await c.query("INSERT INTO projects(id,name,created,updated) VALUES('old','old','old','old')");
+        await c.query("CREATE TABLE unrelated (value text); INSERT INTO unrelated VALUES ('keep')");
+      });
+      await expect(migrateToPg(seed, target)).rejects.toThrow(/target already contains data/);
+      await migrateToPg(seed, target, true);
+      await withClient(target, async c => {
+        expect((await c.query("SELECT * FROM workspace_identity")).rows).toEqual([]);
+        expect((await c.query("SELECT id FROM projects WHERE id='old'")).rows).toEqual([]);
+        expect((await c.query("SELECT value FROM unrelated")).rows).toEqual([{ value: "keep" }]);
+      });
+      expect(seed.all("SELECT * FROM workspace_identity")).toHaveLength(1);
+    } finally { seed.close(); }
+  }, 60_000);
+
+  it("#557 verifies REAL values exactly across different decimal renderings and rolls back a changed value", async () => {
+    const target = await newDb("real20");
+    const seed = new DB(":memory:");
+    const values = [0.00001, -0.00001, 0, -0, 1e21, 1e-100, Number.MIN_VALUE, Number.MAX_VALUE, 0.1 + 0.2, 1 + Number.EPSILON];
+    try {
+      for (const [i, weight] of values.entries()) {
+        seed.run("INSERT INTO relations(id,src_type,src_id,dst_type,dst_id,weight) VALUES(?, 'node', ?, 'node', 'dst', ?)", [`r${i}`, `src${i}`, weight]);
+      }
+      await migrateToPg(seed, target);
+      await withClient(target, async c => {
+        const rows = (await c.query("SELECT id, weight FROM relations ORDER BY id")).rows;
+        expect(rows).toEqual(values.map((weight, i) => ({ id: `r${i}`, weight: weight === 0 ? 0 : weight })));
+      });
+      // Change an actual copied value inside the migration transaction before readback.
+      const { Client } = require("pg");
+      const query = Client.prototype.query;
+      let changed = false;
+      const spy = vi.spyOn(Client.prototype, "query").mockImplementation(async function (this: any, ...args: any[]) {
+        if (typeof args[0] === "string" && /^SELECT .* FROM "relations"$/.test(args[0])) {
+          await query.call(this, "UPDATE relations SET weight=1 WHERE id='r0'");
+          changed = true;
+        }
+        return query.apply(this, args);
+      });
+      try {
+        await expect(migrateToPg(seed, target, true)).rejects.toThrow(/Migration row values differ.*relations/);
+        expect(changed).toBe(true);
+      } finally { spy.mockRestore(); }
+      await withClient(target, async c => {
+        expect((await c.query("SELECT weight FROM relations WHERE id='r0'")).rows).toEqual([{ weight: values[0] }]);
+      });
+    } finally { seed.close(); }
+  }, 60_000);
 
   it("v14 notes and skills survive the ordered upgrades; PG scope filters and rescope match the CLI contract", async () => {
     const target = await newDb("scope15");

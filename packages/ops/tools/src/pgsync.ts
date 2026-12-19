@@ -35,6 +35,9 @@ export const MIRROR_TABLES = [
 /** Central-PG-authoritative tables migrated once via `db migrate pg`, never wiped by `db sync pg`. */
 const MIGRATE_TABLES = [...MIRROR_TABLES, "verifier_leases", "verifier_op_receipts"];
 
+/** Schema lifecycle includes the identity table, whose rows are never transferred (#289 C1). */
+const MIGRATE_SCHEMA_TABLES = [...MIGRATE_TABLES, "workspace_identity"];
+
 const V17_INST_ALTER = `ALTER TABLE verifier_instances ADD COLUMN IF NOT EXISTS incarnation text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS binding_rev integer NOT NULL DEFAULT 1`;
 const V17_RUN_ALTER = "ALTER TABLE verifier_runs " + [
   "mode text NOT NULL DEFAULT 'historical'", "lease_generation bigint NOT NULL DEFAULT 0",
@@ -479,12 +482,14 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
     await client.query("BEGIN");
     try {
       await client.query("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), true)", [schema]);
+      // Ensure double precision readback has enough digits for an exact binary64 round trip.
+      await client.query("SET LOCAL extra_float_digits = 3");
       if (fresh) {
-        for (const table of [...MIGRATE_TABLES].reverse()) {
+        for (const table of [...MIGRATE_SCHEMA_TABLES].reverse()) {
           await client.query(`DROP TABLE IF EXISTS "${table}" CASCADE`);
         }
       } else {
-        for (const table of MIGRATE_TABLES) {
+        for (const table of MIGRATE_SCHEMA_TABLES) {
           const found = await client.query(
             `SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1`, [table],
           );
@@ -500,7 +505,7 @@ export async function migrateToPg(db: DB, url: string, fresh = false): Promise<M
       }
       await createPgSchema(client, verNum >= 120000);
       // drift guard: hand-written DDL must match the live SQLite columns
-      for (const t of MIGRATE_TABLES) {
+      for (const t of MIGRATE_SCHEMA_TABLES) {
         const src = (db.all(`PRAGMA table_info(${t})`) as any[]).map((c) => c.name).sort();
         const dst = (
           await client.query(
@@ -584,14 +589,30 @@ function exactSourceRows(db: DB, table: string): any[] {
   return db.all(`SELECT ${select} FROM "${table}"`);
 }
 
-/** Compare copied rows with the SQLite text before an archive is published.
- * Both sides stay text: an int8 or INTEGER value above 2^53 must not pass through a JS number. */
+/** Compare copied rows before publishing the archive. Integer and text columns retain exact
+ * textual comparison. REAL columns compare round-tripped binary64 values with zero tolerance
+ * (signed zeros are equivalent, as in SQL); different decimal/exponent spellings are equivalent. */
 async function verifyCopiedRows(client: any, db: DB, table: string, expectedRows: any[]): Promise<void> {
   const columns = Object.keys(expectedRows[0] ?? {});
+  const realColumns = new Set(db.all<{ name: string; type: string }>(`PRAGMA table_info(${table})`)
+    .filter(c => pgType(c.type) === "double precision").map(c => c.name));
   const actual = (await client.query(`SELECT ${columns.map((c) => `CAST("${c}" AS TEXT) AS "${c}"`).join(",")} FROM "${table}"`)).rows;
-  const sort = (rows: string[]) => rows.sort();
-  const expected = sort(expectedRows.map((row) => JSON.stringify(columns.map((column) => row[column] === null || row[column] === undefined ? null : Buffer.isBuffer(row[column]) ? row[column].toString("hex") : String(row[column])))));
-  const found = sort(actual.map((row: any) => JSON.stringify(columns.map((column) => row[column] === null || row[column] === undefined ? null : String(row[column])))));
+  const normalize = (row: any, source: boolean) => JSON.stringify(columns.map(column => {
+    const value = row[column];
+    if (value === null || value === undefined) return null;
+    if (realColumns.has(column)) {
+      const number = Number(value);
+      // The SQLite driver returns REAL as a number. Reject unexpected storage types rather
+      // than treating malformed text, blanks or NaN as valid numbers.
+      if ((source && typeof value !== "number") || Number.isNaN(number)) {
+        throw new PgCapabilityError(`Migration row values differ from the SQLite source (table ${table}); PG transaction rolled back, SQLite archive not published`);
+      }
+      return String(number);
+    }
+    return Buffer.isBuffer(value) ? value.toString("hex") : String(value);
+  }));
+  const expected = expectedRows.map(row => normalize(row, true)).sort();
+  const found = actual.map((row: any) => normalize(row, false)).sort();
   if (expected.length !== found.length || expected.some((row, index) => row !== found[index])) {
     throw new PgCapabilityError(`Migration row values differ from the SQLite source (table ${table}); PG transaction rolled back, SQLite archive not published`);
   }
