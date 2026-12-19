@@ -53,7 +53,7 @@ export interface SelfCheckOptions {
   policyVerifier?: (policiesDir: string) => { ok: boolean; detail: string };
   /** 是否实跑语料（默认跑步；`--no-cases` 可关，用于快速自检）。 */
   runCases?: boolean;
-  /** 只校验前 N 例（调试用）。 */
+  /** 只加载并校验按名字排序的前 N 例（调试用）；缺省或 0 跑全部。 */
   caseLimit?: number;
 }
 
@@ -252,15 +252,17 @@ export async function selfCheck(opts: SelfCheckOptions = {}): Promise<SelfCheckR
       const casesDir = join(corpusDir, "cases");
       try {
         const before = Date.now();
-        const runs = await runCorpus(casesDir, opts.snapshot);
-        const limited = opts.caseLimit ? runs.slice(0, opts.caseLimit) : runs;
-        const failed = limited.filter((r) => r.diffs.length);
+        // #568: the limit must bound what is loaded and run. Slicing after a full run made
+        // `--limit 1` cost the same as all 67 cases (each one builds its own SQLite database),
+        // which pushed the self-check callers over the 60 s test timeout under two workers.
+        const runs = await runCorpus(casesDir, opts.snapshot, opts.caseLimit);
+        const failed = runs.filter((r) => r.diffs.length);
         items.push({
           id: "corpus-cases",
           status: failed.length ? "fail" : "ok",
           detail: failed.length
             ? failed.map((r) => `${r.name}: ${r.diffs.join("; ")}`).join(" | ")
-            : `${limited.length} case(s) in ${Date.now() - before}ms`,
+            : `${runs.length} case(s) in ${Date.now() - before}ms`,
         });
       } catch (e) {
         items.push({ id: "corpus-cases", status: "fail", detail: `runner threw: ${(e as Error).message}` });
