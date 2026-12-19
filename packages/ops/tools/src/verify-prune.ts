@@ -168,6 +168,11 @@ function hex(sha: unknown): string {
   return /^[0-9a-f]{64}$/.test(s) ? s : "";
 }
 
+/** Compare archive paths by the file they reach, including aliases and relocated archives. */
+function zipPath(p: string): string {
+  try { return realpathSync(p); } catch { return resolve(p); }
+}
+
 /** Is `file` a regular file inside `dir`, once links on both sides are resolved? A zip reached through a link or
  *  junction that leaves `archives/` sits outside it, whatever the path says (8fa2844 P1-2). */
 function insideRoot(dir: string, file: string): boolean {
@@ -395,10 +400,6 @@ export function planPrune(root: string, options: PruneOptions, extraPins: Iterab
   // but only what no kept report still needs. Archives outside the verify root, shared by a kept sidecar, or
   // named by an unreadable report's sidecar stay: a zip is sealed evidence and may live in another home.
   const archivesDir = join(root, "archives");
-  /** Compare archive paths by the file they reach, not the spelling a sidecar recorded. */
-  const zipPath = (p: string): string => {
-    try { return realpathSync(p); } catch { return resolve(p); }
-  };
   const sidecars = names(archivesDir).filter((n) => n.endsWith(".json")).map((n) => join(archivesDir, n));
   const keptSidecars = sidecars.filter((p) => keptRuns.has(basename(p, ".json")) || !byId.has(basename(p, ".json")));
   const retainedZips = new Set<string>();
@@ -654,8 +655,8 @@ function withPruneJournals<T>(targets: PruneTarget[], now: Date, apply: (journal
   }
 }
 
-/** Reports and archives are evidence, so apply re-reads the verify root instead of trusting the plan: anything a
- *  report written after planning now cites is skipped and left in place (the plan is a point in time). */
+/** Reports and archives are evidence. Each phase sees the files still on disk after the preceding phase,
+ *  including failed deletions and files written after planning. A surviving reference protects its evidence. */
 function stillReclaimable(plan: PrunePlan, kind: (typeof EVIDENCE_KINDS)[number], file: string): boolean {
   const { root } = plan;
   const dir = kind === "reports" ? "reports" : kind === "snapshots" ? "snapshots" : "archives";
@@ -663,26 +664,46 @@ function stillReclaimable(plan: PrunePlan, kind: (typeof EVIDENCE_KINDS)[number]
   if (kind === "reports") return true;
   const liveReports = new Set<string>();
   const cited = new Set<string>();
-  for (const n of names(join(root, "reports"))) {
-    if (!n.endsWith(".json") || plan.reports_delete.includes(join(root, "reports", n))) continue;
+  let reportNames: string[];
+  try {
+    reportNames = readdirSync(join(root, "reports"));
+  } catch (e: any) {
+    // An unreadable reports directory is not an empty one. Keep every planned sidecar, ZIP and snapshot.
+    throw Object.assign(new Error("cannot enumerate surviving reports"), { code: "PRUNE_ENUM", enumerationError: e, listed: join(root, "reports") });
+  }
+  for (const n of reportNames) {
+    if (!n.endsWith(".json")) continue;
     liveReports.add(basename(n, ".json"));
-    const r = readReport(join(root, "reports", n));
+    const report = join(root, "reports", n);
+    const r = readReport(report);
+    // A planned report that survived deletion may no longer be readable. Preserve snapshots until
+    // its references can be determined, even if some unrelated reports were successfully removed.
+    if (!r && kind === "snapshots" && plan.reports_delete.includes(report)) return false;
     if (r?.snapshot) for (const s of [r.snapshot, r.snapshot.slice(0, 12)]) cited.add(join(root, "snapshots", s + ".sqlite"));
   }
   if (kind === "sidecars") return !liveReports.has(basename(file, ".json"));
-  for (const n of names(join(root, "archives"))) {
+  if (kind === "snapshots") return !cited.has(resolve(file));
+  let archiveNames: string[];
+  try {
+    archiveNames = readdirSync(join(root, "archives"));
+  } catch (e: any) {
+    throw Object.assign(new Error("cannot enumerate surviving archives"), { code: "PRUNE_ENUM", enumerationError: e, listed: join(root, "archives") });
+  }
+  for (const n of archiveNames) {
     if (!n.endsWith(".json")) continue;
     const p = join(root, "archives", n);
-    if (plan.archives.sidecars.includes(p) && !liveReports.has(basename(n, ".json"))) continue;
     try {
       for (const a of archivesOf(JSON.parse(readFileSync(p, "utf8")))) {
         if (typeof a?.path !== "string") continue;
-        cited.add(resolve(a.path));
-        if (typeof a?.filename === "string" && a.filename && !existsSync(resolve(a.path))) cited.add(join(root, "archives", a.filename));
+        cited.add(zipPath(a.path));
+        if (typeof a?.filename === "string" && a.filename) cited.add(zipPath(join(root, "archives", a.filename)));
       }
-    } catch { /* unreadable: its zips stay */ }
+    } catch {
+      // An unreadable sidecar that was supposed to be deleted can still own a planned ZIP.
+      if (plan.archives.sidecars.includes(p)) return false;
+    }
   }
-  return !cited.has(resolve(file));
+  return !cited.has(zipPath(file));
 }
 
 /** Carry out a plan: superseded reports with their own sidecar, zips and snapshot, then the self-check history. */
@@ -696,10 +717,38 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, now
   const { path: log, storage_before, files } = journal;
   const deleted = { reports: 0, sidecars: 0, zips: 0, snapshots: 0, selfcheck_history: 0 };
   const failed: string[] = [];
+  const enumerationFailed = new Set<string>();
+  let reportsUnreadable = false;
+  const noteReportsUnreadable = (e: any) => {
+    reportsUnreadable = true;
+    const error = String(e?.code || e?.message || e);
+    const failure = join(root, "reports") + ": " + error;
+    if (!failed.includes(failure)) failed.push(failure);
+  };
   const results = history && selfcheckResults(history.repo);
   for (const kind of EVIDENCE_KINDS) {
     for (const file of files[kind]) {
-      if (!stillReclaimable(plan, kind, file)) {
+      if (!reportsUnreadable) {
+        try { readdirSync(join(root, "reports")); }
+        catch (e: any) { noteReportsUnreadable(e); }
+      }
+      if (reportsUnreadable) { writePruneRecord(journal, { event: "kept", kind, path: file, reason: "enumeration failed" }); continue; }
+      let reclaimable: boolean;
+      try {
+        reclaimable = stillReclaimable(plan, kind, file);
+      } catch (e: any) {
+        if (e?.code !== "PRUNE_ENUM") throw e;
+        const error = String(e.enumerationError?.code || e.enumerationError?.message || e.message);
+        const listed = e.listed;
+        const failure = listed + ": " + error;
+        if (!enumerationFailed.has(failure)) {
+          enumerationFailed.add(failure);
+          failed.push(failure);
+        }
+        writePruneRecord(journal, { event: "kept", kind, path: file, reason: "enumeration failed: " + error });
+        continue;
+      }
+      if (!reclaimable) {
         writePruneRecord(journal, { event: "kept", kind, path: file, reason: "cited after planning" });
         continue;
       }
@@ -744,7 +793,15 @@ function executePrune({ plan, history }: PruneTarget, journal: PruneJournal, now
       writeFileSync(join(root, ".list-index-dirty"), process.pid + ":" + Date.now() + ":" + Math.random(), { mode: 0o600 });
     } catch { /* no index was ever built here, or the root is read-only: nothing to reconcile */ }
   }
-  const storage_after = snapshotVerifyStorage(root);
+  let storage_after: VerifyStorageSnapshot;
+  try {
+    const storageUnread = new Set<string>();
+    storage_after = snapshotVerifyStorage(root, storageUnread);
+    for (const line of storageUnread) if (!failed.includes(line)) failed.push(line);
+  } catch (e: any) {
+    failed.push(root + ": " + String(e?.code || e?.message || e));
+    storage_after = storage_before;
+  }
   // Keep the cleaning delta comparable to earlier summaries by excluding this attempt's log growth.
   storage_after.verify_bytes -= journal.bytesWritten;
   writePruneRecord(journal, {
