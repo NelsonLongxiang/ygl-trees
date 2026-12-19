@@ -88,11 +88,18 @@ describe("db open lock retry (0.94, 68d051ae71)", () => {
     const wait = observeRequestedWait();
     try {
       expect(() => new DB(file, { lock: true })).toThrow(/database is locked by another process.*waited 400ms/s);
-      // #307: the product must have requested a real wait for the 400 ms window (it
-      // actually waited), and must not have fallen back to the 8000 ms default.
-      // No upper wall-clock bound: a slow machine only adds 250 ms slices.
-      expect(wait.total()).toBeGreaterThan(400);
-      expect(wait.total()).toBeLessThan(8000);
+      // The wait loop (db.ts, `while (Date.now() < deadline) Atomics.wait(…, 250)`,
+      // deadline = now + retryMs) starts a 250 ms slice only while the window is open.
+      // A 400 ms window therefore consists of one or two 250 ms slices — and a slow
+      // machine can turn the first slice's 250 ms into more than 400 ms of wall time,
+      // so a requested total above 400 ms is NOT guaranteed under 2-worker load (the
+      // old `wait.total() > 400` flaked with `expected 250 to be greater than 400`).
+      // Assert the shape the product actually requests, still catching a fallback to
+      // the 8000 ms default (that window would request ~32 slices, not one or two):
+      const slices = wait.requested.filter((ms) => ms === 250);
+      expect(slices.length).toBeGreaterThanOrEqual(1);
+      expect(slices.length).toBeLessThanOrEqual(2); // 400 / 250 rounded up
+      expect(Math.max(...wait.requested)).toBeLessThanOrEqual(250);
     } finally {
       wait.restore();
       if (prev === undefined) delete process.env.YGL_LOCK_RETRY_MS; else process.env.YGL_LOCK_RETRY_MS = prev;
