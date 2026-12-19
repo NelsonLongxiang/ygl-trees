@@ -6,7 +6,7 @@ kind: 评审
 
 # A1 tree run 契约对照表（机器生成）
 
-> 契约、清单及所列测试源码摘要 sha256: bffc91cca6bec7f75368db44c6cbf964237e8742f4365b0f431347e2b9ab1bd0
+> 契约、清单及所列测试源码摘要 sha256: fa999b0ababa542253868973b38061f56ea23b701698c7e94e0e56790b93a72d
 > 生成：`node scripts/tree-contract-matrix.mjs --results <vitest.json> --force`。完整测试结果必须通过全部映射用例才可生成。
 > green=映射用例通过；partial=映射用例通过但断言面未全覆盖；planned=尚未交付。门禁拒绝缺失、重名、失败或跳过的映射用例。
 > **不得手改本表**。contract:audit 复查实时测试结果及表格，verify meta 静态核对摘要和渲染内容。
@@ -29,6 +29,8 @@ kind: 评审
 | Q7 | 叶路径深度默认 16，超限 rc2 | v0.4 Q7 | **green** | verify-tree.spec.ts (1) | verify tree prepare 深度 17 → rc2 | verify-tree.spec |
 | Q8 | target 声明 + 全叶 data_source/target 一致 + 失配 V 行；subject=repo+commit | v1.2 Q8 | **green** | verify-q10.spec.ts (4) | 活叶与 pinned 目标失配；subject 冻结 | v1.2 §2 与 verify-q10.spec 四例 |
 | Q9 | stale=D 引用失配（target 失配 + 冻结 spec_version 漂移；缺字段 fail-closed；沿父链阻 PASS） | v1.2 Q9 | **green** | verify-q10.spec.ts (2) | 活叶与 pinned 归档版本漂移 | v1.2 §2.3 与 verify-q10.spec 两例 |
+| REPORT-ADVISORY | tree 报告带 advisory.round_gap，不进 digest | verify-tree-run-contract-v1.2 §2.3 · §5 | **green** | verify-tree-report-fields.spec.ts (5) | 读取报告 advisory 字段 | verify-tree-report-fields.spec CLI 用例断言：活叶为 not_applicable；已核验 pinned 完成时间取最大毫秒差且不进 verdict/digest；缺失、非法、未来时间戳记 unknown；篡改归档不供数；跳过的 pinned 叶不计入（#556，3c112ec7；口径为 #94 裁定 A） |
+| REPORT-TARGET | tree 报告顶层带 target | verify-tree-run-contract-v1.2 §5 | **green** | verify-tree-report-fields.spec.ts (3) | 读取报告顶层字段 | verify-tree-report-fields.spec CLI 用例断言：声明即逐字持久化冻结 target，未声明为 null，与运行覆盖及 digest 投影一致（#556，3c112ec7） |
 | REPORT-VER | tree 报告带独立 tree_contract_version（1.2 / 1.3） | verify-tree-run-contract-v1.2 §5 · §2.4 | **green** | verify-tree-1_3.spec.ts (1) | 读取报告顶层字段 | verify-tree-1_3.spec CLI 用例断言该字段 |
 | T13-1 | 1.3 版本门：1.2 拒绝 1.3 特性；1.3 支持五项扩展并拒绝畸形输入 | ops/tools README §Tree contract 1.3 / #94(3) | **green** | verify-tree-1_3.spec.ts (1) | 版本与算子形态组合校验 | verify-tree-1_3.spec 纯校验 |
 | T13-2 | quorum(N) 可判定性：1.3 下基础设施阻塞不计为业务 FAIL（1.2 保持原语义） | ops/tools README §Tree contract 1.3 / #94(3) | **green** | verify-tree-1_3.spec.ts (2) | PASS 不足 N 且含阻塞时的父结论 | verify-tree-1_3.spec 纯函数与 CLI 两例 |
@@ -47,11 +49,9 @@ kind: 评审
 | V15 | 五值聚合：全序 NEUTRALIZED > STALE > FAIL > INFRA_BLOCKED > PASS，cap 只封顶 PASS | V15 | **partial** | verify-tree.spec.ts (19) | 18 行算例与契约补正表 9 行逐格执行 | verify-tree.spec 19 例；契约 V15 的 5×5 父状态表未逐格落例 |
 | V21 | 多快照 --db node=path 分叶绑定；舰队批量投影后置 | V21 | **partial** | verify-tree.spec.ts (1) | 双叶各读不同快照 | verify-tree.spec 分叶绑定一例；批量投影未交付 |
 | Q4 | V9 规模基线进 ratchet 第四轴 | v0.4 Q4 | **planned** | — | pnpm ratchet（待第四轴） | ratchet-baseline.json 仍只有 bundle、web dist、冷启动三项 |
-| REPORT-ADVISORY | tree 报告带 advisory.round_gap，不进 digest | verify-tree-run-contract-v1.2 §2.3 · §5 | **planned** | — | 读取报告 advisory 字段 | 树运行尚未产出 advisory |
-| REPORT-TARGET | tree 报告顶层带 target | verify-tree-run-contract-v1.2 §5 | **planned** | — | 读取报告顶层字段 | target 已进冻结 spec 与 digest 投影，报告顶层未输出 |
 
 ## 汇总
 
-- green: **28**
+- green: **30**
 - partial: **3**
-- planned: **3**
+- planned: **1**
