@@ -1178,6 +1178,53 @@ describe("verify prune --apply D3 before/after storage accounting (#259 C2/D3)",
     });
   }
 
+  it("#559: a failed report unlink preserves its evidence while another report is reclaimed", () => {
+    const h = home();
+    const v = join(h, "verify");
+    const spec = "spec_failed_unlink";
+    const ids = series(v, spec, 1, 4);
+    const evidence = (n: number) => [
+      join(v, "reports", ids[n - 1] + ".json"),
+      join(v, "archives", ids[n - 1] + ".json"),
+      join(v, "archives", `yglverify-${spec}-${ids[n - 1]}.yglverify.zip`),
+      join(v, "snapshots", sha(n) + ".sqlite"),
+    ];
+    const protectedFiles = [...evidence(1), ...evidence(2), ...evidence(4)];
+    const before = protectedFiles.map((file) => readFileSync(file));
+    const [report, ...ownedEvidence] = evidence(2);
+    const preload = join(h, "unlink-fault.cjs");
+    writeFileSync(preload, [
+      'const fs = require("node:fs");',
+      'const unlink = fs.unlinkSync;',
+      'fs.unlinkSync = function (file, ...args) {',
+      `  if (file === ${JSON.stringify(report)}) throw Object.assign(new Error("fixture report unlink failure"), { code: "EACCES" });`,
+      '  return unlink(file, ...args);',
+      '};',
+      'require("node:module").syncBuiltinESMExports();',
+    ].join("\n"));
+
+    const result = runJournalFixture(h, [], preload);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      reports: { delete: 2 },
+      deleted: { reports: 1, sidecars: 1, zips: 1, snapshots: 1, selfcheck_history: 0 },
+      failed: [report + ": EACCES"],
+    });
+    expect(protectedFiles.map((file) => readFileSync(file))).toEqual(before);
+    expect(evidence(3).every((file) => !existsSync(file))).toBe(true);
+    const records = pruneJournal(v);
+    expect(records).toContainEqual(expect.objectContaining({ event: "delete_failed", kind: "reports", path: report, error: "EACCES" }));
+    for (const path of ownedEvidence) {
+      expect(records).toContainEqual(expect.objectContaining({ event: "kept", path }));
+      expect(records.some((entry) => entry.event === "deleting" && entry.path === path)).toBe(false);
+    }
+
+    const retried = runJournalFixture(h, []);
+    expect(retried.status, retried.stdout + retried.stderr).toBe(0);
+    expect(JSON.parse(retried.stdout).deleted).toMatchObject({ reports: 1, sidecars: 1, zips: 1, snapshots: 1 });
+    expect(evidence(2).every((file) => !existsSync(file))).toBe(true);
+  });
+
   it.each(["open", "append", "sync"])("failure to %s the second journal prevents deletion in every target", (phase) => {
     const h = home();
     const a = repo(), b = repo();
