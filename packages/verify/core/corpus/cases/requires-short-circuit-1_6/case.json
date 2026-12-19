@@ -1,0 +1,16 @@
+{
+  "checker": "sql",
+  "domain": "contract-1.6",
+  "tags": [
+    "pass",
+    "requires",
+    "short-circuit",
+    "chain"
+  ],
+  "expects": "FAIL：V1 违规行 FAIL；V2 requires V1 PASS 未满足→不执行判 NEEDS-MATERIAL；V3 requires V2 PASS→链式短路；overall 仍 FAIL",
+  "expect_verdicts": {
+    "V1": "FAIL",
+    "V2": "NEEDS-MATERIAL",
+    "V3": "NEEDS-MATERIAL"
+  }
+}

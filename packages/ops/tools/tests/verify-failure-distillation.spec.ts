@@ -227,7 +227,7 @@ describe("#518 S8 failure distillation rules & policy groups", () => {
     expect(witnesses).toEqual(expected);
   });
 
-  it("CLI verify self-check --json passes corpus-digest, corpus-cases (67), and corpus-policies (3 groups / 10 scenarios)", () => {
+  it("CLI verify self-check --json passes corpus-digest, corpus-cases (69), and corpus-policies (3 groups / 10 scenarios)", () => {
     const home = join(rootTmp, "cli-home");
     mkdirSync(home, { recursive: true });
     const out = execFileSync(process.execPath, [BIN, "verify", "self-check", "--json", "--corpus", CORPUS], {
@@ -237,11 +237,12 @@ describe("#518 S8 failure distillation rules & policy groups", () => {
     });
     const parsed = JSON.parse(out) as { ok: boolean; environment: { corpus_version: string }; items: Array<{ id: string; status: string; detail: string }> };
     expect(parsed.ok).toBe(true);
-    expect(parsed.environment.corpus_version).toBe("1.6");
+    // #518 S19: corpus 1.8 (69 cases = the 67 frozen before + requires-short-circuit-1_6 + red-requires-1_4).
+    expect(parsed.environment.corpus_version).toBe("1.8");
     expect(parsed.items.find((i) => i.id === "corpus-digest")?.status).toBe("ok");
     const casesItem = parsed.items.find((i) => i.id === "corpus-cases")!;
     expect(casesItem.status).toBe("ok");
-    expect(casesItem.detail).toContain("67 case(s)");
+    expect(casesItem.detail).toContain("69 case(s)");
     const policiesItem = parsed.items.find((i) => i.id === "corpus-policies")!;
     expect(policiesItem.status).toBe("ok");
     expect(policiesItem.detail).toContain("3 policy group(s), 10 scenario(s)");

@@ -33,8 +33,8 @@ describe("verify self-check（递归验证 L0–L6 单入口）", () => {
       "archives:skip",
     ]);
     expect(res.ok).toBe(true);
-    expect(res.environment.contract_version).toBe("1.4");
-    expect(res.environment.corpus_version).toBe("1.6");
+    expect(res.environment.contract_version).toBe("1.6");
+    expect(res.environment.corpus_version).toBe("1.8");
   }, 120_000);
 
   it("改了已冻结案例 → 摘要失败并点名文件", async () => {
@@ -74,7 +74,8 @@ describe("verify self-check（递归验证 L0–L6 单入口）", () => {
     expect(three.items.find((i) => i.id === "corpus-cases")?.detail).toMatch(/^3 case\(s\) in \d+ms$/);
     // Omitted keeps the full run.
     const every = await selfCheck({ corpusDir: CORPUS });
-    expect(every.items.find((i) => i.id === "corpus-cases")?.detail).toMatch(/^67 case\(s\) in \d+ms$/);
+    // 67 + the two #518 S19 cases (requires-short-circuit-1_6, red-requires-1_4).
+    expect(every.items.find((i) => i.id === "corpus-cases")?.detail).toMatch(/^69 case\(s\) in \d+ms$/);
   }, 120_000);
 
   it("没有语料 → 显式 skip，不假装 ok", async () => {

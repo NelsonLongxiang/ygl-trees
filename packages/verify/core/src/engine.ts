@@ -13,7 +13,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
 import { canonicalStringify } from "./canonical";
-import { COLLECT_ERROR_TABLES, isContractAtLeast13, isContractAtLeast14, KNOWN_CONTRACT_VERSIONS, MAX_DERIVED_DEPTH, PRAGMA_SOURCES, QUOTED_IDENTS, VIEW_NAME, VIEW_RESERVED_PREFIXES } from "./contract";
+import { COLLECT_ERROR_TABLES, isContractAtLeast13, isContractAtLeast14, isContractAtLeast16, KNOWN_CONTRACT_VERSIONS, MAX_DERIVED_DEPTH, PRAGMA_SOURCES, QUOTED_IDENTS, VIEW_NAME, VIEW_RESERVED_PREFIXES } from "./contract";
 import { compareValues, ISO_DATETIME_TZ, validateCompareSpec, withOffsetMinutes } from "./compare";
 import type {
   AgentChecker,
@@ -29,6 +29,7 @@ import type {
   ReviewQuestion,
   ReviewRunner,
   VerifyUnit,
+  VuRequirement,
   VuResult,
   Predicate,
   PredicateCondition,
@@ -1249,6 +1250,19 @@ export function topoOrder(vu: VerifyUnit[]): { order: VerifyUnit[] } | { cycle: 
       indeg.set(v.id, (indeg.get(v.id) ?? 0) + 1);
       adj.get(ref)!.push(v.id);
     }
+    // #518 S19: a `requires` entry is also "this unit runs after that one". The loop above is left exactly as it
+    // was (it counts a repeated `$vu:` ref twice, and still does); this only adds edges a spec without
+    // `requires` never has, so such a spec's order is unchanged.
+    const requires = Array.isArray((v as { requires?: unknown }).requires) ? ((v as { requires: Array<{ vu?: unknown }> }).requires) : [];
+    const seen = new Set<string>();
+    for (const r of requires) {
+      const ref = typeof r?.vu === "string" ? r.vu : "";
+      if (ref === "" || seen.has(ref)) continue;
+      seen.add(ref);
+      if (!byId.has(ref)) throw new Error(`${v.id} references unknown unit ${ref}`);
+      indeg.set(v.id, (indeg.get(v.id) ?? 0) + 1);
+      adj.get(ref)!.push(v.id);
+    }
   }
   const queue = [...vu.filter((v) => (indeg.get(v.id) ?? 0) === 0).map((v) => v.id)].sort();
   const order: VerifyUnit[] = [];
@@ -1306,6 +1320,85 @@ function uses12Shapes(spec: VerifySpec): boolean {
   });
 }
 
+/**
+ * #518 S19（优先 5 第二片）：任一 VU 带非空 `requires`，即用了「VU 依赖与短路」形态。
+ * 只允许在 `SHORTCUT_MIN_CONTRACT_VERSION` 及以上的 spec 里出现；更低的版本在 runVerify 入口被拒（version_shape）。
+ * 这一步只做 fail-closed：旧版本 spec 带新形态不能被静默忽略后冻结进旧版本的字节里。
+ */
+export function usesShortcutShapes(spec: VerifySpec): boolean {
+  return (spec.vu ?? []).some((vu) => Array.isArray((vu as { requires?: unknown }).requires) && (vu as { requires: unknown[] }).requires.length > 0);
+}
+
+/**
+ * #518 S19：`vu[].requires` 的形状校验——逐条点名是哪一个单元的哪一条不合法。
+ *
+ * 这里只钉与语义裁定无关的部分：引用必须指到本 spec 里另一个单元、`when` 必须是四值闭集之一、
+ * 依赖不得成环（成环则谁都不能先执行）。返回空数组即形状合法。
+ */
+export function shortcutShapeErrors(spec: VerifySpec): string[] {
+  const errors: string[] = [];
+  const byId = new Map((spec.vu ?? []).map((v) => [v.id, v]));
+  const VERDICTS = new Set<string>(["PASS", "FAIL", "NEEDS-MATERIAL", "ERROR"]);
+  const edges = new Map<string, string[]>();
+  for (const vu of spec.vu ?? []) {
+    const requires = (vu as { requires?: unknown }).requires;
+    if (requires === undefined) continue;
+    if (!Array.isArray(requires)) {
+      errors.push(`${vu.id}: requires must be an array`);
+      continue;
+    }
+    const mine: string[] = [];
+    for (const [i, r] of requires.entries()) {
+      const at = `${vu.id}.requires[${i}]`;
+      if (!r || typeof r !== "object" || Array.isArray(r)) {
+        errors.push(`${at}: must be an object { vu, when }`);
+        continue;
+      }
+      const { vu: target, when } = r as { vu?: unknown; when?: unknown };
+      if (typeof target !== "string" || target === "") {
+        errors.push(`${at}: vu must be a non-empty string`);
+      } else if (!byId.has(target)) {
+        errors.push(`${at}: references unknown unit ${target}`);
+      } else if (target === vu.id) {
+        errors.push(`${at}: a unit cannot require itself (${target})`);
+      } else {
+        mine.push(target);
+      }
+      if (typeof when !== "string" || !VERDICTS.has(when)) {
+        errors.push(`${at}: when must be one of ${[...VERDICTS].join(", ")} (got ${JSON.stringify(when) ?? "undefined"})`);
+      }
+    }
+    edges.set(vu.id, mine);
+  }
+  if (errors.length) return errors;
+  // Cycle detection over the `requires` edges alone (Kahn); `$vu:` cycles are caught separately by topoOrder.
+  // Edge direction is "the required unit runs first": `edges.get(X)` is what X requires, so an X that requires D
+  // takes D as a predecessor and contributes one to X's own in-degree.
+  const indeg = new Map([...byId.keys()].map((id) => [id, 0]));
+  const dependents = new Map<string, string[]>([...byId.keys()].map((id) => [id, []]));
+  for (const [x, requires] of edges) {
+    indeg.set(x, requires.length);
+    for (const d of requires) dependents.get(d)!.push(x);
+  }
+  const queue = [...indeg.entries()].filter(([, n]) => n === 0).map(([id]) => id).sort();
+  const done = new Set(queue);
+  while (queue.length) {
+    const id = queue.shift()!;
+    for (const next of dependents.get(id) ?? []) {
+      const n = (indeg.get(next) ?? 1) - 1;
+      indeg.set(next, n);
+      if (n === 0) {
+        done.add(next);
+        queue.push(next);
+      }
+    }
+    queue.sort();
+  }
+  const stuck = [...indeg.entries()].filter(([, n]) => n > 0).map(([id]) => id).sort();
+  if (stuck.length) errors.push(`requires cycle detected among: ${stuck.join(", ")}`);
+  return errors;
+}
+
 /** 1.3 shapes (glob / not-glob) anywhere in a predicate: sql, count, exists, and both sql-pair sides; where and scan. */
 export function uses13Shapes(spec: VerifySpec): boolean {
   const OPS13 = new Set(["glob", "not-glob"]);
@@ -1337,6 +1430,20 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
   }
   if (!isContractAtLeast13(spec.contract_version) && uses13Shapes(spec)) {
     throw new Error(`version_shape: this spec declares contract_version ${spec.contract_version} but uses 1.3-only shapes (glob / not-glob / pragma source / derived table / views) — bump the spec to 1.3`);
+  }
+  // #518 S19：`vu[].requires` 是后于 1.4 冻结的形态。旧版本 spec 带它必须拒跑并点名版本，
+  // 不能静默忽略——否则新形态会被冻结进旧版本的字节，等它启用时含义突然改变。
+  if (usesShortcutShapes(spec) && !isContractAtLeast16(spec.contract_version)) {
+    const users = spec.vu.filter((vu) => Array.isArray((vu as { requires?: unknown }).requires) && (vu as { requires: unknown[] }).requires.length > 0).map((vu) => vu.id);
+    throw new Error(
+      `version_shape: this spec declares contract_version ${spec.contract_version} but uses 1.6-only shapes (vu[].requires: VU dependency and short-circuit) on ${users.join(", ")} — bump the spec to 1.6`
+    );
+  }
+  // Shape first, then meaning: a malformed `requires` is refused whatever the version says, and the message names
+  // the exact entry (the same "point at the place" rule the prepare guards follow).
+  if (usesShortcutShapes(spec) || (spec.vu ?? []).some((vu) => (vu as { requires?: unknown }).requires !== undefined)) {
+    const shapeErrors = shortcutShapeErrors(spec);
+    if (shapeErrors.length) throw new Error(`version_shape: ${shapeErrors.join("; ")}`);
   }
   const fopts: FactContext = { ...opts, expectedMaterialsSha: spec.materials_sha256, strictScanScope: isContractAtLeast14(spec.contract_version) };
   const now = opts.nowIso ?? (() => new Date().toISOString());
@@ -1425,6 +1532,37 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
           ? "source fetch failed — downstream references turn ERROR (not folded into overall)"
           : "PASS-by-construction (source; not folded — downstream failure surfaces as ERROR)",
         evidence: fetched.error ? { rows: 0, error: fetched.error } : { rows: fetched.rows.length },
+      });
+      continue;
+    }
+    // #518 S19（契约 1.6）：`requires` 不满足 → 本单元不执行。结论取 NEEDS-MATERIAL（不新增第五个值）：
+    // 它是「本次无法给出结论」，不是「不通过」，所以不会把一次没跑的验证报成 FAIL。证据块点名是哪个上游、
+    // 期待什么、实际是什么；链式短路时 `by` 指向直接触发它的那个单元。witness 如实为零扫描面。
+    const requiresOf = (u: VerifyUnit): VuRequirement[] =>
+      Array.isArray(u.requires) ? u.requires : [];
+    const unmet = requiresOf(vu)
+      .map((r) => ({ r, got: results.find((x) => x.id === r.vu)?.verdict }))
+      .filter((x) => x.got !== x.r.when);
+    if (unmet.length) {
+      const first = unmet[0];
+      results.push({
+        id: vu.id,
+        role: "assert",
+        verdict: "NEEDS-MATERIAL",
+        severity: vu.severity,
+        source_clause: vu.source_clause,
+        checker_type: vu.checker.type as FactCheckerType,
+        witness: { rows_scanned: 0, rows_matched: 0, sources: [], schema_fingerprint: fingerprintOf(opts.runner) },
+        evidence: {
+          short_circuited: {
+            by: first.r.vu,
+            expected: first.r.when,
+            got: first.got ?? "not-run",
+            all_unmet: unmet.map((x) => ({ vu: x.r.vu, expected: x.r.when, got: x.got ?? "not-run" })),
+          },
+          reason: `requires not met: ${first.r.vu} ${first.got ?? "not-run"} (expected ${first.r.when}) — unit not executed`,
+        },
+        guard: { leniency_checks: ["not-same-source", "has-where", "falsifiable"] },
       });
       continue;
     }

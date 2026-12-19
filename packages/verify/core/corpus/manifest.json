@@ -1,6 +1,6 @@
 {
-  "corpus_version": "1.6",
-  "digest": "8944fc3b247983c5683625daae0570bc36bf590a57d501f3d8b2161326cec974",
+  "corpus_version": "1.8",
+  "digest": "45a472bbdab67a722d77ef31a32e01d8d779da00bf2cf9e997b2ba4276d4d32f",
   "attributes_sha256": "cf737a163075b95d8f54fc26523f72f4c69960d91e84c74af61c7c9a3c3ee6bb",
   "entries": [
     {
@@ -880,6 +880,22 @@
       "sha256": "2f6d4ca388ce0ef042befaaf285e2d002d272046c2c174e54192b86d8040af6e"
     },
     {
+      "path": "cases/red-requires-1_4/case.json",
+      "sha256": "fd44ec92091ed3e0a85fed1196dc0a5f8d50774dd54044417253231a642e970e"
+    },
+    {
+      "path": "cases/red-requires-1_4/db.sql",
+      "sha256": "230d894a447e7ec77cbb80c007f04e8dc929f95152318e2f9d6c3a1d28a1e6b5"
+    },
+    {
+      "path": "cases/red-requires-1_4/expected-report.json",
+      "sha256": "c8cb5aeb8be14c33078c89720b23eee14aab19bd5065e2398782013e5ec1ea77"
+    },
+    {
+      "path": "cases/red-requires-1_4/spec.json",
+      "sha256": "707b6b8b61c3582cba5c22ada25f2cc96404e24dd34123205b5cc1e7c7b81be9"
+    },
+    {
       "path": "cases/red-scope-mismatch/case.json",
       "sha256": "ec081a7303091b3e4eb107601ddc7fbc31abc22eea615240dacc50e7333b8b94"
     },
@@ -938,6 +954,22 @@
     {
       "path": "cases/red-wrong-batch-zero-scan/spec.json",
       "sha256": "6d157208684de958d4b47b571ef05128f32a5bc57c5f86bc2fd64348401fb617"
+    },
+    {
+      "path": "cases/requires-short-circuit-1_6/case.json",
+      "sha256": "ea94421e00b48de352462a2a580997fd2a5183c6df0864d0a020074f806c78e0"
+    },
+    {
+      "path": "cases/requires-short-circuit-1_6/db.sql",
+      "sha256": "230d894a447e7ec77cbb80c007f04e8dc929f95152318e2f9d6c3a1d28a1e6b5"
+    },
+    {
+      "path": "cases/requires-short-circuit-1_6/expected-report.json",
+      "sha256": "43baecd9f1572f44ec928342495c30d29c29341f6f973e2922d944d8dde85bfd"
+    },
+    {
+      "path": "cases/requires-short-circuit-1_6/spec.json",
+      "sha256": "c900ecf7061383d0bee72487e146e68c71642b9a3397f4016ab26473e419e270"
     },
     {
       "path": "cases/sql-find-missing/case.json",

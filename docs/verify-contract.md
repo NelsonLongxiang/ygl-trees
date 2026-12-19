@@ -9,6 +9,10 @@ kind: 规范
 > M13-1 的第一步：契约先行。三个 JSON 是唯一接口真相——TS 参考实现、Rust 二进制、黄金语料都只认这三个形状。
 > **冻结条件**：①评审席 direct-30389fca（fdc757f6）与 direct-7510b90f（302cb119）两份意见收敛；②**七型 checker 形状齐**（sql / sql-pair / count / exists / file / command / agent，corpus 每型 ≥1 案例）；③`contract_version` 钉为 `1.0` 并在 CHANGELOG 记。冻结后任何变更走 `contract_version` 自增。
 
+## 0d. 契约 1.6 增量（2026-12-19，#518 S19，#94 优先 5 选 A）
+
+- VU 新增可选 `requires: { vu, when }[]`：任一条上游结论不满足则本单元不执行，判 `NEEDS-MATERIAL` 并带 `short_circuited` 证据；不新增 verdict，不进 `summary.fail`。详见 `@ygl/verify-core` CHANGELOG 1.6。
+
 ## 0b. 契约 1.4 增量（2026-12-18，#518 第二片）
 
 - **已落地：`count`/`exists` 谓词形态的空扫描域一致性**（见 §2.1）。TS 与 Rust 两端统一先按同一 `renderScan` 产出的 `predicate.scan` 计算扫描域行数作为 `witness.rows_scanned`（`predicate.where` 不进 scope），`witness.rows_matched` 记实际命中行数。

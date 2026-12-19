@@ -1,0 +1,11 @@
+{
+  "checker": "sql",
+  "domain": "contract-1.6",
+  "tags": [
+    "red",
+    "version-gate",
+    "requires"
+  ],
+  "expects": "THROW：version_shape（declared 1.4 携带 vu[].requires）",
+  "expect_throw": "version_shape"
+}
