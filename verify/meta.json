@@ -205,7 +205,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "4bfce8db90d2700985f6c61dfa40126d3bf829821ecb77719d6abc6b9dee9f83",
+      "sha256": "5d0dd94108823bba82438c79c526c2e2c305c511cf71f95eb109f05f81de13c3",
       "role": "gate"
     },
     {
@@ -2392,6 +2392,38 @@
       "reason": "#545 S8 policy files join the frozen corpus; re-register against master 65877160 after #554",
       "actor": "8ef12279",
       "at": "2026-12-18T21:36:40.609Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "4bfce8db90d2700985f6c61dfa40126d3bf829821ecb77719d6abc6b9dee9f83",
+      "new_sha256": "7aa0706dd9660d7e7fdc44ae04b880f9bef8901d706cf2ef59d33d18cc95f247",
+      "reason": "Q4 tree-run ratchet axis (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T06:38:52.296Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "7aa0706dd9660d7e7fdc44ae04b880f9bef8901d706cf2ef59d33d18cc95f247",
+      "new_sha256": "108aa3ef63e55bdc0d846ead23c31adb88fadee3c3c933d38e3bd0e254880f98",
+      "reason": "Q4 tree-run ratchet axis (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T06:56:09.469Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "108aa3ef63e55bdc0d846ead23c31adb88fadee3c3c933d38e3bd0e254880f98",
+      "new_sha256": "07b9b4dddba681671403d39a7088a4c2c01b61011dac3e2fa465f4229c434a2e",
+      "reason": "Q4 tree-run axis skips when CLI unavailable (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T07:14:05.365Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "07b9b4dddba681671403d39a7088a4c2c01b61011dac3e2fa465f4229c434a2e",
+      "new_sha256": "5d0dd94108823bba82438c79c526c2e2c305c511cf71f95eb109f05f81de13c3",
+      "reason": "Q4 axis seeds when CLI unavailable (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T07:15:06.982Z"
     }
   ],
   "kind": "engine",

@@ -3,11 +3,12 @@
  * Ratchet 门禁 —— 只降不升的度量闸。
  *
  * 背景：测量一旦存在，就只能往好的方向走。任何一次「这次先慢一点/大一点」的放行，
- * 都会变成下一次比较的基准。所以这里把三条可机械测量的指标钉在 ratchet-baseline.json：
+ * 都会变成下一次比较的基准。所以这里把四条可机械测量的指标钉在 ratchet-baseline.json：
  *
  *   bundle_bytes    发布目录 dist/bundle/ 全部文件字节数（确定值，容差 2%）
  *   web_dist_bytes  dist/apps/web/dist 的字节数合计（确定值，容差 2%）
  *   cold_start_ms   `--version` 冷启动最小值（预热 2 次不计 + 7 次取最小；超容差延迟复测一次；容差 30%，按平台分基线 by_platform[platform]，无平台项时回退顶层 value）
+ *   tree_run_ms     固定 4 层 × 64 叶树的 verify tree run 耗时最小值（Q4，#518 S15；隔离工作区建一次冻一次，预热 2 次 + 7 次取最小；超容差延迟复测一次；容差 30%，按平台分基线；不设裸 180s）
  *
  * 变好：提示收紧，基线不动；显式 `--write --reason "<裁定>: <归因>"` 落盘（G6 归因；冷启动仅更新当前宿主平台项，不覆盖其他平台；`--platform <异平台>` 仅用于只读比对，禁止与 `--write` 联用）。
  * 变坏：超容差即失败（rc=1），要么优化，要么显式 `--write --reason "<裁定>: <归因>"` 认账重设基线（G6 归因）。
@@ -18,9 +19,11 @@
  * 用法：node scripts/ratchet.mjs [--write --reason "<ruling>: <why>" [--metric <key>]] [--platform <os>] [--record <file.json>] [--json]
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const SCHEMA = "ygl-g6-ratchet/1";
@@ -30,7 +33,7 @@ const BUNDLE = join(ROOT, "dist/bundle");
 const BIN = join(BUNDLE, "bin.cjs");
 const WEB = join(ROOT, "dist/apps/web/dist");
 
-const VALID_METRIC_KEYS = ["bundle_bytes", "web_dist_bytes", "cold_start_ms"];
+const VALID_METRIC_KEYS = ["bundle_bytes", "web_dist_bytes", "cold_start_ms", "tree_run_ms"];
 const VALID_METRIC_SET = new Set(VALID_METRIC_KEYS);
 const platformFormat = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -206,6 +209,72 @@ function dirBytes(dir) {
   return total;
 }
 
+
+/**
+ * Q4 (#518 S15): tree-run duration of a fixed 4-layer x 64-leaf tree, measured like cold start.
+ * The tree and its frozen spec are built once in an isolated workspace; every sample only runs
+ * `verify tree run`, which is deterministic on a frozen spec. Warm twice, take the minimum of
+ * seven. A real regression lifts the minimum; load spikes lift only some samples.
+ */
+const TREE_RUN_UNAVAILABLE = -1;
+function treeRunMs() {
+  // The axis needs a real CLI. Isolated fixtures (G6 byte-count tests) replace bin.cjs with a stub;
+  // probing first lets them skip this axis instead of failing on a tree they cannot run.
+  const probe = spawnSync(process.execPath, [BIN, "--version"], { encoding: "utf8", timeout: 30_000 });
+  if (probe.status !== 0 || !/^\d+\.\d+\.\d+/.test(probe.stdout.trim())) return TREE_RUN_UNAVAILABLE;
+  const home = mkdtempSync(join(tmpdir(), "ygl-ratchet-tree-"));
+  const env = { ...process.env, YGL_HOME: home, YGL_DB_URL: "", YGL_NO_UPDATE_CHECK: "1" };
+  const cli = (args) => {
+    const r = spawnSync(process.execPath, [BIN, ...args, "--json"], { encoding: "utf8", env, timeout: 120_000 });
+    if (r.status !== 0) throw new Error("tree-run fixture failed (" + args.slice(0, 3).join(" ") + "): " + (r.stderr || r.stdout || r.status));
+    return JSON.parse(r.stdout);
+  };
+  try {
+    cli(["db", "init"]);
+    cli(["project", "new", "ratchet"]);
+    const specId = "spec_ratchet";
+    mkdirSync(join(home, "verify", "specs", specId), { recursive: true });
+    mkdirSync(join(home, "verify", "materials", "mat_" + specId), { recursive: true });
+    writeFileSync(join(home, "verify", "materials", "mat_" + specId, "material.txt"), "ratchet fixture");
+    writeFileSync(join(home, "verify", "materials", "mat_" + specId, "material.json"), JSON.stringify({ material_id: "mat_" + specId, title: specId, created: "2026-10-22T00:00:00.000Z", text_sha256: "", text_path: "material.txt", files: [] }));
+    writeFileSync(join(home, "verify", "specs", specId, "prepare.json"), JSON.stringify({ material_id: "mat_" + specId }));
+    writeFileSync(join(home, "verify", "specs", specId, "spec.json"), JSON.stringify({
+      contract_version: "1.2", spec_id: specId, spec_version: 1, title: specId, domain: "general",
+      created: "2026-10-22T00:00:00.000Z", runtime_min: "",
+      verifier: { engine_version: "0.114.18", corpus_version: "1.2" },
+      as_of: { kind: "snapshot", value: "2026-10-19T00:00:00.000Z" }, attachments: [], sealed: { review: false },
+      vu: [{ id: "V1", role: "assert", title: specId, severity: "S3", source_clause: "x",
+        expected_from: { quote: "x", locator: "m:1" },
+        checker: { type: "exists", sql: "select 1 from t where id=1", expect: true } }],
+    }));
+    const snap = join(home, "snap.db");
+    const db = new DatabaseSync(snap);
+    db.exec("CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(1);");
+    db.close();
+    // 4 layers x 64 leaves: layer 3 holds 64 leaves, grouped by 8 into layer 2 (8 groups),
+    // grouped by 4 into layer 1 (2 groups), under one root.
+    const leaves = Array.from({ length: 64 }, (_, i) => ({ id: "l" + i, kind: "leaf", spec_id: specId }));
+    const layer2 = Array.from({ length: 8 }, (_, i) => ({ id: "g2_" + i, kind: "group", aggregate: "all_pass", children: leaves.slice(i * 8, i * 8 + 8).map((n) => n.id) }));
+    const layer1 = Array.from({ length: 2 }, (_, i) => ({ id: "g1_" + i, kind: "group", aggregate: "all_pass", children: layer2.slice(i * 4, i * 4 + 4).map((n) => n.id) }));
+    const tree = { tree_spec_version: 1, root: "root", nodes: [{ id: "root", kind: "group", aggregate: "all_pass", children: layer1.map((n) => n.id) }, ...layer1, ...layer2, ...leaves] };
+    writeFileSync(join(home, "tree.json"), JSON.stringify(tree));
+    const submitted = cli(["verify", "submit", "--title", "ratchet tree", "--text", join(home, "tree.json")]);
+    const treeId = cli(["verify", "tree", "prepare", submitted.material_id]).tree_spec_id;
+    const sample = () => {
+      const t0 = process.hrtime.bigint();
+      const r = spawnSync(process.execPath, [BIN, "verify", "tree", "run", treeId, "--db", snap, "--json"], { encoding: "utf8", env, timeout: 120_000 });
+      const dt = Number(process.hrtime.bigint() - t0) / 1e6;
+      if (r.status !== 0) throw new Error("tree run probe failed: " + (r.stderr || r.status));
+      return dt;
+    };
+    for (let i = 0; i < 2; i++) sample();
+    const samples = [];
+    for (let i = 0; i < 7; i++) samples.push(sample());
+    return Math.round(Math.min(...samples));
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
 function coldStartMs() {
   // 预热两次不计入：干净检出（新 worktree / 新机器）首次触碰 bundle 与 node_modules
   // 会被杀毒扫描与磁盘冷缓存放大成一次性成本，那不是产品变慢。否则同一 commit
@@ -240,6 +309,15 @@ const METRICS = [
     toleranceRel: 0.3,
     retryOnRegression: true,
     method: "warm2-min7-retry-once",
+    perPlatform: true,
+  },
+  {
+    key: "tree_run_ms",
+    label: "tree run (4 layers x 64 leaves, min of 7)",
+    measure: treeRunMs,
+    toleranceRel: 0.3,
+    retryOnRegression: true,
+    method: "fixed-tree-warm2-min7-retry-once",
     perPlatform: true,
   },
 ];
@@ -302,6 +380,12 @@ for (const m of selectedMetric ? [selectedMetric] : METRICS) {
   const platMeta = m.perPlatform ? { platform, base_source: baseSource } : {};
   let value = m.measure();
   let retried = false;
+  if (value === TREE_RUN_UNAVAILABLE) {
+    // No real CLI here (isolated byte-count fixtures stub bin.cjs). Report the axis as seeded with a
+    // null value so a missing baseline stays a seed, not a crash, and the reason says why it was not timed.
+    report.push({ metric: m.key, label: m.label, value: null, base: null, status: "seeded", reason: "cli-unavailable", ...platMeta });
+    continue;
+  }
 
   // 时间型指标允许一次复测：在测完 494 例单测、demo、契约审计之后，机器可能还处在
   // 回收负载里，7 个连续样本一起被拖慢。真实回归两次都慢，噪声只会命中一次。

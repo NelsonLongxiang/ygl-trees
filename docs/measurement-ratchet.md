@@ -16,13 +16,14 @@
 
 ## 二、棘轮（ratchet）：只降不升
 
-`scripts/ratchet.mjs` + 仓库根 `ratchet-baseline.json`。指标三条：
+`scripts/ratchet.mjs` + 仓库根 `ratchet-baseline.json`。指标四条：
 
 | 指标 | 来源 | 容差 | 为什么选它 |
 |---|---|---|---|
 | `bundle_bytes` | `dist/bundle/bin.cjs` 字节数 | 2% | 发布产物的确定性度量；膨胀会直接变成启动与安装成本 |
 | `web_dist_bytes` | `dist/apps/web/dist` 合计 | 2% | 前端资源只增不减是默认命运，必须显式认账 |
 | `cold_start_ms` | `--version` 冷启动最小值（预热 2 次不计 + 7 次取最小；超容差时延迟 1.5s 复测一次取更优值） | 30% | 只抓大滑坡。取最小值而非中位数：启动耗时存在可达下界，负载尖峰只抬个别样本（实测同一 commit 在 464–634ms 间摆动，5 次中位数会被三五个尖峰顶穿 30% 容差），而真正的回归会把最小值一起抬上去。复测一次是因为这道闸排在四段门禁末尾，机器可能还在回收上一段负载：真实回归两次都慢，噪声只会命中一次。预热两次是必须的：干净检出首次触碰 bundle 被杀毒与磁盘冷缓存放大，否则同一 commit 在主树 held、在新 worktree regressed，闸门测的是路径新不新而非启动快不快 |
+| `tree_run_ms` | 固定 4 层 × 64 叶树的 `verify tree run` 耗时最小值（Q4，#518 S15；隔离工作区建一次、冻结一次 spec，预热 2 次 + 7 次取最小；超容差延迟 1.5s 复测一次） | 30% | 契约 v1.2 附件 A 已裁定：V9 规模基线进 ratchet 第四轴，显式 `--write` 认账，按机器实测，不设裸 180s，沿用冷启动纪律。固定树与冻结 spec 让每次测量跑的是同一次确定性运行，测的是「最理想条件下一次树运行仍然要花多久」，不是机器忙闲 |
 
 行为：
 
@@ -53,6 +54,7 @@
 | `bundle_bytes` | `stat-size-of-dist-bundle` | 单文件字节数 |
 | `web_dist_bytes` | `sum-file-sizes-recursive` | 目录递归求和 |
 | `cold_start_ms` | `warm2-min7-retry-once` | 预热 2 次、7 次取最小、超容差延迟 1.5s 复测一次 |
+| `tree_run_ms` | `fixed-tree-warm2-min7-retry-once` | 固定 4 层 × 64 叶树建一次冻一次，预热 2 次、7 次取最小、超容差延迟 1.5s 复测一次 |
 
 方法变了须经裁定重烘基线（`node scripts/ratchet.mjs --write --reason "<裁定号>: <增量归因>"`）。裁定号单列，用 `#<正整数>`、`d-<8–64 位十六进制编号>` 或 `direct-<8–64 位十六进制编号>`；格式不符返回 2，校验格式不代替核实裁定。若不重烘，就是拿旧尺子的读数卡新尺子：0.104.0 的冷启动基线曾烘于 median-of-5（余量仅 14ms），改成 min-of-7 后同一 commit 会「莫名其妙」回归。字段让这种错自己显形，而不是留给人去回忆。
 
