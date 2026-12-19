@@ -64,10 +64,10 @@ describe("contract 1.3 version gate", () => {
     finally { runner.close(); }
   };
 
-  it("the engine runs 1.1, 1.2, 1.3 and 1.4; prepare's baseline stamp stays 1.2", () => {
-    expect(CONTRACT_VERSION).toBe("1.4");
+  it("the engine runs 1.1, 1.2, 1.3, 1.4 and 1.5; prepare's baseline stamp stays 1.2", () => {
+    expect(CONTRACT_VERSION).toBe("1.5");
     expect(BASELINE_CONTRACT_VERSION).toBe("1.2");
-    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4"]);
+    expect([...KNOWN_CONTRACT_VERSIONS]).toEqual(["1.1", "1.2", "1.3", "1.4", "1.5"]);
   });
 
   it("a 1.3 spec with not-glob runs: no entry outside package/ → PASS, with the rendered SQL in the witness", async () => {
@@ -86,7 +86,7 @@ describe("contract 1.3 version gate", () => {
   it("a 1.2 spec without glob runs as before; an unknown version is refused", async () => {
     const r = await run(spec("1.2", "!=", "x"));
     expect(r.contract_version).toBe("1.2");
-    await expect(run(spec("1.5", "=", "x"))).rejects.toThrow("unsupported contract_version 1.5");
+    await expect(run(spec("1.6", "=", "x"))).rejects.toThrow("unsupported contract_version 1.6");
   });
 
   it("uses13Shapes sees glob in where, scan and both sql-pair sides", () => {

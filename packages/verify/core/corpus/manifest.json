@@ -1,6 +1,6 @@
 {
-  "corpus_version": "1.6",
-  "digest": "8944fc3b247983c5683625daae0570bc36bf590a57d501f3d8b2161326cec974",
+  "corpus_version": "1.7",
+  "digest": "8cb17a6558038a946815822db25fd445c62209b7e2a0d23955174c2bb557438f",
   "attributes_sha256": "cf737a163075b95d8f54fc26523f72f4c69960d91e84c74af61c7c9a3c3ee6bb",
   "entries": [
     {
@@ -924,6 +924,18 @@
       "sha256": "7ca4e94bed1cca3fb3c9fde23bf4e4788ebf5938af80cd63268ca02d319106f4"
     },
     {
+      "path": "cases/red-vu-metadata-1_4/case.json",
+      "sha256": "4ef874a57687f2edb149d2a063e0c65e53fe18eb6f715abca088de762388455d"
+    },
+    {
+      "path": "cases/red-vu-metadata-1_4/db.sql",
+      "sha256": "5473582ea2a9b53524831d90df78d21c732dd1c3aeca445adf60ca9b371e214a"
+    },
+    {
+      "path": "cases/red-vu-metadata-1_4/spec.json",
+      "sha256": "b32730649d8e97886cbdabcc1762a82739f8fe4e3e8fbba9863191bccb55471c"
+    },
+    {
       "path": "cases/red-wrong-batch-zero-scan/case.json",
       "sha256": "16592018dae3e0fe3ca454854d667c887f711672236ad9723c0ca3e2a4842535"
     },
@@ -1062,6 +1074,22 @@
     {
       "path": "cases/type-mixed/spec.json",
       "sha256": "cfed901febc841357ead5cd35eb9d8c750b4734d8249832da7473e8d293f1d4e"
+    },
+    {
+      "path": "cases/vu-metadata-1_5/case.json",
+      "sha256": "97b3fe55754782acd5e39d38ebaf46afb1b11a90e9194a11c9c2da7f67f3e8e1"
+    },
+    {
+      "path": "cases/vu-metadata-1_5/db.sql",
+      "sha256": "1d5656bba01f9809dc42ec607804654e8fb4bb5e5bc276a650d972d335f8426a"
+    },
+    {
+      "path": "cases/vu-metadata-1_5/expected-report.json",
+      "sha256": "58a07f611373d4331c41d77bfd5414fd0642007f59a323afbc05f50226c87102"
+    },
+    {
+      "path": "cases/vu-metadata-1_5/spec.json",
+      "sha256": "24bdb79358df7148ddd9e356a5aeed65d02fcfd7f4c11c0c6077b976250fa3cc"
     },
     {
       "path": "policies/pg-01-integration-gate-seq.json",

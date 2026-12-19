@@ -79,6 +79,8 @@ fn vu_result(vu: &VerifyUnit, verdict: Verdict, witness: Option<ScopeWitness>, e
         severity: vu.severity.clone(),
         source_clause: vu.source_clause.clone(),
         checker_type: vu.checker.kind().to_string(),
+        tags: vu.tags.clone(),
+        owner: vu.owner.clone(),
         role: Some(vu.role.clone()),
         witness,
         evidence,
@@ -1184,6 +1186,15 @@ pub fn run_verify(spec: &VerifySpec, opts: &VerifyOptions) -> Result<VerifyRepor
                 spec.contract_version
             ));
         }
+    }
+    // 1.5 (#518 优先 4): VU tags / owner are only admissible in a spec that declares 1.5 (same rule as engine.ts).
+    if !crate::contract::is_contract_at_least_15(&spec.contract_version)
+        && spec.vu.iter().any(|vu| vu.tags.is_some() || vu.owner.is_some())
+    {
+        return Err(format!(
+            "version_shape: this spec declares contract_version {} but uses 1.5-only shapes (VU tags / owner) — bump the spec to 1.5",
+            spec.contract_version
+        ));
     }
     // N2：sql 文本不支持占位展开（$vu: 只允许出现在 count.from / sql-pair 侧引用）
     for vu in &spec.vu {

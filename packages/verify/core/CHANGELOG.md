@@ -4,6 +4,15 @@
 本文件记录 **契约版本** 与 **语料版本** 的演进差异。ygl-trees 主仓 CHANGELOG 记产品版本；这里只记「验证器语义」的变更，
 因为报告的可重放性依赖这两个版本号，而它们与产品版本不是同一根时间轴。
 
+## contract_version 1.5 + corpus_version 1.7（2026-12-19，#518 优先 4：VU tags 与 owner）
+
+- **TS + Rust 双引擎同步（契约 1.5，只加可选字段，不改判定）**：
+  1. `CONTRACT_VERSION` 升至 `"1.5"`，`KNOWN_CONTRACT_VERSIONS` 扩为 `["1.1", "1.2", "1.3", "1.4", "1.5"]`；`isContractAtLeast13/14` 改为一并认 1.5，新增 `isContractAtLeast15`。1.1–1.4 既有契约行为零变化。
+  2. `VerifyUnit` 增可选 `tags: string[]`（小写 slug `^[a-z0-9][a-z0-9._-]{0,63}$`，只定语法，词表待真实数据）与 `owner: string`（非空）。二者只在 `contract_version: "1.5"` 下允许：1.1–1.4 的 spec 携带它们由 `version_shape` 拒绝，并点名「bump the spec to 1.5」。
+  3. 报告 `vu[]` 逐字投影 `tags` 与 `owner`：声明则出现、未声明则不出现（不要多出键），**不进 `verdict`，不进 `overall`，不进 `summary`**。
+  4. `prepare` 沿用「盖最小够用版本」：只有 spec 真带 `tags`/`owner` 时才盖 1.5，否则仍是 1.2/1.3。
+- **语料差异（只增不改，67 例 → 69 例）**：新增 `vu-metadata-1_5`（1.5 带 tags/owner 正例）与 `red-vu-metadata-1_4`（1.4 带 tags/owner → `version_shape` 反例）；既有 67 例历史语料字节零变更。digest `8944fc3b247983c5…`（268 文件）→ `8cb17a6558038a94…`（275 文件）。
+
 ## contract_version 1.4 + corpus_version 1.6（2026-12-18，#518 S8：失败沉淀规则与策略组入语料）
 
 - **只改 TS（契约 1.4 语义不变，所有既有 53 例历史语料字节零变更）**：

@@ -6,22 +6,27 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const CONTRACT_VERSION: &str = "1.4";
+pub const CONTRACT_VERSION: &str = "1.5";
 
 /// Every contract version this engine runs. Older specs stay runnable (newer
 /// shapes are gated by the version-shape check); anything else is rejected.
-pub const KNOWN_CONTRACT_VERSIONS: [&str; 4] = ["1.1", "1.2", "1.3", "1.4"];
+pub const KNOWN_CONTRACT_VERSIONS: [&str; 5] = ["1.1", "1.2", "1.3", "1.4", "1.5"];
 
 pub fn is_known_contract(version: &str) -> bool {
     KNOWN_CONTRACT_VERSIONS.contains(&version)
 }
 
 pub fn is_contract_at_least_13(version: &str) -> bool {
-    version == "1.3" || version == "1.4"
+    version == "1.3" || version == "1.4" || version == "1.5"
 }
 
 pub fn is_contract_at_least_14(version: &str) -> bool {
-    version == "1.4"
+    version == "1.4" || version == "1.5"
+}
+
+/// 1.5 (#518 优先 4): VU tags / owner are admissible only under this version.
+pub fn is_contract_at_least_15(version: &str) -> bool {
+    version == "1.5"
 }
 
 /// 1.3: identifiers SQLite refuses unquoted that the pragma sources return. Same list as contract.ts.
@@ -363,6 +368,12 @@ pub struct VerifyUnit {
     pub expected_from: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs: Option<serde_json::Value>,
+    /// 1.5 (#518 优先 4): lower-case slug labels; syntax only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// 1.5: who answers for this rule, a non-empty string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,6 +502,11 @@ pub struct VuResult {
     pub severity: String,
     pub source_clause: String,
     pub checker_type: String,
+    /// 1.5: copied verbatim from the unit when declared; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

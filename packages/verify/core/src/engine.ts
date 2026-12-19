@@ -13,7 +13,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
 import { canonicalStringify } from "./canonical";
-import { COLLECT_ERROR_TABLES, isContractAtLeast13, isContractAtLeast14, KNOWN_CONTRACT_VERSIONS, MAX_DERIVED_DEPTH, PRAGMA_SOURCES, QUOTED_IDENTS, VIEW_NAME, VIEW_RESERVED_PREFIXES } from "./contract";
+import { COLLECT_ERROR_TABLES, isContractAtLeast13, isContractAtLeast14, isContractAtLeast15, KNOWN_CONTRACT_VERSIONS, MAX_DERIVED_DEPTH, PRAGMA_SOURCES, QUOTED_IDENTS, VIEW_NAME, VIEW_RESERVED_PREFIXES } from "./contract";
 import { compareValues, ISO_DATETIME_TZ, validateCompareSpec, withOffsetMinutes } from "./compare";
 import type {
   AgentChecker,
@@ -1324,6 +1324,24 @@ export function uses13Shapes(spec: VerifySpec): boolean {
   });
 }
 
+/** 1.5 (#518 优先 4): the unit's metadata as it goes into the report, verbatim. Spread into a
+ *  result with no keys at all when the unit declares none, so a report without them serializes
+ *  byte-for-byte as before. Never read by the verdict fold. */
+function vuMetadata(vu: VerifyUnit): { tags?: string[]; owner?: string } {
+  const out: { tags?: string[]; owner?: string } = {};
+  if (vu.tags !== undefined) out.tags = vu.tags;
+  if (vu.owner !== undefined) out.owner = vu.owner;
+  return out;
+}
+
+/** 1.5: a tag is a lower-case slug — syntax only, the same token form the pack tags use. */
+export const VU_TAG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/** 1.5 shapes (VU tags / owner): admissible only under the version that froze them. */
+export function uses15Shapes(spec: VerifySpec): boolean {
+  return (spec.vu ?? []).some((vu) => vu.tags !== undefined || vu.owner !== undefined);
+}
+
 export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<VerifyReport> {
   // 契约钉版：旧 spec 不会"大概能跑"——形状变了必须升版重出。旧版 spec 仍可跑（向后兼容），
   // 但不得携带后来才冻结的形态：1.1 不得用 1.2 形态，1.1/1.2 不得用 1.3 形态（version_shape）。
@@ -1337,6 +1355,22 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
   }
   if (!isContractAtLeast13(spec.contract_version) && uses13Shapes(spec)) {
     throw new Error(`version_shape: this spec declares contract_version ${spec.contract_version} but uses 1.3-only shapes (glob / not-glob / pragma source / derived table / views) — bump the spec to 1.3`);
+  }
+  if (!isContractAtLeast15(spec.contract_version) && uses15Shapes(spec)) {
+    throw new Error(`version_shape: this spec declares contract_version ${spec.contract_version} but uses 1.5-only shapes (VU tags / owner) — bump the spec to 1.5`);
+  }
+  // 1.5 tags: syntax only (lower-case slug, the same token form pack tags use); the vocabulary is deliberately open.
+  if (isContractAtLeast15(spec.contract_version)) {
+    for (const vu of spec.vu ?? []) {
+      for (const tag of vu.tags ?? []) {
+        if (typeof tag !== "string" || !VU_TAG_RE.test(tag)) {
+          throw new Error(`${vu.id}: VU tag ${JSON.stringify(tag)} is not a lower-case slug (contract 1.5) — expected ${String(VU_TAG_RE)}`);
+        }
+      }
+      if (vu.owner !== undefined && (typeof vu.owner !== "string" || vu.owner.trim() === "")) {
+        throw new Error(`${vu.id}: VU owner must be a non-empty string (contract 1.5)`);
+      }
+    }
   }
   const fopts: FactContext = { ...opts, expectedMaterialsSha: spec.materials_sha256, strictScanScope: isContractAtLeast14(spec.contract_version) };
   const now = opts.nowIso ?? (() => new Date().toISOString());
@@ -1421,6 +1455,7 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
         severity: vu.severity,
         source_clause: vu.source_clause,
         checker_type: vu.checker.type,
+        ...vuMetadata(vu),
         trace: fetched.error
           ? "source fetch failed — downstream references turn ERROR (not folded into overall)"
           : "PASS-by-construction (source; not folded — downstream failure surfaces as ERROR)",
@@ -1466,6 +1501,7 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
         severity: vu.severity,
         source_clause: vu.source_clause,
         checker_type: vu.checker.type as FactCheckerType,
+        ...vuMetadata(vu),
         witness: outcome.witness ?? { rows_scanned: 0, rows_matched: 0, sources: [], schema_fingerprint: fingerprintOf(opts.runner) },
         evidence,
         guard: { leniency_checks: ["not-same-source", "has-where", "falsifiable"] },
@@ -1478,6 +1514,7 @@ export async function runVerify(spec: VerifySpec, opts: VerifyOptions): Promise<
         severity: vu.severity,
         source_clause: vu.source_clause,
         checker_type: vu.checker.type as "agent" | "command",
+        ...vuMetadata(vu),
         witness: outcome.witness,
         evidence,
         guard: { leniency_checks: ["not-same-source", "has-where", "falsifiable"] },
