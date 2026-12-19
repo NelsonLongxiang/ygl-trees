@@ -27,6 +27,7 @@ describe.skipIf(!HAS_BIN)("V1 three-level tree reports and archived verdict prop
   let treeId: string;
   let failSnapshot: string;
   let passSnapshot: string;
+  let errorSnapshot: string;
 
   function cli(args: string[]) {
     const r = spawnSync(process.execPath, [BIN, ...args, "--json"], {
@@ -77,6 +78,10 @@ describe.skipIf(!HAS_BIN)("V1 three-level tree reports and archived verdict prop
     leafSpec("spec_required", 2);
     failSnapshot = snapshot("one-missing.db", false);
     passSnapshot = snapshot("all-present.db", true);
+    // An existing SQLite file passes preflight, but each query against t errors.
+    errorSnapshot = join(home, "missing-table.db");
+    const db = new DatabaseSync(errorSnapshot);
+    try { db.exec("CREATE TABLE unrelated(id INTEGER)"); } finally { db.close(); }
     const input = join(home, "tree.json");
     writeFileSync(input, JSON.stringify(tree));
     const submitted = cli(["verify", "submit", "--title", "Three-level V1", "--text", input]);
@@ -87,8 +92,9 @@ describe.skipIf(!HAS_BIN)("V1 three-level tree reports and archived verdict prop
     if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  function assertRound(snapshotPath: string, expected: Record<string, string>) {
-    const result = cli(["verify", "tree", "run", treeId, "--db", snapshotPath]);
+  function assertRound(snapshotPath: string, expected: Record<string, string>, bindings: string[] = []) {
+    const result = cli(["verify", "tree", "run", treeId, "--db", snapshotPath, ...bindings]);
+    const reportVerdict = (id: string) => expected[id] === "INFRA_BLOCKED" ? "ERROR" : expected[id];
     expect(result.verdict).toBe(expected.root);
     expect(result.nodes).toHaveLength(tree.nodes.length);
     expect(Object.fromEntries(result.nodes.map((n: any) => [n.node_id, n.verdict]))).toEqual(expected);
@@ -103,7 +109,7 @@ describe.skipIf(!HAS_BIN)("V1 three-level tree reports and archived verdict prop
       expect(node.archive_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
       const stored = JSON.parse(readFileSync(join(home, "verify", "reports", node.report_id + ".json"), "utf8"));
       expect(stored.run_id).toBe(node.report_id);
-      expect(stored.overall).toBe(expected[node.node_id]);
+      expect(stored.overall).toBe(reportVerdict(node.node_id));
       expect(stored.payload_sha256).toMatch(/^(?:sha256:)?[0-9a-f]{64}$/);
       const verified = cli(["verify", "archive", "verify", node.archive_path]);
       expect(verified.ok).toBe(true);
@@ -111,10 +117,11 @@ describe.skipIf(!HAS_BIN)("V1 three-level tree reports and archived verdict prop
       expect(archived).toEqual(stored);
       if (definition.kind === "group") {
         expect(stored.tree).toMatchObject({ tree_spec_id: treeId, node_id: node.node_id, verdict: expected[node.node_id], aggregate: "all_pass" });
-        expect(Object.fromEntries(stored.vu.map((v: any) => [v.id, v.verdict]))).toEqual(Object.fromEntries(definition.children!.map(id => [id, expected[id]])));
+        expect(Object.fromEntries(stored.vu.map((v: any) => [v.id, v.verdict]))).toEqual(Object.fromEntries(definition.children!.map(id => [id, reportVerdict(id)])));
       } else {
         expect(stored.spec_id).toBe(definition.spec_id);
-        expect(stored.vu[0].verdict).toBe(expected[node.node_id]);
+        expect(stored.vu[0].verdict).toBe(reportVerdict(node.node_id));
+        expect(node.report_verdict).toBe(reportVerdict(node.node_id));
       }
     }
     const echoed = cli(["verify", "tree", "report", result.tree_run_id]);
@@ -126,6 +133,15 @@ describe.skipIf(!HAS_BIN)("V1 three-level tree reports and archived verdict prop
 
   it("one failing leaf propagates through its group to the root, with all six reports and archives", () => {
     assertRound(failSnapshot, { a: "PASS", b: "FAIL", left: "FAIL", c: "PASS", right: "PASS", root: "FAIL" });
+  }, 60_000);
+
+  it("V3: one ERROR leaf blocks its group and root while the healthy branch passes", () => {
+    assertRound(passSnapshot, { a: "PASS", b: "INFRA_BLOCKED", left: "INFRA_BLOCKED", c: "PASS", right: "PASS", root: "INFRA_BLOCKED" },
+      ["--db", "b=" + errorSnapshot]);
+  }, 60_000);
+
+  it("V3: all ERROR leaves block every group and retain the ordinary ERROR reports", () => {
+    assertRound(errorSnapshot, { a: "INFRA_BLOCKED", b: "INFRA_BLOCKED", left: "INFRA_BLOCKED", c: "INFRA_BLOCKED", right: "INFRA_BLOCKED", root: "INFRA_BLOCKED" });
   }, 60_000);
 
   it("the same frozen tree passes when the missing row is present", () => {
