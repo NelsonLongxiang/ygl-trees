@@ -188,6 +188,16 @@ describe("A1 tree run (runtime first cut)", () => {
     });
   }
 
+  it("V15: contract table matches aggregateTreeVerdict", () => {
+    const doc = readFileSync(join(REPO, "docs/reviews/verify-tree-run-contract-v1.2.md"), "utf8");
+    const rows = doc.split(/\r?\n/).filter(line => /^\| (all_pass|count_fail|quorum\(\d+\)) \|/.test(line));
+    expect(rows).toHaveLength(9);
+    for (const row of rows) {
+      const [, op, children, result] = row.split("|").map(cell => cell.trim());
+      expect(aggregateTreeVerdict(op, children.split("/")), row).toBe(result.split(/[（\s]/)[0]);
+    }
+  });
+
   it("runs a two-leaf tree: verdict, per-leaf runs, deterministic digest, events", () => {
     expect(run(["db", "init"]).rc).toBe(0);
     expect(run(["project", "new", "p"]).rc).toBe(0);
@@ -238,6 +248,7 @@ describe("A1 tree run (runtime first cut)", () => {
     const r1 = run(["verify", "tree", "run", tid, "--db", snap]);
     expect(r1.rc, r1.out + r1.err).toBe(0);
     expect(r1.j.verdict).toBe("FAIL");
+    expect(r1.j.round_id).toMatch(/^r\w+$/);
     expect(r1.j.nodes.find((n: any) => n.node_id === "root").verdict).toBe("FAIL");
     expect(r1.j.nodes.filter((n: any) => n.kind === "leaf").every((n: any) => n.report_id)).toBe(true);
     expect(existsSync(r1.j.report_path)).toBe(true);

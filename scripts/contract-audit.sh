@@ -550,6 +550,26 @@ else
   fail "schema parity" "$(node scripts/schema-parity.mjs 2>&1 | head -5)"
 fi
 
+# #518 S4 tree contract ledger: reuse the full unit receipt when available.
+# Standalone audit runs the mapped suites itself; the ledger names those files
+# (one source, no hand-kept copy). A mapped test that is missing, failed or
+# skipped is red.
+TREE_LEDGER_RESULTS="${YGL_UNIT_RESULT_FILE:-$WS/tree-contract-results.json}"
+TREE_LEDGER_RC=0
+if [ -z "${YGL_UNIT_RESULT_FILE:-}" ]; then
+  TREE_LEDGER_SPECS=$(node scripts/tree-contract-matrix.mjs --list-specs) || TREE_LEDGER_RC=$?
+fi
+if [ -z "${YGL_UNIT_RESULT_FILE:-}" ] && [ "$TREE_LEDGER_RC" = "0" ]; then
+  # shellcheck disable=SC2086  # one spec path per line, none contain spaces
+  node node_modules/vitest/vitest.mjs run --maxWorkers=1 $TREE_LEDGER_SPECS \
+    --reporter=json --outputFile.json="$TREE_LEDGER_RESULTS" > "$WS/tree-ledger-tests.log" 2>&1 || TREE_LEDGER_RC=$?
+fi
+if [ "$TREE_LEDGER_RC" = 0 ] && TREE_LEDGER_OUT=$(node scripts/tree-contract-matrix.mjs --check --results "$TREE_LEDGER_RESULTS" 2>&1); then
+  pass "tree contract ledger (mapped Vitest assertions and generated report)"
+else
+  fail "tree contract ledger" "test rc=$TREE_LEDGER_RC ${TREE_LEDGER_OUT:-$(tail -10 "$WS/tree-ledger-tests.log" 2>/dev/null)}"
+fi
+
 # #176 W2-S3: unreachable PG init fails masked; no SQLite file, no binding, no credentials echoed.
 INIT_REFUSAL=$(env YGL_HOME="$WS/refused-init" YGL_DB_URL='postgres://fixture-user:fixture-secret@127.0.0.1:1/unused' $Y db init --json 2>&1); INIT_RC=$?
 if [ "$INIT_RC" = "1" ] && [ ! -e "$WS/refused-init/ygl-trees.db" ] && [ ! -e "$WS/refused-init/pg-binding.json" ] && printf '%s' "$INIT_REFUSAL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit(typeof j.error==="string"&&!s.includes("fixture-secret")&&!s.includes("fixture-user")?0:1)}catch{process.exit(1)}})'; then

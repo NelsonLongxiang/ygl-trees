@@ -37,7 +37,8 @@ const VALID_METRIC_KEYS = ["bundle_bytes", "web_dist_bytes", "cold_start_ms", "t
 const VALID_METRIC_SET = new Set(VALID_METRIC_KEYS);
 const platformFormat = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64}|统筹裁定\([0-9]{1,2}-[0-9]{1,2}\))[ \t]*:[ \t]*\S/i;
+// 统筹裁定(MM-DD)：月、日都要是真实日历值（99-99 不算裁定号）。
+const reasonFormat = /^(?:#[1-9][0-9]*|(?:d|direct)-[0-9a-f]{8,64}|统筹裁定\((?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12][0-9]|3[01])\))[ \t]*:[ \t]*\S/i;
 
 const args = process.argv.slice(2);
 let writeCount = 0;
@@ -510,7 +511,7 @@ if (asJson) {
   }
   for (const r of report) {
     const mark = r.status === "regressed" || r.status === "unavailable" ? "✗" : r.status === "held" ? "·" : r.status === "accepted" ? "!" : r.status === "rebaked" ? "~" : "✓";
-    const delta = r.base === null ? "seed" : r.status === "tightened" ? `${r.base} → ${r.value}` : r.status === "regressed" ? `${r.base} → ${r.value} (tolerance +${r.tolerance})` : r.status === "accepted" ? `${r.base} → ${r.value} (accepted)` : String(r.value);
+    const delta = r.value === null ? `unmeasurable (${r.reason ?? "unknown"})${r.base === null ? ", seeded" : ""}` : r.base === null ? "seed" : r.status === "tightened" ? `${r.base} → ${r.value}` : r.status === "regressed" ? `${r.base} → ${r.value} (tolerance +${r.tolerance})` : r.status === "accepted" ? `${r.base} → ${r.value} (accepted)` : String(r.value);
     const displayLabel = r.platform ? `${r.label} [${r.platform}]` : r.label;
     console.log(`  ${mark} ${displayLabel.padEnd(48)} ${delta}  [${r.status}]`);
   }

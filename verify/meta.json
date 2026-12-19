@@ -95,7 +95,7 @@
     },
     {
       "path": "scripts/contract-audit.sh",
-      "sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "sha256": "37dbd3f59f93fc3ee46a9fe33df4dda93715f202cd795f7209a456f3e779c857",
       "role": "gate"
     },
     {
@@ -205,7 +205,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "a1ec3d99cc2ab942e2b7cf99c460c404dc1ebb707c9c071fc286f4f07fd5c48e",
+      "sha256": "9d9c44b454c98b64d61df83d9277770e9a3ad74208a5fde2eda0d33c4675b923",
       "role": "gate"
     },
     {
@@ -250,12 +250,12 @@
     },
     {
       "path": "scripts/test-full.sh",
-      "sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "sha256": "49befc1becec1e865d972266d94f31053b384cf842db6b596b1a46cc8319bdbd",
       "role": "test"
     },
     {
       "path": "scripts/tree-contract-matrix.mjs",
-      "sha256": "9c02f25fb926fc91dadc772f0c63134989ecd9f58f33c1627aaced61a46e8dab",
+      "sha256": "ec0fd819407c3fceea0f5ccfd1045c445e480deec209897a82a05dbc98a83884",
       "role": "test"
     },
     {
@@ -2282,30 +2282,6 @@
       "at": "2026-12-18T03:10:27.871Z"
     },
     {
-      "path": "scripts/dual-backend-matrix.mjs",
-      "old_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
-      "new_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
-      "reason": "#176 embed exact B8 stage summary in G7 receipt",
-      "actor": "8ef12279",
-      "at": "2026-12-18T11:23:01.652Z"
-    },
-    {
-      "path": "scripts/pg-gate.sh",
-      "old_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
-      "new_sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
-      "reason": "#176 retain validated B8 summaries in G7 receipt",
-      "actor": "8ef12279",
-      "at": "2026-12-18T11:23:01.696Z"
-    },
-    {
-      "path": "scripts/dual-backend-matrix.mjs",
-      "old_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
-      "new_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
-      "reason": "#547 regression coverage of real B8 summary emitter",
-      "actor": "8ef12279",
-      "at": "2026-12-18T12:40:58.340Z"
-    },
-    {
       "path": "scripts/commit-claims.mjs",
       "old_sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
       "new_sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
@@ -2344,6 +2320,30 @@
       "reason": "#534 round 4: replace exception blacklist with allowed-tail whitelist; no-change channel binds only its adjacent subject",
       "actor": "3bfee4b9",
       "at": "2026-12-18T09:17:46.711Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "new_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "reason": "#176 embed exact B8 stage summary in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.652Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "new_sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
+      "reason": "#176 retain validated B8 summaries in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.696Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "new_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "reason": "#547 regression coverage of real B8 summary emitter",
+      "actor": "8ef12279",
+      "at": "2026-12-18T12:40:58.340Z"
     },
     {
       "path": "scripts/commit-claims.mjs",
@@ -2394,6 +2394,30 @@
       "at": "2026-12-18T21:36:40.609Z"
     },
     {
+      "path": "scripts/tree-contract-matrix.mjs",
+      "old_sha256": "9c02f25fb926fc91dadc772f0c63134989ecd9f58f33c1627aaced61a46e8dab",
+      "new_sha256": "ec0fd819407c3fceea0f5ccfd1045c445e480deec209897a82a05dbc98a83884",
+      "reason": "#518 S4: bind tree contract ledger to contract docs, manifest, mapped tests and generated report; single source of mapped specs",
+      "actor": "612d91ad",
+      "at": "2026-12-19T00:03:09.526Z"
+    },
+    {
+      "path": "scripts/contract-audit.sh",
+      "old_sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "new_sha256": "37dbd3f59f93fc3ee46a9fe33df4dda93715f202cd795f7209a456f3e779c857",
+      "reason": "#518 S4: check ledger drift and mapped test files from the manifest",
+      "actor": "612d91ad",
+      "at": "2026-12-19T00:03:09.598Z"
+    },
+    {
+      "path": "scripts/test-full.sh",
+      "old_sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "new_sha256": "49befc1becec1e865d972266d94f31053b384cf842db6b596b1a46cc8319bdbd",
+      "reason": "#518 S4: use the full unit receipt for tree contract ledger checks",
+      "actor": "612d91ad",
+      "at": "2026-12-19T00:03:09.670Z"
+    },
+    {
       "path": "scripts/ratchet.mjs",
       "old_sha256": "4bfce8db90d2700985f6c61dfa40126d3bf829821ecb77719d6abc6b9dee9f83",
       "new_sha256": "7aa0706dd9660d7e7fdc44ae04b880f9bef8901d706cf2ef59d33d18cc95f247",
@@ -2440,6 +2464,14 @@
       "reason": "Q4 tree-run axis: writable TMPDIR inside fixture home (#518 S15 rework)",
       "actor": "8ef12279",
       "at": "2026-12-19T08:54:48.140Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "a1ec3d99cc2ab942e2b7cf99c460c404dc1ebb707c9c071fc286f4f07fd5c48e",
+      "new_sha256": "9d9c44b454c98b64d61df83d9277770e9a3ad74208a5fde2eda0d33c4675b923",
+      "reason": "Q4 tree-run axis merged with master@dc0cb72f; ruling date must be a real calendar day; unmeasurable line names its reason (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T10:57:48.333Z"
     }
   ],
   "kind": "engine",
@@ -2503,5 +2535,6 @@
     }
   ],
   "actor_required_from": "2026-10-25T00:00:00.000Z",
-  "lineage_anchors_required": true
+  "lineage_anchors_required": true,
+  "tree_contract_ledger_required": true
 }

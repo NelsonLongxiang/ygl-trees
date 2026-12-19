@@ -20,7 +20,7 @@ const log = process.env.YGL_FAKE_LOG;
 const readLog = () => { try { return fs.readFileSync(log, "utf8").trim().split("\\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const key = args.filter((a) => a !== "--json").join(" ");
 const priorTreeRuns = readLog().filter((e) => e.args[0] === "verify" && e.args[1] === "tree" && e.args[2] === "run").length;
-fs.appendFileSync(log, JSON.stringify({ args, cwd: process.cwd(), home: process.env.YGL_HOME }) + "\\n");
+fs.appendFileSync(log, JSON.stringify({ args, cwd: process.cwd(), home: process.env.YGL_HOME, tmp: [process.env.TMPDIR, process.env.TEMP, process.env.TMP] }) + "\\n");
 let plan = {};
 try { plan = JSON.parse(fs.readFileSync(process.env.YGL_FAKE_PLAN, "utf8")); } catch {}
 if (key === "--version") { console.log(plan.version ?? "0.0.1"); process.exit(0); }
@@ -131,10 +131,15 @@ describe("Q4 ratchet fourth axis", () => {
       expect(row.base_source).toBe(process.platform);
       const runs = treeRuns(f);
       expect(runs).toHaveLength(9); // 2 warmups + 7 samples; no retry on held
-      // Every tree-fixture CLI call runs from the neutral root, never from inside the repo/home.
-      for (const c of calls(f).filter((e) => e.args[0] !== "--version")) {
+      // Every tree-fixture CLI call runs from the neutral root, never from inside the repo/home,
+      // and writes its scratch (ygl-verify-snapshots) inside the isolated home: TMPDIR/TEMP/TMP
+      // all point there, so nothing lands in the enclosing checkout whichever user runs the test.
+      const fixtureCalls = calls(f).filter((e) => e.args[0] !== "--version");
+      expect(fixtureCalls.length).toBeGreaterThan(0);
+      for (const c of fixtureCalls) {
         expect(c.cwd).not.toBe(c.home);
         expect(c.cwd).toBe(parse(f.root).root);
+        expect(c.tmp).toEqual([join(c.home, "scratch"), join(c.home, "scratch"), join(c.home, "scratch")]);
       }
     } finally {
       rmSync(f.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -210,8 +215,37 @@ describe("Q4 ratchet fourth axis", () => {
       expect(r.status, r.stderr).toBe(1);
       expect(body.ok).toBe(false);
       expect(treeRow(body)).toMatchObject({ status: "unavailable", value: null, base: 1000, reason: "cli-unavailable" });
+      // The human-readable line names the reason instead of printing a bare null, and marks it failed.
+      const text = spawnSync(process.execPath, [join(withBaseline.root, "scripts/ratchet.mjs")], {
+        cwd: withBaseline.root, encoding: "utf8", timeout: 300_000,
+        env: { ...process.env, YGL_FAKE_LOG: withBaseline.log, YGL_FAKE_PLAN: join(withBaseline.root, "fake-plan.json") },
+      });
+      expect(text.status, text.stderr).toBe(1);
+      const line = text.stdout.split("\n").find((l) => l.includes("tree run")) ?? "";
+      expect(line).toMatch(/^\s*✗ /);
+      expect(line).toContain("unmeasurable (cli-unavailable)");
+      expect(line).not.toMatch(/\bnull\b/);
     } finally {
       rmSync(withBaseline.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 300_000);
+
+  it("rejects a ruling date that is not a real calendar day before touching the baseline", () => {
+    const f = makeFixture({ value: 1, by_platform: { linux: { value: 1 } } }, { treeSleep: 0 });
+    try {
+      const before = readFileSync(join(f.root, "ratchet-baseline.json"), "utf8");
+      for (const reason of ["统筹裁定(99-99): x", "统筹裁定(13-01): x", "统筹裁定(12-32): x", "统筹裁定(0-1): x", "统筹裁定(12-0): x"]) {
+        const r = spawnSync(process.execPath, [join(f.root, "scripts/ratchet.mjs"), "--write", "--reason", reason, "--metric", "tree_run_ms", "--json"], {
+          cwd: f.root, encoding: "utf8", timeout: 300_000,
+          env: { ...process.env, YGL_FAKE_LOG: f.log, YGL_FAKE_PLAN: join(f.root, "fake-plan.json") },
+        });
+        expect(r.status, reason + "\n" + r.stderr).toBe(2);
+        expect(r.stderr).toMatch(/--reason.*<ruling id>: <attribution>/);
+      }
+      expect(readFileSync(join(f.root, "ratchet-baseline.json"), "utf8")).toBe(before);
+      expect(calls(f)).toHaveLength(0); // refused before any measurement ran
+    } finally {
+      rmSync(f.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }, 300_000);
 });
