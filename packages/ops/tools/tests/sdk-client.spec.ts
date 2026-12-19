@@ -271,6 +271,10 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     const empty = await c.read("task.list", { project: "alpha", owner: "nobody" });
     expect(empty.outcome).toBe("returned");
     expect(empty.payload).toEqual([]);
+    // The public schema allows an empty owner; the CLI treats it as no filter.
+    const unfiltered = await c.read("task.list", { project: "alpha", owner: "" });
+    expect(unfiltered.outcome).toBe("returned");
+    expect(unfiltered.payload).toEqual(JSON.parse(cli(homeA, "task", "list", "--project", "alpha", "--owner=", "--json").stdout));
     // This integration test launches several dozen CLI processes and checks their real payloads.
   }, 120_000);
 
@@ -301,6 +305,81 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     // No automatic retry: exactly one lease for exactly one call.
     expect(harness.state.acquisitions).toBe(1);
     expect(harness.state.releases).toBe(1);
+  });
+
+  it("V07: a timeout kills a descendant group and releases the pipe-bound call", async () => {
+    const descriptor = describeContract(expected.packageVersion);
+    const body = `const { spawn } = require("node:child_process");
+      spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "inherit" }).unref();
+      setTimeout(() => {}, 10000);`;
+    const { client: slow, state: lease } = fixtureClient(descriptor, body, { limits: { timeoutMs: 200 } });
+    const before = Date.now();
+    const r = await slow.read("project.show", { project: "alpha" }, { signal: AbortSignal.timeout(2500) });
+    expect(Date.now() - before).toBeLessThan(1800);
+    expect(r.outcome).toBe("unknown");
+    expect(r.negotiation?.timed_out).toBe(false);
+    expect(r.process?.launched).toBe(true);
+    expect(r.process?.timed_out).toBe(true);
+    expect(r.process?.cancelled).toBe(false);
+    expect(r.process?.signal).toBe("SIGTERM");
+    // Whether the pipes reached EOF first is a race; what must hold is that no
+    // interrupted output is ever decoded or returned as a payload.
+    expect(r.process?.parse).toBe("not_attempted");
+    expect(r.payload).toBeUndefined();
+    expect(r.cleanup).toBe("released");
+    expect(lease.releases).toBe(1);
+  });
+
+  it("V07: a timeout SIGKILLs a grandchild that ignores SIGTERM before returning", async () => {
+    const marker = join(dir, "sigterm-ignore-marker");
+    const grand = join(dir, "sigterm-ignore-grand.cjs");
+    writeFileSync(grand, [
+      'const { writeFileSync, appendFileSync } = require("node:fs");',
+      'const marker = process.argv[2];',
+      'writeFileSync(marker, String(process.pid) + " READY");',
+      'process.stdout.write("grandchild-ready\\n");',
+      'process.on("SIGTERM", () => appendFileSync(marker, "TERM"));',
+      'setInterval(() => {}, 60000);',
+      '',
+    ].join("\n"));
+    const body = [
+      'const { spawn } = require("node:child_process");',
+      "const child = spawn(process.execPath, [" + JSON.stringify(grand) + ", " + JSON.stringify(marker) + "], { stdio: \"inherit\", detached: false });",
+      "child.unref();",
+      "setInterval(() => {}, 60000);",
+    ].join("\n");
+    const { client: slow, state: lease } = fixtureClient(describeContract(expected.packageVersion), body, { limits: { timeoutMs: 400 } });
+    const before = Date.now();
+    const r = await slow.read("project.show", { project: "alpha" });
+    const elapsed = Date.now() - before;
+    expect(elapsed).toBeGreaterThanOrEqual(1200);
+    expect(elapsed).toBeLessThan(4000);
+    expect(r.outcome).toBe("unknown");
+    expect(r.process?.timed_out).toBe(true);
+    expect(r.process?.signal).toBe("SIGTERM");
+    expect(r.process?.parse).toBe("not_attempted");
+    expect(r.process?.group_residue).toBeUndefined();
+    expect(r.payload).toBeUndefined();
+    expect(r.cleanup).toBe("released");
+    expect(lease.releases).toBe(1);
+    const text = readFileSync(marker, "utf8");
+    expect(text).toContain("READY");
+    expect(text).toContain("TERM");
+    const pid = Number(text.slice(0, text.indexOf(" ")));
+    expect(pid).toBeGreaterThan(0);
+    // The grandchild keeps itself alive with setInterval, far past the SDK's
+    // grace. Check liveness the moment the call returns, not after the fixture
+    // would have exited on its own.
+    let alive = true;
+    try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+    if (alive) {
+      try {
+        const stat = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+        const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+        alive = state !== "Z" && state !== "X";
+      } catch { alive = false; }
+    }
+    expect(alive).toBe(false);
   });
 
   it("V07: an aborted call is unknown and starts nothing", async () => {
