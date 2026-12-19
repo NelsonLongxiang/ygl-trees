@@ -5,7 +5,9 @@
  * reads no configuration and touches no database. `describe()` reports what
  * this package contains; it never reports what a workspace allows.
  *
- * The typed read client (ADR slice B) is not part of this entry yet.
+ * The typed read client (ADR slice B, D3/D4) is created with `createReadClient`;
+ * creating it opens nothing, and every call requires a trusted installation
+ * lease supplied by the host.
  */
 import { describeContract, READ_ACTION_IDS } from "./contract";
 
@@ -20,6 +22,14 @@ export {
   schemaFor,
 } from "./contract";
 export type { Backend, ContractSchema, Entry, ReadAction, SchemaDocument, Stability } from "./contract";
+export { createReadClient } from "./client";
+export type { ClientStatus, DomainOutcome, ReadClient, ReadClientOptions, ReadResult } from "./client";
+export type { ExpectedInstallation, FrozenInstallationLease, FrozenInstallationProvider, InstallFile, InstallationObservation, InstallationLaunch } from "./installation";
+export { snapshotInstallation } from "./installation";
+export type { ProcessLimits, ProcessObservation, ProcessResult, StreamObservation } from "./process";
+export { matchesSchema } from "./validate";
+export type { ReadActionId, ReadRequests, ReadResponses } from "./types.generated";
+export type * from "./types.generated";
 
 /** Contract id and version this package speaks, independent of the package version. */
 export const contract = { id: "ygl-public/1.0", major: 1 } as const;

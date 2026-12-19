@@ -10,7 +10,7 @@ Part of `@ygl/ops-tools`; published through the `ygl-trees` package subpath.
 Public action contract `ygl-public/1.0` (#289 slice A, #296). It gives a
 consumer one versioned description of what the package can do: the read
 actions, their request and response JSON Schemas, and the entry/backend
-matrix. Everything here is static data.
+matrix. The static contract can be imported without opening a workspace.
 
 ## What it is for
 
@@ -33,9 +33,10 @@ All three are produced from one manifest
 (`packages/ops/tools/src/sdk/contract.ts`). The CLI mapping of each action
 documents what a later typed client would spawn; it does not change the CLI,
 and the CLI does not validate its own output against these schemas.
-In this release the seven reads and `sdk.describe` advertise `entries: ["cli"]`.
-The typed client is planned separately (slice B) and is listed as an available
-entry only once it exists. Reserved actions carry `not_supported` status.
+Slice B adds `createReadClient` for the seven read actions. The child CLI
+must advertise the requested action and compatible request/response digests.
+The seven reads and `sdk.describe` advertise `entries: ["cli", "client"]`.
+Reserved actions carry `not_supported` status.
 
 ## TypeScript consumers
 
@@ -83,6 +84,41 @@ this package must not be read as offering them (slices C and D of #289).
   actually printed (`tests/fixtures/sdk-public`), including empty lists and
   absent optional members.
 
+## Typed reads (slice B)
+
+Construct `createReadClient({ installation, provider, cwd, workspace, backend,
+session_id })` with an absolute workspace and working directory. The
+installation manifest comes from the caller's approved installation authority.
+`provider.acquire` must hold a trusted, continuous reservation over the actual
+Node executable, CLI entry, bundle chunks, schemas, runtime dependencies and
+loader configuration through process completion and lease release. Ordinary
+filesystem permissions and matching hashes alone cannot establish continuity.
+
+This package supplies the provider interface and identity checks. A deployment
+must supply a host implementation that can enforce that reservation. A missing
+provider, lost lease, unverifiable installation, or incompatible descriptor
+causes refusal. The test provider exercises client behavior with real CLI reads
+and synthetic lease observations. Deployment-level immutable-installation
+validation is still outstanding.
+
+Call `client.read("project.show", { project: "alpha" })`; the generated
+`ReadRequests` and `ReadResponses` map action names to their types. Every call
+validates the request, negotiates within the held lease, and returns the
+original schema-validated payload if available. `negotiation` and `process`
+record exit code, signal, timeout, cancellation and stream completeness.
+`outcome` reports the action result and `cleanup` reports lease release.
+`returned` describes a valid read payload. Interruptions and truncation retain
+their process observations. Call `close()` to drain admitted calls and stop
+new calls. A lost binding requires explicit construction under a new approved
+binding.
+
+Defaults are 30 seconds and 64 MiB per stream per subprocess. The caller may
+provide tighter limits and an AbortSignal. PostgreSQL requires an explicitly
+provided `postgres.connectionUrl` from the authorized host, with inherited
+backend configuration discarded. The read client does not manage installation
+or database initialization. The CLI itself can still write startup audit and
+lock records during a read.
+
 ## Scope limits
 
 - `project` names a scope. It is not an authorization check.
@@ -92,7 +128,7 @@ this package must not be read as offering them (slices C and D of #289).
   `dst`; the bare CLI `rel list` without filters still lists the whole window.
 - `sdk.describe` states what the package contains. It says nothing about a
   workspace's state, backend availability, migrations or permissions.
-- These are `experimental`. The typed client, the write/receipt actions and
+- These are `experimental`. The write/receipt actions and
   the managed-plugin capability are later slices.
 
 ## Changing the contract
