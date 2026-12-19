@@ -1,0 +1,11 @@
+{
+  "checker": "sql",
+  "domain": "contract-1.5",
+  "tags": [
+    "red",
+    "version-gate",
+    "vu-metadata"
+  ],
+  "expects": "THROW：version_shape（declared 1.4 携带 VU tags/owner，点名升到 1.5）",
+  "expect_throw": "version_shape"
+}

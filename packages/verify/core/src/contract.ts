@@ -11,14 +11,18 @@ import { corpus_version } from "../corpus/manifest.json";
 // 1.3（2026-11-11，属主「批准 1.3 范围」，#80/#232）：谓词 op 闭集新增 glob / not-glob（SQLite 原生 GLOB，两引擎同一句 SQL）。
 // 1.2 spec 在 1.3 引擎下行为不变；声明 1.1/1.2 却用 1.3 形态 → 入口拒跑（version_shape）。
 // 1.4（2026-12-18，#518 第二片）：count/exists 谓词形态与 sql 谓词同口径——先算 pred.scan 扫描域行数，空扫描域一律判 NEEDS-MATERIAL（ERROR 优先级高于空扫描域）；1.1/1.2/1.3 既有契约保持原行为不变。
-export const CONTRACT_VERSION = "1.4";
+// 1.5（2026-12-19，#518 优先 4，#94 选 A）：VU 新增可选 tags（小写 slug，只定语法）与 owner（非空字符串）；报告 vu[] 逐字投影，不进 verdict/overall；旧 spec 与旧报告字节不变。
+export const CONTRACT_VERSION = "1.5";
 /** prepare 在 spec 不用任何 1.3 形态时盖的版本（最小够用）：不用新形态的 spec 字节与 1.2 引擎时一致，
  *  旧引擎照样能跑；消费仓的引擎下限（meta ENGINE_FLOOR）也按它取，不因引擎升版平白抬高。 */
 export const BASELINE_CONTRACT_VERSION = "1.2";
 /** 本引擎能跑的全部契约版本（旧版 spec 只要不带后来才冻结的形态就照跑）。 */
-export const KNOWN_CONTRACT_VERSIONS: readonly string[] = ["1.1", "1.2", "1.3", "1.4"];
-export const isContractAtLeast13 = (v: string): boolean => v === "1.3" || v === "1.4";
-export const isContractAtLeast14 = (v: string): boolean => v === "1.4";
+export const KNOWN_CONTRACT_VERSIONS: readonly string[] = ["1.1", "1.2", "1.3", "1.4", "1.5"];
+/** Versions listed explicitly so a new one cannot silently lose the earlier guarantees. */
+export const isContractAtLeast13 = (v: string): boolean => v === "1.3" || v === "1.4" || v === "1.5";
+export const isContractAtLeast14 = (v: string): boolean => v === "1.4" || v === "1.5";
+/** 1.5 (#518 优先 4): VU tags / owner are admissible only under this version. */
+export const isContractAtLeast15 = (v: string): boolean => v === "1.5";
 /** 当前冻结语料的版本，以 manifest 为唯一来源。历史 spec 保留其冻结版本。 */
 export const CORPUS_VERSION = corpus_version;
 
@@ -393,6 +397,10 @@ export interface VerifyUnit {
   checker: Checker;
   expected_from: ExpectedFrom;
   outputs?: Record<string, "rowset" | "number" | "string" | "boolean">;
+  /** 1.5 (#518 优先 4, #94 选 A): lower-case slug labels. Syntax only — the vocabulary is deferred until real usage exists. */
+  tags?: string[];
+  /** 1.5: who answers for this rule; same non-empty-string form as verifier_instances.owner. */
+  owner?: string;
 }
 
 export interface AttachmentRef {
@@ -449,6 +457,9 @@ interface VuResultBase {
   severity: Severity;
   source_clause: string;
   checker_type: CheckerType;
+  /** 1.5: copied verbatim from the unit when declared; absent when the unit declares none. Never folded into verdict or overall. */
+  tags?: string[];
+  owner?: string;
   evidence?: Record<string, unknown>;
   guard?: { leniency_checks: string[] };
   trace?: string;

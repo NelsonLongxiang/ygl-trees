@@ -237,11 +237,11 @@ describe("#518 S8 failure distillation rules & policy groups", () => {
     });
     const parsed = JSON.parse(out) as { ok: boolean; environment: { corpus_version: string }; items: Array<{ id: string; status: string; detail: string }> };
     expect(parsed.ok).toBe(true);
-    expect(parsed.environment.corpus_version).toBe("1.6");
+    expect(parsed.environment.corpus_version).toBe("1.7");
     expect(parsed.items.find((i) => i.id === "corpus-digest")?.status).toBe("ok");
     const casesItem = parsed.items.find((i) => i.id === "corpus-cases")!;
     expect(casesItem.status).toBe("ok");
-    expect(casesItem.detail).toContain("67 case(s)");
+    expect(casesItem.detail).toContain("69 case(s)");
     const policiesItem = parsed.items.find((i) => i.id === "corpus-policies")!;
     expect(policiesItem.status).toBe("ok");
     expect(policiesItem.detail).toContain("3 policy group(s), 10 scenario(s)");

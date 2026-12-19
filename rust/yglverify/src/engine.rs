@@ -79,6 +79,8 @@ fn vu_result(vu: &VerifyUnit, verdict: Verdict, witness: Option<ScopeWitness>, e
         severity: vu.severity.clone(),
         source_clause: vu.source_clause.clone(),
         checker_type: vu.checker.kind().to_string(),
+        tags: vu.tags.clone(),
+        owner: vu.owner.clone(),
         role: Some(vu.role.clone()),
         witness,
         evidence,
@@ -1183,6 +1185,37 @@ pub fn run_verify(spec: &VerifySpec, opts: &VerifyOptions) -> Result<VerifyRepor
                 "version_shape: this spec declares contract_version {} but uses 1.3-only shapes (glob / not-glob / pragma source / derived table / views) — bump the spec to 1.3",
                 spec.contract_version
             ));
+        }
+    }
+    // 1.5 (#518 优先 4): VU tags / owner are only admissible in a spec that declares 1.5 (same rule as engine.ts).
+    if !crate::contract::is_contract_at_least_15(&spec.contract_version)
+        && spec.vu.iter().any(|vu| vu.tags.is_some() || vu.owner.is_some())
+    {
+        return Err(format!(
+            "version_shape: this spec declares contract_version {} but uses 1.5-only shapes (VU tags / owner) — bump the spec to 1.5",
+            spec.contract_version
+        ));
+    }
+    // 1.5: tags are lower-case slugs (syntax only; the vocabulary stays open) and owner is a
+    // non-empty string — same rules and wording as engine.ts.
+    if crate::contract::is_contract_at_least_15(&spec.contract_version) {
+        let tag_re = regex::Regex::new("^[a-z0-9][a-z0-9._-]{0,63}$").expect("tag regex");
+        for vu in &spec.vu {
+            for tag in vu.tags.iter().flatten() {
+                if !tag_re.is_match(tag) {
+                    return Err(format!(
+                        "{}: VU tag {} is not a lower-case slug (contract 1.5) — expected {}",
+                        vu.id,
+                        serde_json::to_string(tag).unwrap_or_else(|_| format!("\"{}\"", tag)),
+                        tag_re.as_str()
+                    ));
+                }
+            }
+            if let Some(owner) = &vu.owner {
+                if owner.trim().is_empty() {
+                    return Err(format!("{}: VU owner must be a non-empty string (contract 1.5)", vu.id));
+                }
+            }
         }
     }
     // N2：sql 文本不支持占位展开（$vu: 只允许出现在 count.from / sql-pair 侧引用）
