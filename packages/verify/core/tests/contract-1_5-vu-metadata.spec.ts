@@ -140,6 +140,36 @@ describe("contract 1.5 (#518 优先 4): VU tags & owner", () => {
     }
   });
 
+  // Review round 2: the projection has to land on every result shape, not just the fact one.
+  // Dropping `...vuMetadata(vu)` from the source branch or from the agent/command branch
+  // survived the earlier suite, so those two are pinned here.
+  it("projects tags/owner on a source unit and on an agent unit, not only on a fact unit", async () => {
+    const report = await exec(
+      mkSpec("1.5", [
+        {
+          ...unit("S1", { role: "source", outputs: ["rows"], tags: ["sdk"], owner: "seat-src" }),
+          checker: { type: "sql", sql: "SELECT id FROM orders" },
+        },
+        {
+          ...unit("V1", { tags: ["agent-tag"], owner: "seat-agent" }),
+          checker: {
+            type: "agent",
+            rubric: [{ id: "R1", point: "faithful", evidence_required: "quote" }],
+            pass_if: "all",
+          },
+        },
+      ]),
+    );
+    const s1 = report.vu.find((v) => v.id === "S1")!;
+    const v1 = report.vu.find((v) => v.id === "V1")!;
+    expect(s1.role).toBe("source");
+    expect(s1.tags).toEqual(["sdk"]);
+    expect(s1.owner).toBe("seat-src");
+    expect(v1.checker_type).toBe("agent");
+    expect(v1.tags).toEqual(["agent-tag"]);
+    expect(v1.owner).toBe("seat-agent");
+  });
+
   // Review round 2: a 1.5 spec keeps the 1.3 guarantees. Removing 1.5 from isContractAtLeast13
   // used to survive the whole suite, so a 1.5 spec using glob was never exercised.
   it("a 1.5 spec still uses glob: the 1.3 shape stays available under 1.5", async () => {
