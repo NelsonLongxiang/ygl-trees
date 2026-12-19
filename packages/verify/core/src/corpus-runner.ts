@@ -129,9 +129,14 @@ export function diff(expected: ExpectedProjection | undefined, report: VerifyRep
   return out;
 }
 
-export async function runCorpus(root: string, snapshot?: string): Promise<CaseRun[]> {
+/**
+ * Run the corpus cases under `root` in name order. `limit` bounds how many cases are
+ * loaded and run at all; omitted or 0 runs every case.
+ */
+export async function runCorpus(root: string, snapshot?: string, limit?: number): Promise<CaseRun[]> {
   const runs: CaseRun[] = [];
-  for (const c of loadCases(root)) {
+  const cases = loadCases(root);
+  for (const c of limit && limit > 0 ? cases.slice(0, limit) : cases) {
     runs.push(c.meta.expect_throw ? await runThrowCase(c, c.meta.expect_throw, snapshot) : await runCase(c, snapshot));
   }
   return runs;

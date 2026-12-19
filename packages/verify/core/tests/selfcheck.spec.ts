@@ -58,6 +58,25 @@ describe("verify self-check（递归验证 L0–L6 单入口）", () => {
     expect(res.items.find((i) => i.id === "canonical-vectors")!.status).toBe("fail");
   });
 
+  // #568: `caseLimit` used to slice the report after running every case, so `--limit 1`
+  // cost the same as all 67. The limit must bound what actually runs.
+  it("caseLimit 只加载并实跑前 N 例，不是全跑后再截取（#568）", async () => {
+    const limited = await selfCheck({ corpusDir: CORPUS, caseLimit: 1 });
+    const item = limited.items.find((i) => i.id === "corpus-cases")!;
+    expect(item.status).toBe("ok");
+    expect(item.detail).toMatch(/^1 case\(s\) in \d+ms$/);
+    // The other rings still run in full: the limit applies to corpus cases only.
+    expect(limited.items.find((i) => i.id === "corpus-digest")?.status).toBe("ok");
+    expect(limited.items.find((i) => i.id === "corpus-policies")?.status).toBe("ok");
+    expect(limited.ok).toBe(true);
+
+    const three = await selfCheck({ corpusDir: CORPUS, caseLimit: 3 });
+    expect(three.items.find((i) => i.id === "corpus-cases")?.detail).toMatch(/^3 case\(s\) in \d+ms$/);
+    // Omitted keeps the full run.
+    const every = await selfCheck({ corpusDir: CORPUS });
+    expect(every.items.find((i) => i.id === "corpus-cases")?.detail).toMatch(/^67 case\(s\) in \d+ms$/);
+  }, 120_000);
+
   it("没有语料 → 显式 skip，不假装 ok", async () => {
     const res = await selfCheck({});
     expect(res.ok).toBe(true);
