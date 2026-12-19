@@ -95,7 +95,7 @@
     },
     {
       "path": "scripts/contract-audit.sh",
-      "sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "sha256": "37dbd3f59f93fc3ee46a9fe33df4dda93715f202cd795f7209a456f3e779c857",
       "role": "gate"
     },
     {
@@ -250,12 +250,12 @@
     },
     {
       "path": "scripts/test-full.sh",
-      "sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "sha256": "49befc1becec1e865d972266d94f31053b384cf842db6b596b1a46cc8319bdbd",
       "role": "test"
     },
     {
       "path": "scripts/tree-contract-matrix.mjs",
-      "sha256": "9c02f25fb926fc91dadc772f0c63134989ecd9f58f33c1627aaced61a46e8dab",
+      "sha256": "ec0fd819407c3fceea0f5ccfd1045c445e480deec209897a82a05dbc98a83884",
       "role": "test"
     },
     {
@@ -2392,6 +2392,30 @@
       "reason": "#545 S8 policy files join the frozen corpus; re-register against master 65877160 after #554",
       "actor": "8ef12279",
       "at": "2026-12-18T21:36:40.609Z"
+    },
+    {
+      "path": "scripts/tree-contract-matrix.mjs",
+      "old_sha256": "9c02f25fb926fc91dadc772f0c63134989ecd9f58f33c1627aaced61a46e8dab",
+      "new_sha256": "ec0fd819407c3fceea0f5ccfd1045c445e480deec209897a82a05dbc98a83884",
+      "reason": "#518 S4: bind tree contract ledger to contract docs, manifest, mapped tests and generated report; single source of mapped specs",
+      "actor": "612d91ad",
+      "at": "2026-12-19T00:03:09.526Z"
+    },
+    {
+      "path": "scripts/contract-audit.sh",
+      "old_sha256": "33419259331ca3095561c0644f2f1c4aa6f32013aca2c5fade17c9d5c5dd87e8",
+      "new_sha256": "37dbd3f59f93fc3ee46a9fe33df4dda93715f202cd795f7209a456f3e779c857",
+      "reason": "#518 S4: check ledger drift and mapped test files from the manifest",
+      "actor": "612d91ad",
+      "at": "2026-12-19T00:03:09.598Z"
+    },
+    {
+      "path": "scripts/test-full.sh",
+      "old_sha256": "6674173a5665e1fc9b29f88e87952add006827f99d9ca598ec9a92f7be2e2d0b",
+      "new_sha256": "49befc1becec1e865d972266d94f31053b384cf842db6b596b1a46cc8319bdbd",
+      "reason": "#518 S4: use the full unit receipt for tree contract ledger checks",
+      "actor": "612d91ad",
+      "at": "2026-12-19T00:03:09.670Z"
     }
   ],
   "kind": "engine",
@@ -2455,5 +2479,6 @@
     }
   ],
   "actor_required_from": "2026-10-25T00:00:00.000Z",
-  "lineage_anchors_required": true
+  "lineage_anchors_required": true,
+  "tree_contract_ledger_required": true
 }

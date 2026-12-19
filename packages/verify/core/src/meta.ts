@@ -35,6 +35,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { BASELINE_CONTRACT_VERSION } from "./contract";
+import { checkTreeContractLedger } from "./tree-contract-ledger";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
@@ -321,6 +322,16 @@ function r2(repo: string): { rule: MetaRule; index: IndexState } {
       problems.push(`v3 index requires kind "engine" | "consumer" (got ${JSON.stringify(index.kind)})`);
     } else {
       kind = index.kind;
+    }
+  }
+  // Repository-local opt-in, like lineage_anchors_required. Earlier engine
+  // checkouts and consumer repos retain their existing admission contract.
+  const ledgerRequired = (index as { tree_contract_ledger_required?: unknown }).tree_contract_ledger_required;
+  if (ledgerRequired !== undefined) {
+    if (ledgerRequired !== true || kind !== "engine") {
+      problems.push("tree_contract_ledger_required requires true and a v3 engine index");
+    } else {
+      problems.push(...checkTreeContractLedger(repo));
     }
   }
   // v1 index: registrations are not part of the format — not read (charter:

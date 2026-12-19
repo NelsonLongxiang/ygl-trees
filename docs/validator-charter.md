@@ -236,7 +236,7 @@ P2 违约（临时编码执行）由元规格静态面（R3）+ 评审复核抓�
 | 采集：检出被验提交、跑测试/构建、读 API，落原始 JSON | `verify collect` | `unshipped` | 命令型采集步骤（沿用 `command` 型 allowlist 与 r26 注入防线），输出内容寻址进快照仓，记来源提交与 sha256 |
 | 快照：原始 JSON → SQLite 快照表 | `verify snapshot build` | `unshipped` | 声明式字段映射（JSON path → 表/列），不开任意代码 |
 | 构造面：material → candidates/reviews | （无需新原语） | `—`（无需退场界） | agent 构造面（§3）+ `verify lint-candidates`（0.110.x 已有）——仓内生成脚本可立即退场 |
-| 递归聚合：后序遍历、组节点聚合子报告 | `verify tree run` | `unshipped` | 内建组节点聚合（子报告 overall / 归档自校验 / 同轮次），每层真实 run + 归档 |
+| 递归聚合：后序遍历、组节点聚合子报告 | `verify tree run` | `0.115.0`（A1 v1.2 Phase 2 收口） | 内建组节点聚合（子报告 overall / 归档自校验 / 同轮次），每层真实 run + 归档 |
 | 自检：固定夹具 + 注入缺陷 | `verify self-check`（升级既有命令，不新增同义命令） | `unshipped`（声明式缺陷注入能力尚未交付；基础 self-check 已随 0.105.x 交付，不构成 R5 界） | 声明式缺陷注入（改某表某行某列），断言「只翻对应叶子」 |
 | 入账 / 结果契约 / 通知 | `verify package`、`verify notify` | `unshipped` | 交付轮次打包（spec/report/manifest/zip_sha256）、结果契约输出、outbox 渲染与回执重放 |
 | 跨仓聚合（读成员结果） | `verify import-report` | `unshipped` | 按 payload_sha256 引入外部子报告，验签 / 验归档 / 时效判据 |
