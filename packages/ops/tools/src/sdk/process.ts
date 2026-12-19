@@ -1,5 +1,26 @@
 import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { TextDecoder } from "node:util";
+
+const TERM_GRACE_MS = 1000;
+const KILL_CONFIRM_MS = 400;
+
+/** A group member that is not a zombie. Zombies are already exited; init reaps them. */
+function groupHasLiveMember(pgid: number): boolean {
+  let names: string[];
+  try { names = readdirSync("/proc"); } catch { return true; }
+  for (const name of names) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    let text: string;
+    try { text = readFileSync("/proc/" + name + "/stat", "utf8"); } catch { continue; }
+    const end = text.lastIndexOf(")");
+    if (end < 0) continue;
+    const rest = text.slice(end + 2).split(" ");
+    if (Number(rest[2]) !== pgid) continue;
+    if (rest[0] !== "Z" && rest[0] !== "X") return true;
+  }
+  return false;
+}
 
 export interface StreamObservation {
   bytes: number;
@@ -13,6 +34,8 @@ export interface ProcessObservation {
   signal: string | null;
   timed_out: boolean;
   cancelled: boolean;
+  /** True when an interrupted group was still alive after the SIGKILL grace. Absent means the group was gone. */
+  group_residue?: boolean;
   spawn_error: boolean;
   stdout: StreamObservation;
   stderr: StreamObservation;
@@ -47,17 +70,25 @@ export async function observeProcess(executable: string, argv: readonly string[]
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
     let settling = false;
+    let terminateAt = 0;
     const killGroup = (signal: NodeJS.Signals) => {
       try {
         if (process.platform === "win32") child.kill(signal);
         else process.kill(-child.pid!, signal);
       } catch { /* the group may already be gone; the bound below still applies */ }
     };
+    const groupGone = (): boolean => {
+      if (process.platform === "win32" || child.pid === undefined) return true;
+      try { process.kill(-child.pid, 0); }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+      return !groupHasLiveMember(child.pid);
+    };
     const terminate = () => {
       if (settling) return;
       settling = true;
+      terminateAt = Date.now();
       try { killGroup("SIGTERM"); } catch { /* the group may already be gone */ }
-      if (!forceTimer) forceTimer = setTimeout(() => { try { killGroup("SIGKILL"); } catch { /* already gone */ } }, 1000);
+      if (!forceTimer) forceTimer = setTimeout(() => { try { killGroup("SIGKILL"); } catch { /* already gone */ } }, TERM_GRACE_MS);
     };
     const capture = (chunk: Buffer, state: StreamObservation, buffers: Buffer[], max: number) => {
       const previous = state.bytes;
@@ -84,7 +115,7 @@ export async function observeProcess(executable: string, argv: readonly string[]
     // A direct child can exit while a descendant keeps the pipes open: settle on the
     // exit/termination fact, release the pipes and kill the remaining process group.
     let settled = false;
-    const settle = (rc: number | null, exitSignal: NodeJS.Signals | null, decode: boolean) => {
+    const finish = (rc: number | null, exitSignal: NodeJS.Signals | null, decode: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -112,10 +143,32 @@ export async function observeProcess(executable: string, argv: readonly string[]
       }
       resolve({ observation, json });
     };
+    // An interrupted direct child can exit on SIGTERM while a descendant that
+    // ignores SIGTERM keeps the group — and the pipes — alive. Do not cancel the
+    // SIGKILL escalation or return until the group has no live member. If it is
+    // still alive after the grace and a confirmation beat, record the residue.
+    let reaping = false;
+    const settle = (rc: number | null, exitSignal: NodeJS.Signals | null, decode: boolean) => {
+      if (settled) return;
+      if (!settling) { finish(rc, exitSignal, decode); return; }
+      if (reaping) return;
+      reaping = true;
+      const poll = () => {
+        if (settled) return;
+        if (groupGone()) { finish(rc, exitSignal, decode); return; }
+        if (Date.now() - terminateAt < TERM_GRACE_MS + KILL_CONFIRM_MS) { setTimeout(poll, 50); return; }
+        try { killGroup("SIGKILL"); } catch { /* already gone */ }
+        setTimeout(() => {
+          if (settled) return;
+          if (!groupGone()) observation.group_residue = true;
+          finish(rc, exitSignal, decode);
+        }, 100);
+      };
+      poll();
+    };
     child.once("close", (rc, exitSignal) => settle(rc, exitSignal, true));
     child.once("exit", (rc, exitSignal) => {
-      if (!observation.timed_out && !observation.cancelled) return;
-      if (child.exitCode === null && child.signalCode === null) killGroup("SIGKILL");
+      if (!settling) return;
       settle(rc, exitSignal, false);
     });
   });

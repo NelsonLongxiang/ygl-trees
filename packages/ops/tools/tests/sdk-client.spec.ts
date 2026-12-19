@@ -330,6 +330,52 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     expect(lease.releases).toBe(1);
   });
 
+  it("V07: a timeout SIGKILLs a grandchild that ignores SIGTERM before returning", async () => {
+    const marker = join(dir, "sigterm-ignore-marker");
+    const grand = join(dir, "sigterm-ignore-grand.cjs");
+    writeFileSync(grand, [
+      'const { writeFileSync, appendFileSync } = require("node:fs");',
+      'const marker = process.argv[2];',
+      'writeFileSync(marker, String(process.pid) + " READY");',
+      'process.stdout.write("grandchild-ready\\n");',
+      'process.on("SIGTERM", () => appendFileSync(marker, "TERM"));',
+      'setTimeout(() => {}, 30000);',
+      '',
+    ].join("\n"));
+    const body = [
+      'const { spawn } = require("node:child_process");',
+      "const child = spawn(process.execPath, [" + JSON.stringify(grand) + ", " + JSON.stringify(marker) + "], { stdio: \"inherit\", detached: false });",
+      "child.unref();",
+      "setTimeout(() => {}, 30000);",
+    ].join("\n");
+    const { client: slow, state: lease } = fixtureClient(describeContract(expected.packageVersion), body, { limits: { timeoutMs: 400 } });
+    const before = Date.now();
+    const r = await slow.read("project.show", { project: "alpha" });
+    const elapsed = Date.now() - before;
+    expect(elapsed).toBeGreaterThanOrEqual(1200);
+    expect(elapsed).toBeLessThan(2500);
+    expect(r.outcome).toBe("unknown");
+    expect(r.process?.timed_out).toBe(true);
+    expect(r.process?.signal).toBe("SIGTERM");
+    expect(r.process?.parse).toBe("not_attempted");
+    expect(r.process?.group_residue).toBeUndefined();
+    expect(r.payload).toBeUndefined();
+    expect(r.cleanup).toBe("released");
+    expect(lease.releases).toBe(1);
+    const text = readFileSync(marker, "utf8");
+    expect(text).toContain("READY");
+    expect(text).toContain("TERM");
+    const pid = Number(text.slice(0, text.indexOf(" ")));
+    expect(pid).toBeGreaterThan(0);
+    let live = false;
+    try {
+      const stat = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+      const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+      live = state !== "Z" && state !== "X";
+    } catch { live = false; }
+    expect(live).toBe(false);
+  });
+
   it("V07: an aborted call is unknown and starts nothing", async () => {
     const c = make();
     const ac = new AbortController();
