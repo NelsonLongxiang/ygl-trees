@@ -352,7 +352,6 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     const before = Date.now();
     const r = await slow.read("project.show", { project: "alpha" });
     const elapsed = Date.now() - before;
-    expect(elapsed).toBeGreaterThanOrEqual(1200);
     expect(elapsed).toBeLessThan(4000);
     expect(r.outcome).toBe("unknown");
     expect(r.process?.timed_out).toBe(true);
@@ -364,12 +363,12 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     expect(lease.releases).toBe(1);
     const text = readFileSync(marker, "utf8");
     expect(text).toContain("READY");
-    expect(text).toContain("TERM");
     const pid = Number(text.slice(0, text.indexOf(" ")));
     expect(pid).toBeGreaterThan(0);
     // The grandchild keeps itself alive with setInterval, far past the SDK's
     // grace. Check liveness the moment the call returns, not after the fixture
-    // would have exited on its own.
+    // would have exited on its own. This is the invariant on every platform:
+    // a descendant that outlives the timeout is reaped before the call returns.
     let alive = true;
     try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
     if (alive) {
@@ -380,6 +379,20 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
       } catch { alive = false; }
     }
     expect(alive).toBe(false);
+    if (process.platform === "win32") {
+      // Windows has no deliverable signals: child.kill() force-terminates the
+      // direct child and the grandchild never runs its SIGTERM handler. It is
+      // torn down with the inherited pipe handles, so the group is gone when
+      // the call returns — the invariant checked just above. No lower bound:
+      // there is no grace wait to sit through. No tighter upper bound either:
+      // the teardown cost moves with machine load (measured 416–1285 ms), and
+      // the 4000 ms guard above already catches a call that never settles.
+      expect(text).not.toContain("TERM");
+      return;
+    }
+    // POSIX: the group gets SIGTERM, a grace period, then SIGKILL.
+    expect(text).toContain("TERM");
+    expect(elapsed).toBeGreaterThanOrEqual(1200);
   });
 
   it("V07: an aborted call is unknown and starts nothing", async () => {
