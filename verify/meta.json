@@ -205,7 +205,7 @@
     },
     {
       "path": "scripts/ratchet.mjs",
-      "sha256": "4bfce8db90d2700985f6c61dfa40126d3bf829821ecb77719d6abc6b9dee9f83",
+      "sha256": "9d9c44b454c98b64d61df83d9277770e9a3ad74208a5fde2eda0d33c4675b923",
       "role": "gate"
     },
     {
@@ -2282,30 +2282,6 @@
       "at": "2026-12-18T03:10:27.871Z"
     },
     {
-      "path": "scripts/dual-backend-matrix.mjs",
-      "old_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
-      "new_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
-      "reason": "#176 embed exact B8 stage summary in G7 receipt",
-      "actor": "8ef12279",
-      "at": "2026-12-18T11:23:01.652Z"
-    },
-    {
-      "path": "scripts/pg-gate.sh",
-      "old_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
-      "new_sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
-      "reason": "#176 retain validated B8 summaries in G7 receipt",
-      "actor": "8ef12279",
-      "at": "2026-12-18T11:23:01.696Z"
-    },
-    {
-      "path": "scripts/dual-backend-matrix.mjs",
-      "old_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
-      "new_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
-      "reason": "#547 regression coverage of real B8 summary emitter",
-      "actor": "8ef12279",
-      "at": "2026-12-18T12:40:58.340Z"
-    },
-    {
       "path": "scripts/commit-claims.mjs",
       "old_sha256": "c483f7df9c31cf6317a9068cdaa915f958c0914e53206bd29b0283c8649326a0",
       "new_sha256": "2c6ab90386b5d2bc900dd6915c7ce2feb1b4f3a1cdf22cb1348a64567cf24ccd",
@@ -2344,6 +2320,30 @@
       "reason": "#534 round 4: replace exception blacklist with allowed-tail whitelist; no-change channel binds only its adjacent subject",
       "actor": "3bfee4b9",
       "at": "2026-12-18T09:17:46.711Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "6381c73550a830473903b400c64a31e4f6df9a3fb752ad390942e6a93ad85fad",
+      "new_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "reason": "#176 embed exact B8 stage summary in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.652Z"
+    },
+    {
+      "path": "scripts/pg-gate.sh",
+      "old_sha256": "eaea7bb09953323601cae49f353c0573c354d0497e47167ba75a1661590db7b1",
+      "new_sha256": "8a88bfad12c0e6dcc75d5c3d9bc78f6041e933be7a2b6be810c62f778a8b3715",
+      "reason": "#176 retain validated B8 summaries in G7 receipt",
+      "actor": "8ef12279",
+      "at": "2026-12-18T11:23:01.696Z"
+    },
+    {
+      "path": "scripts/dual-backend-matrix.mjs",
+      "old_sha256": "c8e90c98d00eabda1c863e7aca1446189e205a47cdb7ca6712d8b0ab5c8a0579",
+      "new_sha256": "3b7dcf20354f508dcf33073ac24c30a88a20de4f603b49067d1ae6b6efeefa38",
+      "reason": "#547 regression coverage of real B8 summary emitter",
+      "actor": "8ef12279",
+      "at": "2026-12-18T12:40:58.340Z"
     },
     {
       "path": "scripts/commit-claims.mjs",
@@ -2416,6 +2416,62 @@
       "reason": "#518 S4: use the full unit receipt for tree contract ledger checks",
       "actor": "612d91ad",
       "at": "2026-12-19T00:03:09.670Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "4bfce8db90d2700985f6c61dfa40126d3bf829821ecb77719d6abc6b9dee9f83",
+      "new_sha256": "7aa0706dd9660d7e7fdc44ae04b880f9bef8901d706cf2ef59d33d18cc95f247",
+      "reason": "Q4 tree-run ratchet axis (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T06:38:52.296Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "7aa0706dd9660d7e7fdc44ae04b880f9bef8901d706cf2ef59d33d18cc95f247",
+      "new_sha256": "108aa3ef63e55bdc0d846ead23c31adb88fadee3c3c933d38e3bd0e254880f98",
+      "reason": "Q4 tree-run ratchet axis (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T06:56:09.469Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "108aa3ef63e55bdc0d846ead23c31adb88fadee3c3c933d38e3bd0e254880f98",
+      "new_sha256": "07b9b4dddba681671403d39a7088a4c2c01b61011dac3e2fa465f4229c434a2e",
+      "reason": "Q4 tree-run axis skips when CLI unavailable (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T07:14:05.365Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "07b9b4dddba681671403d39a7088a4c2c01b61011dac3e2fa465f4229c434a2e",
+      "new_sha256": "5d0dd94108823bba82438c79c526c2e2c305c511cf71f95eb109f05f81de13c3",
+      "reason": "Q4 axis seeds when CLI unavailable (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T07:15:06.982Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "5d0dd94108823bba82438c79c526c2e2c305c511cf71f95eb109f05f81de13c3",
+      "new_sha256": "8fa5ed70bd1596f3090aa86c3a4fd9b32039739450787509c95415f725a9cf30",
+      "reason": "Q4 tree-run axis: neutral cwd, baseline-aware unavailable, fixture-pinned sampling (#518 S15 rework)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T08:53:46.285Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "8fa5ed70bd1596f3090aa86c3a4fd9b32039739450787509c95415f725a9cf30",
+      "new_sha256": "a1ec3d99cc2ab942e2b7cf99c460c404dc1ebb707c9c071fc286f4f07fd5c48e",
+      "reason": "Q4 tree-run axis: writable TMPDIR inside fixture home (#518 S15 rework)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T08:54:48.140Z"
+    },
+    {
+      "path": "scripts/ratchet.mjs",
+      "old_sha256": "a1ec3d99cc2ab942e2b7cf99c460c404dc1ebb707c9c071fc286f4f07fd5c48e",
+      "new_sha256": "9d9c44b454c98b64d61df83d9277770e9a3ad74208a5fde2eda0d33c4675b923",
+      "reason": "Q4 tree-run axis merged with master@dc0cb72f; ruling date must be a real calendar day; unmeasurable line names its reason (#518 S15)",
+      "actor": "8ef12279",
+      "at": "2026-12-19T10:57:48.333Z"
     }
   ],
   "kind": "engine",
