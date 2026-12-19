@@ -82,7 +82,8 @@ function buildArgv(action: ReadActionId, request: Record<string, unknown>): stri
   const argv = [...definition.cli, "--json", "--no-color"];
   const idField = idFieldOf[action];
   for (const [key, value] of Object.entries(request)) {
-    if (typeof value !== "string" || value.includes("\0") || !value.trim()) return undefined;
+    // task.list follows the CLI: an empty owner is an unset filter, not an invalid id.
+    if (typeof value !== "string" || value.includes("\0") || (!value.trim() && !(action === "task.list" && key === "owner" && value === ""))) return undefined;
     const endpointId = (key === "src" || key === "dst") ? value.slice(value.indexOf(":") + 1) : "";
     if ((key === "src" || key === "dst") && (!value.includes(":") || !endpointId.trim() || value.includes("\n"))) return undefined;
     if (key !== idField) argv.push(`--${key}=${value}`);

@@ -271,6 +271,10 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     const empty = await c.read("task.list", { project: "alpha", owner: "nobody" });
     expect(empty.outcome).toBe("returned");
     expect(empty.payload).toEqual([]);
+    // The public schema allows an empty owner; the CLI treats it as no filter.
+    const unfiltered = await c.read("task.list", { project: "alpha", owner: "" });
+    expect(unfiltered.outcome).toBe("returned");
+    expect(unfiltered.payload).toEqual(JSON.parse(cli(homeA, "task", "list", "--project", "alpha", "--owner=", "--json").stdout));
     // This integration test launches several dozen CLI processes and checks their real payloads.
   }, 120_000);
 
@@ -301,6 +305,29 @@ describe.skipIf(!HAS_BIN)("ygl-trees/sdk typed read client", () => {
     // No automatic retry: exactly one lease for exactly one call.
     expect(harness.state.acquisitions).toBe(1);
     expect(harness.state.releases).toBe(1);
+  });
+
+  it("V07: a timeout kills a descendant group and releases the pipe-bound call", async () => {
+    const descriptor = describeContract(expected.packageVersion);
+    const body = `const { spawn } = require("node:child_process");
+      spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "inherit" }).unref();
+      setTimeout(() => {}, 10000);`;
+    const { client: slow, state: lease } = fixtureClient(descriptor, body, { limits: { timeoutMs: 200 } });
+    const before = Date.now();
+    const r = await slow.read("project.show", { project: "alpha" }, { signal: AbortSignal.timeout(2500) });
+    expect(Date.now() - before).toBeLessThan(1800);
+    expect(r.outcome).toBe("unknown");
+    expect(r.negotiation?.timed_out).toBe(false);
+    expect(r.process?.launched).toBe(true);
+    expect(r.process?.timed_out).toBe(true);
+    expect(r.process?.cancelled).toBe(false);
+    expect(r.process?.signal).toBe("SIGTERM");
+    // Whether the pipes reached EOF first is a race; what must hold is that no
+    // interrupted output is ever decoded or returned as a payload.
+    expect(r.process?.parse).toBe("not_attempted");
+    expect(r.payload).toBeUndefined();
+    expect(r.cleanup).toBe("released");
+    expect(lease.releases).toBe(1);
   });
 
   it("V07: an aborted call is unknown and starts nothing", async () => {

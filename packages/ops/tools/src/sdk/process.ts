@@ -38,7 +38,7 @@ export async function observeProcess(executable: string, argv: readonly string[]
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(executable, [...argv], { cwd, env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(executable, [...argv], { cwd, env, shell: false, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     } catch {
       observation.spawn_error = true;
       resolve({ observation });
@@ -46,9 +46,18 @@ export async function observeProcess(executable: string, argv: readonly string[]
     }
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
+    let settling = false;
+    const killGroup = (signal: NodeJS.Signals) => {
+      try {
+        if (process.platform === "win32") child.kill(signal);
+        else process.kill(-child.pid!, signal);
+      } catch { /* the group may already be gone; the bound below still applies */ }
+    };
     const terminate = () => {
-      try { child.kill(); } catch { /* close remains authoritative */ }
-      if (!forceTimer) forceTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already closed */ } }, 1000);
+      if (settling) return;
+      settling = true;
+      try { killGroup("SIGTERM"); } catch { /* the group may already be gone */ }
+      if (!forceTimer) forceTimer = setTimeout(() => { try { killGroup("SIGKILL"); } catch { /* already gone */ } }, 1000);
     };
     const capture = (chunk: Buffer, state: StreamObservation, buffers: Buffer[], max: number) => {
       const previous = state.bytes;
@@ -72,13 +81,21 @@ export async function observeProcess(executable: string, argv: readonly string[]
     child.stderr!.once("end", () => { observation.stderr.complete = !observation.stderr.truncated; });
     child.stdout!.on("error", () => { observation.stdout.complete = false; });
     child.stderr!.on("error", () => { observation.stderr.complete = false; });
-    child.once("close", (rc, exitSignal) => {
+    // A direct child can exit while a descendant keeps the pipes open: settle on the
+    // exit/termination fact, release the pipes and kill the remaining process group.
+    let settled = false;
+    const settle = (rc: number | null, exitSignal: NodeJS.Signals | null, decode: boolean) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (forceTimer) clearTimeout(forceTimer);
       signal?.removeEventListener("abort", cancel);
       observation.rc = rc;
       observation.signal = exitSignal;
-      const decode = (buffers: Buffer[], state: StreamObservation): string | undefined => {
+      for (const stream of [child.stdout!, child.stderr!]) stream.destroy();
+      // Interrupted output is never decoded, whichever of exit/close arrives first.
+      if (!decode || observation.timed_out || observation.cancelled) { resolve({ observation }); return; }
+      const decodeStream = (buffers: Buffer[], state: StreamObservation): string | undefined => {
         if (!state.complete) return undefined;
         try {
           const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(buffers));
@@ -86,14 +103,20 @@ export async function observeProcess(executable: string, argv: readonly string[]
           return text;
         } catch { state.decode = "invalid"; return undefined; }
       };
-      const text = decode(stdout, observation.stdout);
-      decode(stderr, observation.stderr);
+      const text = decodeStream(stdout, observation.stdout);
+      decodeStream(stderr, observation.stderr);
       let json: unknown;
       if (text !== undefined) {
         try { json = JSON.parse(text); observation.parse = "ok"; }
         catch { observation.parse = "invalid"; }
       }
       resolve({ observation, json });
+    };
+    child.once("close", (rc, exitSignal) => settle(rc, exitSignal, true));
+    child.once("exit", (rc, exitSignal) => {
+      if (!observation.timed_out && !observation.cancelled) return;
+      if (child.exitCode === null && child.signalCode === null) killGroup("SIGKILL");
+      settle(rc, exitSignal, false);
     });
   });
 }
