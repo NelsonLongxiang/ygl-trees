@@ -501,6 +501,7 @@ node -e 'const fs=require("fs"),p=require("path");fs.mkdirSync(".agents/skills",
 | [docs/conventions.md](docs/conventions.md) | 数据模型应用规范（加表九触点、幂等决策树、FTS 纪律、TypeORM 边界、tmp/ 规范） |
 | [docs/pg-compat.md](docs/pg-compat.md) | PostgreSQL：镜像/迁移 + B8 单一 PG 业务后端（永不双写）、W1 永久边界、检索与验证口径（L2 双写已取消） |
 | [docs/layout.md](docs/layout.md) | 项目目录层级规划与设计 |
+| [docs/cookbook/linux-verification.md](docs/cookbook/linux-verification.md) | 在 Windows 主机上对指定提交做 Linux 验证：导出 → WSL 原生文件系统安装 → 运行；三个会产出假读数的坑、双平台四格与对照树完整构建 |
 | [packages/AGENTS.md](packages/AGENTS.md) | **包级开发纪律**（插件导出契约、写路径铁律、测试/README 纪律） |
 | [benchmarks/AGENTS.md](benchmarks/AGENTS.md) | 性能基准纪律（按用户路径组织、合成输入、测量纪律） |
 | [docs/webui-design.md](docs/webui-design.md) | WebUI 方案（React 客户端 + 零依赖内嵌仪表盘 + SSE 实时通道） |
