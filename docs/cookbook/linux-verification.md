@@ -24,16 +24,27 @@ MSYS_NO_PATHCONV=1 wsl.exe -e bash -lc "bash /mnt/<盘符>/<路径>/linux-verify
 ```bash
 #!/usr/bin/env bash
 # 用法: bash linux-verify.sh <40位提交> <仓顶的 WSL 路径> [vitest 过滤]
-set -uo pipefail
+set -euo pipefail
 SHA="$1"; REPO="$2"; FILTER="${3:-}"
 OUT="$(mktemp -d /tmp/ygl-verify.XXXXXX)"        # WSL 原生盘，不是 /mnt/
-git -C "$REPO" archive --format=tar --output="$OUT/src.tar" "$SHA"; echo "archive_rc=$?"
-mkdir "$OUT/repo" && tar -xf "$OUT/src.tar" -C "$OUT/repo"; echo "extract_rc=$?"
-cd "$OUT/repo" || exit 3
+echo "sha=$SHA work=$OUT"
+run_step() {
+  local step="$1" rc=0
+  shift
+  "$@" > "$OUT/$step.log" 2>&1 || rc=$?
+  echo "${step}_rc=$rc"
+  echo "${step}_log_bytes=$(wc -c < "$OUT/$step.log")"
+  return "$rc"
+}
+run_step archive git -C "$REPO" archive --format=tar --output="$OUT/src.tar" "$SHA"
+mkdir "$OUT/repo"
+run_step extract tar -xf "$OUT/src.tar" -C "$OUT/repo"
+cd "$OUT/repo"
 echo "node=$(node -v) pnpm=$(pnpm -v) platform=$(node -p process.platform)"
-pnpm install --frozen-lockfile > "$OUT/install.log" 2>&1; echo "install_rc=$?"
-pnpm build > "$OUT/build.log" 2>&1; echo "build_rc=$?"
-node node_modules/vitest/vitest.mjs run --maxWorkers=2 ${FILTER:+"$FILTER"} > "$OUT/vitest.log" 2>&1; echo "vitest_rc=$?"
+test "$(node -p process.platform)" = linux
+run_step install pnpm install --frozen-lockfile
+run_step build pnpm build
+run_step vitest node node_modules/vitest/vitest.mjs run --maxWorkers=2 ${FILTER:+"$FILTER"}
 ESC="$(printf "\033")"
 sed "s/${ESC}\[[0-9;]*[A-Za-z]//g" "$OUT/vitest.log" | grep -E "^ *(Test Files|Tests) "
 echo "log_bytes=$(wc -c < "$OUT/vitest.log")  work=$OUT"
@@ -44,8 +55,8 @@ echo "log_bytes=$(wc -c < "$OUT/vitest.log")  work=$OUT"
 - **`git archive`** 导出的是该提交的树，不含 `.git` 与未提交改动，所以读数只对应这个提交号。仓库 `.gitattributes` 固定 `* text=auto eol=lf`，导出后的行尾即 LF，不需要再做转换。
 - **`MSYS_NO_PATHCONV=1`** 关掉 Git Bash 的路径改写，否则 `/mnt/...`、`/tmp/...` 会被改写成 Windows 路径再传给 WSL。
 - **调用写成脚本文件**，再 `wsl … bash <脚本>`；不要把一长串命令内联进 `wsl bash -lc '…'`（原因见坑一）。
-- **`-lc` 不能省**：登录壳才会加载用户的 node/pnpm。实测同一台机器，`wsl -e bash <脚本>`（非登录）落到 `/usr/bin/node` v12，`wsl -e bash -lc` 才是用户安装的 v24。
-- 进入仓库目录后 `pnpm` 会按 `package.json` 的 `packageManager` 字段切到仓库钉的版本；`echo` 出来的那一行是这次读数的工具链标识，报告里要带上。
+- **核对登录壳的工具链**：实测同一台机器，`wsl -e bash <脚本>`（非登录）落到 `/usr/bin/node` v12，`wsl -e bash -lc` 才加载用户安装的 v24。以实际打印的版本与目标提交的版本要求为准。
+- 进入仓库目录后核对 `pnpm -v` 与目标提交的 `packageManager`。支持自动版本选择的 pnpm 会按钉版切换。定向 vitest 得到的是指定用例的读数，完整门禁请使用仓库的 `pnpm test`。
 
 ## 二、三个坑
 
@@ -53,7 +64,7 @@ echo "log_bytes=$(wc -c < "$OUT/vitest.log")  work=$OUT"
 
 从 Git Bash 把复杂命令塞进 `wsl bash -lc '…'`，引号会被 Windows 侧逐层转义。结果是命令**根本没执行**，终端却回显了命令原文，外层退出码也是 0。这是一条会产出**假通过读数**的路径。
 
-是否中招取决于引号层数和内容，靠肉眼判别不可靠，所以一律不内联。**判据是看产物，不看回显和 rc**：日志文件是否生成、字节数是多少。
+是否中招取决于引号层数和内容，靠肉眼判别不可靠，所以一律不内联。**判据是核对本轮产物**：日志文件是否实际生成、字节数多少、汇总及各步骤的真实 rc 是否一致。外层回显的 rc=0 不足以证明测试通过。
 
 ```bash
 # 错：以外层 rc 和回显为准
@@ -128,7 +139,7 @@ find dist/packages/ops/tools/src/sdk/schemas -type f | wc -l   # 同上
 | 日志字节数 | `log_bytes=`，用来证明日志确实生成了（坑一的判据） |
 | 构建完整性（用到对照树时） | 两处产物的文件数 |
 
-四格矩阵里缺的格、没能跑的步骤，照实写「未跑」，不要用推断补。
+步骤失败即停止，脚本打印该步退出码与日志字节数，返回非零；日志存在仍需核对其中的汇总。四格矩阵里缺的格、没能跑的步骤，照实写「未跑」，不要用推断补。
 
 ## 六、边界
 
