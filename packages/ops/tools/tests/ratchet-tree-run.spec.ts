@@ -111,7 +111,7 @@ describe("Q4 ratchet fourth axis", () => {
   }, 300_000);
 
   it("warms twice, takes the minimum of seven samples, and measures in the isolated home", () => {
-    const f = makeFixture({ value: 300, by_platform: { linux: { value: 300 } } }, {
+    const f = makeFixture({ value: 300, by_platform: { [process.platform]: { value: 300 } } }, {
       // 2 warmups then 7 timed samples; one fast sample makes the minimum win.
       treeSleeps: [50, 50, 500, 500, 20, 500, 500, 500, 500],
     });
