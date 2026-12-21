@@ -7,12 +7,13 @@
 ## 约定
 
 - 文件名 = `REVIEW-<主题>-m13-r<轮次>.md`（`r` 后缀是轮次）；`REVIEW-spec-validator-m13.md` 是最早的
-  设计级评审，`REVIEW-0.84.0.md`、`REVIEW-webui-0.89.1.md` 是早期版本评审。
+  设计级评审，`archive-early/REVIEW-0.84.0.md`、`REVIEW-webui-0.89.1.md` 是早期版本评审。
 - 报告**原文不改写**（含评审席的措辞与当时的误判）；修复结论写进 `docs/plan.md` 与 CHANGELOG，
   勘误也记在 plan 里，避免"改报告让它看起来对"。
 - 新增评审报告直接放本目录并在此登记；不放进 `docs/` 根（根目录只留稳定文档）。唯一的子目录是归档：
   M13 已收口的 29 份逐轮评审（`REVIEW-spec-validator-m13*.md`）于 2026-11-07 原样移入 `archive-m13/`，
   不计入 G11 体量门的 docs 活跃字节（`scripts/volume-gate.mjs` 跳过名字含 archive 的目录）。
+  已结的早期版本评审原文归入 `archive-early/`，保留索引。
 - 跨席共识的方案稿（非逐轮评审）也放本目录，文件名用描述性命名并在索引注明「方案」，例如
   `harness2-dual-validation-plan.md`。
 
@@ -47,7 +48,7 @@
 | `verifier-scale-plan.md`（方案） | 千级验证器：登记、执行与回收 | 根因：「一个验证器 = 一个 git 仓库」把定义、绑定、执行、证据绑在可复制的目录里（2026-11-04 盘点：≥6 节点、10 个仓、8 个无远端）；改为三分——包（定义，沿用 `ygl-verifier-pack/1`）/ 实例（绑定，登记表里的行，id = hash(包@版本 + 规范化绑定)，重复创建即 duplicate）/ 运行（证据，内容寻址只追加）；节点是领租约的执行者，不留常驻目录；`latest.json` 与舰队聚合退化为查询；生命周期 draft→active→graduated→stale→orphaned→retired→archived，带 TTL、保留策略与配额；git 只是包的分发手段之一；分期 S0 登记表与入口 → S1 legacy 桥接 → S2 租约执行 → S3 生命周期 → S4 包接入 → S5 收仓；D1–D5 已于 2026-11-04 由监督席依属主授权裁定（属主可推翻） |
 | `pg-write-backend-plan.md`（方案） | 单一 PG 写库：现状评审与日程（重新立项 pg-compat §5 L2） | 每个工作区恰好一个写库（SQLite 默认 / PG 可选），永不双写；写路径已异步 ORM、PG-A 接缝在但无生产调用方；主要成本是 ≈195 处同步裸 SQL 读；verify 仍只判 SQLite 快照（PG 工作区经 `db snapshot`）；分期 B0 裁定 → B1 读路径异步化（B2 schema 单一权威 / B3 检索可并行）→ B4 并发语义 → B5 运维面 → B6 双后端门禁矩阵；D1–D5 待属主裁定 |
 | `harness2-dual-validation-plan.md`（方案） | harness2 双线验证（两席共识） | 需求侧不可或缺；外强于内；P1a 方差探针 + evaluator 协议先行；红线=单一裁判权 |
-| `REVIEW-0.84.0.md` | 0.84 版本评审 | 判定落账与校准读出 |
+| [REVIEW-0.84.0.md](archive-early/REVIEW-0.84.0.md)（已结） | 0.84 版本评审 | 判定落账与校准读出；修复见 0.84.0 CHANGELOG 归档 |
 | `REVIEW-webui-0.89.1.md` | WebUI 0.89.1 评审 | 视觉 token 与三视图骨架 |
 | `verify-list-perf-156.md`（开发诊断） | Windows 列表计时与串行性能段 | 两版同配置trace与九组pair、fs等待观测；官方G1差异具体干扰源未定，不冒充独立评审或发版验收 |
 | `dsh-context-channel-b-plan.md`（方案） | 通道 B：`ygl-trees/dsh-context` 每步推送（#333，承接 #237） | 与通道 A 的边界（固定路标 vs 按需导航）；三个待校准参数（门槛/top-k/冷却）与校准方法；八条护栏；可选 peerDependency 与版本矩阵；试点席待属主指定；一周采纳报告口径 |
