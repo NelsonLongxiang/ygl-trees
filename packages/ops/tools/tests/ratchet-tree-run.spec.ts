@@ -68,8 +68,8 @@ function makeFixture(tree?: Record<string, unknown>, plan: Record<string, unknow
   return { root, log };
 }
 
-function runRatchet(f: Fixture, args: string[] = ["--json"]) {
-  const r = spawnSync(process.execPath, [join(f.root, "scripts/ratchet.mjs"), ...args], {
+function runRatchet(f: Fixture, args: string[] = ["--json"], nodeArgs: string[] = []) {
+  const r = spawnSync(process.execPath, [...nodeArgs, join(f.root, "scripts/ratchet.mjs"), ...args], {
     cwd: f.root,
     encoding: "utf8",
     timeout: 300_000,
@@ -112,19 +112,35 @@ describe("Q4 ratchet fourth axis", () => {
 
   it("warms twice, takes the minimum of seven samples, and measures in the isolated home", () => {
     const f = makeFixture({ value: 300, by_platform: { linux: { value: 300 } } }, {
-      // 2 warmups then 7 timed samples; one fast sample makes the minimum win.
-      treeSleeps: [50, 50, 500, 500, 20, 500, 500, 500, 500],
+      treeSleep: 0,
     });
     try {
-      const { r, body } = runRatchet(f);
+      // Control the clock in the ratchet process only. The fake CLI still runs and records
+      // every invocation, but process scheduling cannot push the measured minimum over 390ms.
+      // Cold start has seven timed samples, followed by two timed tree warmups and seven
+      // tree samples. The warmups are deliberately faster than the measured minimum.
+      const clock = join(f.root, "sample-clock.cjs");
+      writeFileSync(clock, `
+const durations = [10, 10, 10, 10, 10, 10, 10, 1, 2, 500, 500, 20, 500, 500, 500, 500];
+let sample = 0;
+let start = true;
+let now = 0n;
+process.hrtime.bigint = () => {
+  if (!start) {
+    if (sample >= durations.length) throw new Error("unexpected extra timed sample");
+    now += BigInt(durations[sample++]) * 1000000n;
+  }
+  start = !start;
+  return now;
+};
+process.on("exit", () => {
+  if (!start || sample !== durations.length) process.exitCode = 1;
+});
+`);
+      const { r, body } = runRatchet(f, ["--json"], ["--require", clock]);
       expect(r.status, r.stderr).toBe(0);
       const row = treeRow(body);
-      // Six samples sleep 500ms, one sleeps 20ms: taking the minimum is what keeps the value
-      // under the median (a median/mean would be ~600ms). The exact status depends on machine
-      // overhead, so only the sampling discipline is pinned here.
-      expect(row).toMatchObject({ base: 300, tolerance: 90, retried: false });
-      expect(row.value).toBeLessThan(500);
-      expect(["held", "tightened"]).toContain(row.status);
+      expect(row).toMatchObject({ base: 300, tolerance: 90, retried: false, value: 20, status: "tightened" });
       expect(row.method).toBe("fixed-tree-warm2-min7-retry-once");
       expect(row.tolerance_rel).toBe(0.3);
       expect(row.platform).toBe(process.platform);
